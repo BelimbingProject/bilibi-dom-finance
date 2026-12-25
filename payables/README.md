@@ -39,7 +39,8 @@ All keys below start with `finance.payables.` and take `company_id`.
 | `vendor.create` | Exactly one of `record_kind` (`company` or `person`) with `record_id`, `new_company`, or `new_person`; optional `payment_terms_days` (default 0), `active` (default true), `payable_account_id`, `expense_account_id`, `tax_code_id`, `bank_account_number`, `bank_code`, `payee_id` and `national_id` |
 | `vendor.update` | `vendor_id` and the settings to change; omissions preserve values, `clear_payable_account`, `clear_expense_account`, `clear_tax_code`, `clear_bank_account_number`, `clear_bank_code`, `clear_payee_id` or `clear_national_id` clears a field; the Core party cannot change; no Finance code is accepted |
 | `vendor.get` | `vendor_id` |
-| `vendor.list` | `after_id`, `page_size`; returns `records`, `next_after_id` |
+| `vendor.page` | Finds suppliers by code or name: optional `search`, `page`, `page_size` (up to 100) and `as_of`; returns `records`, `total`, `page`, `page_size` in code order. Each record returns only what the Suppliers page shows the same person. It holds the `vendor`, its `billing_address` and whether it is `recorded_in_companies` (each null when the reader may not see it), or a `linked_party` that is a supplier in Companies and has no payables row, with only its code, name and link (kind and id); its `billing_address` and `recorded_in_companies` are always null |
+| `vendor.list` | Reads every vendor: `after_id`, `page_size`, `contacts: false` to leave out contact and registration facts; returns `records`, `next_after_id` |
 | `bank_account.list` | Returns configured paying bank account details (`records`) per ledger account |
 | `bank_account.put` | `ledger_account_id` and optional `bank_account_number`, `bank_code`, `payer_id` (plus `clear_bank_account_number`, `clear_bank_code`, `clear_payer_id` flags) |
 | `bill.create`, `bill.replace_draft` | `vendor_id` replaces all former party input fields |

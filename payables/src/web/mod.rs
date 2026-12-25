@@ -349,7 +349,7 @@ impl Page<Scope, Error> for Pages {
                     let mut state = vendors::Vendors::new(self.clone(), r.query)?;
                     state.reload(r.db, scope).await?;
                     state.open_dropped(r.db, scope).await?;
-                    (state.body(r.db, scope).await?, None)
+                    (state.body()?, None)
                 }
                 "bills" => {
                     let mut state = bills::Bills::new(self.clone(), r.query, r.framed)?;

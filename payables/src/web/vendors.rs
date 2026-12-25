@@ -8,10 +8,10 @@ mod form;
 mod list;
 
 use super::{company, render, Pages, PAGES};
-use crate::{Vendor, MANAGE_SETTINGS};
+use crate::{vendors::Supplier, Vendor, MANAGE_SETTINGS};
 use bilibi_database::{Error, Result};
 use bilibi_finance_ledger::{
-    MinorUnits, Money, MultiPartyChooser, PartyErrors, PartyPickerContext,
+    ListPage, MinorUnits, Money, MultiPartyChooser, PartyErrors, PartyPickerContext,
 };
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -25,8 +25,15 @@ use std::{
 };
 
 const FORM: &str = "vendor";
-static SPEC: LazyLock<Arc<ListSpec>> =
-    LazyLock::new(|| ListSpec::default().shared().expect("vendor list"));
+const SIZES: [u64; 3] = [25, 50, 100];
+static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
+    ListSpec {
+        page_sizes: SIZES.to_vec(),
+        ..ListSpec::default()
+    }
+    .shared()
+    .expect("vendor list")
+});
 struct Create {
     chooser: MultiPartyChooser,
     values: HashMap<String, String>,
@@ -36,8 +43,18 @@ pub(super) struct Vendors {
     pages: Pages,
     /// Records an "Add to…" link carried (`?drop=`), opened once on first use.
     dropped: Option<String>,
-    all: Vec<Vendor>,
-    shared: Vec<crate::party_sync::LinkedParty>,
+    /// The company the page has read; `None` before the first read.
+    read_for: Option<i64>,
+    /// The page of suppliers on screen, and how many the search finds.
+    rows: Vec<Supplier>,
+    total: u64,
+    /// The company's day, which addresses and overdue amounts are read for.
+    today: String,
+    /// The postable accounts, the tax codes and the goods received not
+    /// invoiced accounts the editors in each row offer from.
+    accounts: Vec<Value>,
+    taxes: Vec<Value>,
+    received: Vec<i64>,
     /// What is owed to each supplier today and how much of it is overdue,
     /// from the aging report; `None` when the person may not read it.
     owing: Option<HashMap<i64, (Money, Money)>>,
@@ -56,8 +73,13 @@ impl Vendors {
         Ok(Self {
             pages,
             dropped: query.get(bilibi_records::DROP_PARAM).cloned(),
-            all: vec![],
-            shared: vec![],
+            read_for: None,
+            rows: vec![],
+            total: 0,
+            today: String::new(),
+            accounts: vec![],
+            taxes: vec![],
+            received: vec![],
             owing: None,
             units: None,
             list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Invalid)?,
@@ -107,11 +129,15 @@ impl Vendors {
             role: "vendor",
         }
     }
+    /// Reads everything the page shows. Only the first draw, the refresh and a
+    /// change of company need it; an event reads the page of suppliers it
+    /// changed (`show`) or nothing.
     pub(super) async fn reload(&mut self, db: &mut bilibi_database::Db, s: &Scope) -> Result<()> {
         self.can_manage = self.pages.allowed(db, s, MANAGE_SETTINGS).await?;
-        let Some(company) = company(s) else {
-            self.all.clear();
-            self.shared.clear();
+        self.read_for = company(s);
+        let Some(company) = self.read_for else {
+            self.rows.clear();
+            self.total = 0;
             return Ok(());
         };
         self.company_name = self.pages.company_name(db, s).await;
@@ -121,36 +147,14 @@ impl Vendors {
             offered.retain(|target| target.id != crate::web::VENDOR_TARGET);
             self.actions.insert(kind, offered);
         }
-        let mut input = json!({"company_id":company,"page_size":100});
-        self.all.clear();
-        loop {
-            let result = self
-                .read(db, s, "finance.payables.vendor.list", input.clone())
-                .await?;
-            for v in result["records"].as_array().into_iter().flatten() {
-                self.all
-                    .push(serde_json::from_value(v.clone()).map_err(|_| Error::Internal)?);
-            }
-            if result["next_after_id"].is_null() {
-                break;
-            }
-            input["after_id"] = result["next_after_id"].clone();
-        }
-        self.shared = self
-            .pages
-            .payables
-            .linked_parties(db, s, company)
-            .await
-            .unwrap_or_default();
-        self.columns.load(&self.all, |v| v.id.to_string());
+        self.today = self.pages.today(db, s).await?.to_string();
         // The aging report's first bucket is not yet due; the rest are overdue.
-        let today = self.pages.today(db, s).await?.to_string();
         self.owing = self
             .read(
                 db,
                 s,
                 "finance.payables.aging.get",
-                json!({"company_id":company,"as_of":today}),
+                json!({"company_id":company,"as_of":self.today}),
             )
             .await
             .ok()
@@ -166,6 +170,33 @@ impl Vendors {
                     .collect()
             });
         self.units = self.pages.units(db, s).await;
+        (self.accounts, self.taxes, self.received) = self.choices(db, s, company).await?;
+        self.show(db, s).await
+    }
+    /// Reads the page of suppliers the search and the pager ask for.
+    async fn show(&mut self, db: &mut bilibi_database::Db, s: &Scope) -> Result<()> {
+        let Some(company) = company(s) else {
+            return Ok(());
+        };
+        let found: ListPage<Supplier> = serde_json::from_value(
+            self.read(
+                db,
+                s,
+                "finance.payables.vendor.page",
+                json!({
+                    "company_id": company,
+                    "search": self.list.search,
+                    "page": self.list.page,
+                    "page_size": self.list.page_size,
+                    "as_of": self.today,
+                }),
+            )
+            .await?,
+        )
+        .map_err(|_| Error::Internal)?;
+        self.list.page = found.page.unsigned_abs();
+        self.total = found.total.unsigned_abs();
+        self.rows = found.records;
         Ok(())
     }
     /// An Owed or Overdue cell: the amount, or "—" when nothing is owed or
@@ -228,7 +259,7 @@ impl LiveState<Scope, Error> for Vendors {
                 LiveInput::Refresh | LiveInput::Params(_) => self.reload(r.db, r.scope).await?,
             }
             Ok(LiveBody {
-                html: self.body(r.db, r.scope).await?,
+                html: self.body()?,
                 ..LiveBody::default()
             })
         })

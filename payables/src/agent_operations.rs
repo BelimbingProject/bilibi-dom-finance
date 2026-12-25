@@ -5,17 +5,17 @@ use bilibi_agent_api::{
     Channels, CreatedRecord, Definitions, Guide, Handler, Operation, OperationFuture,
     PrepareFuture, ReadHandler, WriteHandler, DEFINITIONS,
 };
-use bilibi_finance_ledger::MinorUnits;
+use bilibi_finance_ledger::{ListRequest, MinorUnits};
 use bilibi_module_registry::{Contribution, Provenance, RegistryError};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, future::Future, pin::Pin, sync::OnceLock};
 
 mod schemas;
 use schemas::{
-    aging, bank_account_schema, bill_create_schema, boolean, company, dated_document, day,
-    document_id, document_page_schema, document_schema, document_summary_schema, identifier,
-    list_schema, output, payment_id, payment_schema, replace_schema, request_id, schema,
-    settings_schema, string, tax_schema,
+    aging, bank_account_schema, bill_create_schema, company, dated_document, day, document_id,
+    document_page_schema, document_schema, document_summary_schema, identifier, list_schema,
+    output, payment_id, payment_schema, replace_schema, request_id, schema, settings_schema,
+    string, tax_schema, vendor_page_schema, vendor_schema,
 };
 
 static OWNER: OnceLock<Arc<Payables>> = OnceLock::new();
@@ -351,38 +351,6 @@ async fn vendor_input(
         }
     }
     serde_json::from_value(input).map_err(|_| invalid("base", "vendor settings are invalid"))
-}
-fn vendor_schema(update: bool) -> Value {
-    let mut props = json!({
-        "payment_terms_days": {"type":"integer","minimum":0,"maximum":3650},
-        "payable_account_id": identifier(),
-        "expense_account_id": identifier(),
-        "tax_code_id": identifier(),
-        "clear_payable_account": boolean(),
-        "clear_expense_account": boolean(),
-        "clear_tax_code": boolean(),
-        "bank_account_number": string(64),
-        "bank_code": string(32),
-        "payee_id": string(64),
-        "national_id": string(64),
-        "clear_bank_account_number": boolean(),
-        "clear_bank_code": boolean(),
-        "clear_payee_id": boolean(),
-        "clear_national_id": boolean(),
-        "active": boolean(),
-    });
-    let mut required = vec![];
-    if !update {
-        props["record_kind"] = json!({"type":"string","enum":["company","person"]});
-        props["record_id"] = identifier();
-        props["new_company"] = json!({"type":"object","required":["name"],"properties":{"name":string(160),"registration_number":string(255),"tax_id":string(64),"email":string(254),"phone":string(64),"create_anyway":{"type":"object"}}});
-        props["new_person"] = json!({"type":"object","required":["name","kind"],"properties":{"name":string(160),"kind":json!({"type":"string","enum":["human","agent"]}),"email":string(254),"phone":string(64)}});
-    }
-    if update {
-        props["vendor_id"] = identifier();
-        required.push("vendor_id");
-    }
-    schema(&required, props)
 }
 async fn resolve_document_input(
     p: &Payables,
@@ -1274,6 +1242,7 @@ enum Read {
     Aging,
     Vendor,
     Vendors,
+    VendorPage,
     Settings,
     BankAccounts,
     Taxes,
@@ -1341,11 +1310,19 @@ impl ReadHandler for Read {
                     },
                     Self::Vendor=>json!(owner()?.vendor_read_on(c,s,company,id(v,"vendor_id")?).await?),
                     Self::Vendors=>{
-                        let records=owner()?.vendors_on(c,s,company,after,limit).await?;
+                        let records=owner()?.vendors_on(c,s,company,after,limit,v["contacts"]!=json!(false)).await?;
                         let more=records.len()==limit as usize;
                         let next=if more { records.last().map(|v|v.id) } else { None };
                         json!({"records":records,"next_after_id":next})
                     },
+                    Self::VendorPage => {
+                        let as_of = match v["as_of"].as_str() {
+                            Some(day) => day.to_owned(),
+                            None => crate::document_page::today().to_string(),
+                        };
+                        let as_of = as_of.try_into().map_err(|_| invalid("as_of", "must be YYYY-MM-DD"))?;
+                        json!(owner()?.page_vendors_on(c, s, company, &ListRequest::read(v), &as_of).await?)
+                    }
                     Self::Settings=>json!({"settings":store::settings(c,tenant,company).await?.map(|(_,s)|s)}),
                     Self::OrderLines=>crate::order_lines::list(c,tenant,company,owner()?.order_source,v).await?,
                     Self::BankAccounts=>json!({"records":owner()?.list_payment_bank_accounts_on(c,s,company).await?}),
@@ -1412,7 +1389,8 @@ inventory::submit! {Contribution::new(DEFINITIONS,"finance/payables.operations",
     operations:&[
         Operation {key:"finance.payables.aging.get",title:"Read payables aging",summary:"Read supplier residuals at a date and posting pin. Bills age from their due dates; unapplied credits age from their source dates. Opening records are excluded before conversion.",keywords:&["conversion"],capability:VIEW,input:aging,output,handler:Handler::Read(&Read::Aging),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.payables.vendor.get",title:"Read a vendor",summary:"Read Finance settings and the linked Core company.",keywords:&[],capability:VIEW,input:||schema(&["vendor_id"],json!({"vendor_id":identifier()})),output,handler:Handler::Read(&Read::Vendor),channels:Channels::Every,step_up:&[]},
-        Operation {key:"finance.payables.vendor.list",title:"List vendors",summary:"Read the current company's vendors by ID.",keywords:&[],capability:VIEW,input:||list_schema("vendor"),output,handler:Handler::Read(&Read::Vendors),channels:Channels::Every,step_up:&[]},
+        Operation {key:"finance.payables.vendor.list",title:"List vendors",summary:"Read every vendor of the company by ID. To find one by code or name, use vendor.page.",keywords:&[],capability:VIEW,input:||list_schema("vendor"),output,handler:Handler::Read(&Read::Vendors),channels:Channels::Every,step_up:&[]},
+        Operation {key:"finance.payables.vendor.page",title:"Find suppliers",summary:"Find suppliers by code or name, in code order, one page at a time. Each row holds only what the Suppliers page shows you. A vendor has its settings and company facts, billing address, and whether Companies records it as a supplier; billing_address and recorded_in_companies are each null when you may not see it. A linked_party is a supplier in Companies with no payables record yet: it has only its code, name and link (kind and id), and its billing_address and recorded_in_companies are null.",keywords:&["search","supplier","vendor"],capability:VIEW,input:vendor_page_schema,output,handler:Handler::Read(&Read::VendorPage),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.payables.vendor.create",title:"Add a vendor",summary:"Link a Core company through Base Records; retain Finance settings only.",keywords:&[],capability:MANAGE_SETTINGS,input:||vendor_schema(false),output,handler:Handler::SafeWrite(&Write::VendorCreate),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.payables.vendor.update",title:"Change vendor settings",summary:"Change terms, availability and account or tax defaults; code and company are permanent.",keywords:&[],capability:MANAGE_SETTINGS,input:||vendor_schema(true),output,handler:Handler::SafeWrite(&Write::VendorUpdate),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.payables.settings.get",title:"Read payables settings",summary:"Read the control account and matching tolerances; null before configuration.",keywords:&[],capability:VIEW,input:||schema(&[],json!({})),output,handler:Handler::Read(&Read::Settings),channels:Channels::Every,step_up:&[]},

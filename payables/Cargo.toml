@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 askama.workspace = true
 base64.workspace = true
+bilibi-address.workspace = true
 bilibi-agent-api.workspace = true
 bilibi-audit.workspace = true
 bilibi-authz.workspace = true
@@ -21,6 +22,7 @@ bilibi-finance-ledger = { path = "../ledger" }
 bilibi-locale.workspace = true
 bilibi-menu.workspace = true
 bilibi-module-registry.workspace = true
+bilibi-party.workspace = true
 bilibi-party-ids.workspace = true
 bilibi-records.workspace = true
 bilibi-settings.workspace = true

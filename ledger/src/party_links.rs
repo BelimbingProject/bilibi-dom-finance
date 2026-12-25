@@ -9,7 +9,7 @@ use bilibi_records::Records;
 use bilibi_tenancy::{PartyIdentity, PartyProofs, Scope};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PartyFacts {
@@ -26,7 +26,119 @@ pub struct PartyFacts {
     pub phone: Option<String>,
     pub restricted: Vec<String>,
 }
+/// A party's record kind (`company` or `person`) and its Core id.
+pub type PartyRef = (String, i64);
+
+/// Which of these parties the company `source` has a current `role_code`
+/// relationship with, and since when, in one read for the whole list.
+/// `None` when the reader may not see company relationships.
+pub async fn related_parties(
+    client: &dyn OperationClient,
+    scope: &Scope,
+    source: i64,
+    parties: &[PartyRef],
+    role_code: &str,
+) -> bilibi_database::Result<Option<HashMap<PartyRef, Option<String>>>> {
+    let read = async {
+        let Some(role) =
+            bilibi_company::relationship_role_by_code(client, scope, role_code).await?
+        else {
+            return Ok(HashMap::new());
+        };
+        let targets = parties
+            .iter()
+            .map(|(kind, id)| party_id(kind, *id).map_err(|_| Error::Invalid))
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let source = OrganisationId::new(source).map_err(|_| Error::Invalid)?;
+        let links =
+            bilibi_company::current_relationships(client, scope, source, &targets, role.id).await?;
+        Ok(links
+            .into_iter()
+            .map(|link| {
+                let since = link.dates.from().map(|day| day.as_str().to_owned());
+                let party = match link.target {
+                    bilibi_party::PartyId::Organisation(id) => ("company".to_owned(), id.get()),
+                    bilibi_party::PartyId::Person(id) => ("person".to_owned(), id.get()),
+                };
+                (party, since)
+            })
+            .collect())
+    };
+    match read.await {
+        Ok(related) => Ok(Some(related)),
+        Err(Error::Forbidden | Error::Unauthorized) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 impl PartyFacts {
+    fn named(identity: PartyIdentity) -> Self {
+        let (kind, id) = (identity.record_kind(), identity.record_id());
+        let page = if kind == "person" {
+            "contacts"
+        } else {
+            "companies"
+        };
+        Self {
+            kind: kind.into(),
+            id,
+            path: format!("/{page}/{id}"),
+            code: identity.code,
+            name: identity.name,
+            status: identity.status,
+            tax_id: None,
+            registration_number: None,
+            email: None,
+            phone: None,
+            restricted: Vec::new(),
+        }
+    }
+    /// Every fact the reader has not been shown, until `show_*` shows it.
+    fn withhold(&mut self) {
+        self.restricted = if self.kind == "company" {
+            ["tax_id", "registration_number", "email", "phone"]
+                .map(String::from)
+                .into()
+        } else {
+            ["email", "phone"].map(String::from).into()
+        };
+    }
+    fn show_company(&mut self, company: bilibi_company::Company, masked: &HashSet<String>) {
+        self.restricted.clear();
+        for (key, value) in [
+            ("tax_id", Some(company.tax_id)),
+            ("registration_number", company.registration_number),
+            ("email", Some(company.email)),
+            ("phone", Some(company.phone)),
+        ] {
+            if masked.contains(key) {
+                self.restricted.push(key.into());
+                continue;
+            }
+            let value = value.and_then(|value| bilibi_ui::params::blank_to_none(Some(&value)));
+            match key {
+                "tax_id" => self.tax_id = value,
+                "registration_number" => self.registration_number = value,
+                "email" => self.email = value,
+                _ => self.phone = value,
+            }
+        }
+    }
+    fn show_person(&mut self, person: bilibi_person::Person) {
+        self.email = person.email;
+        self.phone = person.phone;
+        self.restricted = person.restricted;
+        // A partial personal value is not an authentic document fact. Finance
+        // treats it as withheld, including in summaries.
+        for field in person.masked {
+            match field.as_str() {
+                "email" => self.email = None,
+                "phone" => self.phone = None,
+                _ => {}
+            }
+            self.restricted.push(field);
+        }
+    }
     pub fn active(&self) -> bool {
         self.status == "active"
     }
@@ -124,25 +236,90 @@ impl<'a> PartyLinks<'a> {
         Ok(self.read(client, scope, kind, id).await?.0)
     }
 
-    /// Only the party's saved code and name, in one read: enough to name or
-    /// search records the reader may already see. `None` when Core no longer
-    /// has the record.
-    pub async fn identity(
+    /// The saved code, name and status of each of these `(kind, id)` parties,
+    /// in one read for the whole list: enough to name or search records the
+    /// reader may already see. A party Core no longer has is left out.
+    pub async fn identities(
         &self,
         client: &dyn OperationClient,
         scope: &Scope,
-        kind: &str,
-        id: i64,
-    ) -> Result<Option<PartyIdentity>> {
-        match self
+        parties: &[PartyRef],
+    ) -> Result<HashMap<PartyRef, PartyIdentity>> {
+        let ids = parties
+            .iter()
+            .map(|(kind, id)| party_id(kind, *id))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(self
             .parties
-            .party_identity(client, scope, party_id(kind, id)?)
-            .await
-        {
-            Ok(identity) => Ok(Some(identity)),
-            Err(Error::NotFound) => Ok(None),
-            Err(error) => Err(error.into()),
+            .party_identities(client, scope, &ids)
+            .await?
+            .into_iter()
+            .map(|party| ((party.record_kind().to_owned(), party.record_id()), party))
+            .collect())
+    }
+
+    /// [`Self::summary`] for a list, or with `contacts` false only the code,
+    /// name and status, in a fixed number of reads however long the list is.
+    /// Use it for the rows of a page, never `summary` in a loop.
+    pub async fn summaries(
+        &self,
+        client: &dyn OperationClient,
+        scope: &Scope,
+        parties: &[PartyRef],
+        contacts: bool,
+    ) -> Result<HashMap<PartyRef, PartyFacts>> {
+        let mut facts: HashMap<PartyRef, PartyFacts> = self
+            .identities(client, scope, parties)
+            .await?
+            .into_iter()
+            .map(|(party, identity)| (party, PartyFacts::named(identity)))
+            .collect();
+        if !contacts {
+            return Ok(facts);
         }
+        let of = |kind: &str| -> Vec<i64> {
+            facts
+                .keys()
+                .filter(|(own, _)| own == kind)
+                .map(|(_, id)| *id)
+                .collect()
+        };
+        let (companies, people) = (of("company"), of("person"));
+        for party in facts.values_mut() {
+            party.withhold();
+        }
+        if !companies.is_empty() {
+            match bilibi_company::details(client, scope, &companies).await {
+                Ok((found, masked)) => {
+                    for company in found {
+                        if let Some(party) = facts.get_mut(&("company".to_owned(), company.id)) {
+                            party.show_company(company, &masked);
+                        }
+                    }
+                }
+                Err(Error::Forbidden) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        if !people.is_empty() {
+            let ids = people
+                .into_iter()
+                .map(|id| PersonId::new(id).map_err(|_| Error::Invalid))
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            match bilibi_person::read_persons(client, scope, &ids).await {
+                Ok(found) => {
+                    for person in found {
+                        if let Some(party) = facts.get_mut(&("person".to_owned(), person.id.get()))
+                        {
+                            party.show_person(person);
+                        }
+                    }
+                }
+                Err(Error::Forbidden) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(facts)
     }
 
     /// The party's saved code, name and status in one read, with no contact or
@@ -162,38 +339,19 @@ impl<'a> PartyLinks<'a> {
                 Error::NotFound => invalid("record_id", "the linked Core party is not available"),
                 other => other.into(),
             })?;
-        Ok(PartyFacts {
-            kind: kind.into(),
-            id,
-            code: identity.code,
-            name: identity.name,
-            status: identity.status,
-            path: format!(
-                "/{}/{id}",
-                if kind == "person" {
-                    "contacts"
-                } else {
-                    "companies"
-                }
-            ),
-            tax_id: None,
-            registration_number: None,
-            email: None,
-            phone: None,
-            restricted: Vec::new(),
-        })
+        Ok(PartyFacts::named(identity))
     }
 
     /// Which of these `(kind, id)` parties have an email or phone containing
     /// the words, as the reader may see it. Reads Core's lists in pages; a
-    /// reader without a list permission has that kind read one by one.
+    /// reader without a list permission has that kind's own records read instead.
     pub async fn contact_matches(
         &self,
         client: &dyn OperationClient,
         scope: &Scope,
-        parties: &[(String, i64)],
+        parties: &[PartyRef],
         search: &str,
-    ) -> Result<HashSet<(String, i64)>> {
+    ) -> Result<HashSet<PartyRef>> {
         let needle = search.trim().to_lowercase();
         let mut found = HashSet::new();
         // No saved email or phone is this long, and Core refuses the search.
@@ -201,7 +359,7 @@ impl<'a> PartyLinks<'a> {
             return Ok(found);
         }
         let hit = |value: Option<&str>| value.is_some_and(|v| v.to_lowercase().contains(&needle));
-        let mut one_by_one = Vec::new();
+        let mut unlistable = Vec::new();
         if parties.iter().any(|(kind, _)| kind == "person") {
             let mut query = bilibi_person::Search {
                 search: needle.clone(),
@@ -216,7 +374,7 @@ impl<'a> PartyLinks<'a> {
                     {
                         Ok(page) => page,
                         Err(Error::Forbidden) => {
-                            one_by_one.push("person");
+                            unlistable.push("person");
                             break;
                         }
                         Err(error) => return Err(error.into()),
@@ -252,7 +410,7 @@ impl<'a> PartyLinks<'a> {
                     match bilibi_company::search(client.sql_client().await?, scope, &query).await {
                         Ok(page) => page,
                         Err(Error::Forbidden) => {
-                            one_by_one.push("company");
+                            unlistable.push("company");
                             break;
                         }
                         Err(error) => return Err(error.into()),
@@ -275,11 +433,15 @@ impl<'a> PartyLinks<'a> {
                 query.page += 1;
             }
         }
-        for party in parties {
-            if one_by_one.contains(&party.0.as_str()) {
-                let facts = self.summary(client, scope, &party.0, party.1).await?;
+        let unlisted: Vec<PartyRef> = parties
+            .iter()
+            .filter(|(kind, _)| unlistable.contains(&kind.as_str()))
+            .cloned()
+            .collect();
+        if !unlisted.is_empty() {
+            for (party, facts) in self.summaries(client, scope, &unlisted, true).await? {
                 if hit(facts.email.as_deref()) || hit(facts.phone.as_deref()) {
-                    found.insert(party.clone());
+                    found.insert(party);
                 }
             }
         }
@@ -298,64 +460,20 @@ impl<'a> PartyLinks<'a> {
     ) -> Result<(PartyFacts, bool)> {
         let mut seen = true;
         let mut facts = self.named(client, scope, kind, id).await?;
+        facts.withhold();
         if kind == "company" {
             match bilibi_company::detail(client, scope, id).await {
-                Ok((company, masked)) => {
-                    for (key, value) in [
-                        ("tax_id", Some(company.tax_id)),
-                        ("registration_number", company.registration_number),
-                        ("email", Some(company.email)),
-                        ("phone", Some(company.phone)),
-                    ] {
-                        if masked.contains(key) {
-                            facts.restricted.push(key.into());
-                            continue;
-                        }
-                        let value =
-                            value.and_then(|value| bilibi_ui::params::blank_to_none(Some(&value)));
-                        match key {
-                            "tax_id" => facts.tax_id = value,
-                            "registration_number" => facts.registration_number = value,
-                            "email" => facts.email = value,
-                            _ => facts.phone = value,
-                        }
-                    }
-                }
-                Err(error @ (Error::Forbidden | Error::NotFound)) => {
-                    seen = !matches!(error, Error::Forbidden);
-                    facts.restricted = ["tax_id", "registration_number", "email", "phone"]
-                        .map(String::from)
-                        .into();
-                }
+                Ok((company, masked)) => facts.show_company(company, &masked),
+                Err(Error::Forbidden) => seen = false,
+                Err(Error::NotFound) => {}
                 Err(error) => return Err(error.into()),
             }
         } else {
-            match bilibi_person::read_person(
-                client,
-                scope,
-                PersonId::new(id).map_err(|_| Error::Invalid)?,
-            )
-            .await
-            {
-                Ok(person) => {
-                    facts.email = person.email;
-                    facts.phone = person.phone;
-                    facts.restricted = person.restricted;
-                    // A partial personal value is not an authentic document
-                    // fact. Finance treats it as withheld, including in summaries.
-                    for field in person.masked {
-                        match field.as_str() {
-                            "email" => facts.email = None,
-                            "phone" => facts.phone = None,
-                            _ => {}
-                        }
-                        facts.restricted.push(field);
-                    }
-                }
-                Err(error @ (Error::Forbidden | Error::NotFound)) => {
-                    seen = !matches!(error, Error::Forbidden);
-                    facts.restricted = ["email", "phone"].map(String::from).into();
-                }
+            let id = PersonId::new(id).map_err(|_| Error::Invalid)?;
+            match bilibi_person::read_person(client, scope, id).await {
+                Ok(person) => facts.show_person(person),
+                Err(Error::Forbidden) => seen = false,
+                Err(Error::NotFound) => {}
                 Err(error) => return Err(error.into()),
             }
         }

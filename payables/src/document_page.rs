@@ -18,7 +18,7 @@ const MATCH: &str = "CASE WHEN d.document_type<>'bill' OR d.status='voided' OR N
 /// The statuses that say where a posted bill's money is.
 const MONEY: [&str; 3] = ["unpaid", "overdue", "paid"];
 
-fn today() -> Date {
+pub(crate) fn today() -> Date {
     jiff::Timestamp::now()
         .to_zoned(jiff::tz::TimeZone::UTC)
         .date()

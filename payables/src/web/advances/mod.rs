@@ -123,7 +123,8 @@ impl AdvancesTab {
             .await
             .unwrap_or_default();
         self.vendors.clear();
-        let mut vendor_input = json!({ "company_id": company, "page_size": 100 });
+        let mut vendor_input =
+            json!({ "company_id": company, "page_size": 100, "contacts": false });
         loop {
             let Ok(answer) = pages
                 .contracts

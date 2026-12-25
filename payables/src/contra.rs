@@ -146,32 +146,33 @@ impl ContraPayablesSide for Side {
                     &[&scope.tenant(), &company_id],
                 )
                 .await?;
-            let links = PartyLinks::new(&ap.parties);
-            let mut out = Vec::with_capacity(rows.len());
-            for row in rows {
-                let vendor_id: i64 = row.get(0);
-                let kind: String = row.get(1);
-                let party_id: i64 = row
-                    .get::<_, String>(2)
-                    .parse()
-                    .map_err(|_| Error::Internal)?;
-                let (party_code, party_name) =
-                    match links.summary(client, scope, &kind, party_id).await {
-                        Ok(facts) => (facts.code, facts.name),
-                        Err(LedgerError::Unauthorized) => {
-                            (String::new(), format!("{kind} #{party_id}"))
-                        }
-                        Err(e) => return Err(e),
-                    };
-                out.push(ContraSideParty {
-                    party_kind: kind,
-                    party_id,
-                    party_code,
-                    party_name,
-                    subledger_party_id: vendor_id,
-                });
-            }
-            Ok(out)
+            let parties = rows
+                .iter()
+                .map(|row| {
+                    let id: String = row.get(2);
+                    Ok((row.get(1), id.parse().map_err(|_| Error::Internal)?))
+                })
+                .collect::<bilibi_database::Result<Vec<(String, i64)>>>()?;
+            let mut names = PartyLinks::new(&ap.parties)
+                .identities(client, scope, &parties)
+                .await?;
+            Ok(rows
+                .iter()
+                .zip(parties)
+                .map(|(row, party)| {
+                    let (party_code, party_name) = names.remove(&party).map_or_else(
+                        || (String::new(), format!("{} #{}", party.0, party.1)),
+                        |named| (named.code, named.name),
+                    );
+                    ContraSideParty {
+                        party_kind: party.0,
+                        party_id: party.1,
+                        party_code,
+                        party_name,
+                        subledger_party_id: row.get(0),
+                    }
+                })
+                .collect())
         })
     }
 

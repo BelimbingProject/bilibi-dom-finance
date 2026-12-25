@@ -637,7 +637,8 @@ impl MultiPartyChooser {
     }
 }
 
-/// Whether the current company records `target` as its customer now.
+/// Whether the current company records `target` in the picker's role (its
+/// customer or its supplier) now.
 pub async fn relation(
     db: &mut bilibi_database::Db,
     pages: &PartyPickerContext,
@@ -648,38 +649,22 @@ pub async fn relation(
     let Some(company) = PartyPickerContext::company(scope) else {
         return Ok(Relation::Hidden);
     };
-    let links = match pages
-        .read_core(
-            db,
-            scope,
-            "core.company.relationship.list",
-            json!({"company_id": company}),
-        )
-        .await
-    {
-        Ok(links) => links,
-        Err(Error::Forbidden | Error::Unauthorized) => return Ok(Relation::Hidden),
-        Err(error) => return Err(error),
-    };
-    Ok(links
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|link| {
-            link["direction"] == "outgoing"
-                && link["role_code"] == pages.role
-                && link["current"] == true
-                && link["other"]["kind"]
-                    == if target_kind == "company" {
-                        "organisation"
-                    } else {
-                        "person"
-                    }
-                && link["other"]["id"].as_i64() == Some(target)
-        })
-        .map_or(Relation::Missing, |link| Relation::Recorded {
-            since: link["dates"]["effective_from"].as_str().map(str::to_owned),
-        }))
+    let party = (target_kind.to_owned(), target);
+    let client = db.get().await?;
+    let related = crate::related_parties(
+        &**client,
+        scope,
+        company,
+        std::slice::from_ref(&party),
+        pages.role,
+    )
+    .await?;
+    Ok(match related {
+        None => Relation::Hidden,
+        Some(mut related) => related
+            .remove(&party)
+            .map_or(Relation::Missing, |since| Relation::Recorded { since }),
+    })
 }
 
 /// Records `target` as a customer of the current company through Core's

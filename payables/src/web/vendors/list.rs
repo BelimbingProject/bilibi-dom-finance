@@ -1,29 +1,11 @@
 //! The Suppliers list (one row per supplier, its terms, accounts, tax, bank
 //! and national ID details, and status editable in place), with the page's
 //! header, search, pagination and company drop zone.
-use super::Vendors;
+use super::{Vendors, SIZES};
 use crate::party_sync::LinkedParty;
-use crate::web::{company, render};
-use crate::Vendor;
+use crate::web::render;
+use crate::{vendors::Supplier, Vendor};
 
-enum Shown<'a> {
-    Vendor(&'a Vendor),
-    Shared(&'a LinkedParty),
-}
-impl Shown<'_> {
-    fn code(&self) -> &str {
-        match self {
-            Self::Vendor(vendor) => &vendor.code,
-            Self::Shared(party) => &party.code,
-        }
-    }
-    fn name(&self) -> &str {
-        match self {
-            Self::Vendor(vendor) => &vendor.party.name,
-            Self::Shared(party) => &party.name,
-        }
-    }
-}
 use bilibi_database::{Error, Result};
 use bilibi_finance_ledger::AccountType;
 use bilibi_tenancy::Scope;
@@ -31,11 +13,7 @@ use bilibi_ui::*;
 use serde_json::{json, Value};
 
 impl Vendors {
-    pub(in crate::web) async fn body(
-        &self,
-        db: &mut bilibi_database::Db,
-        s: &Scope,
-    ) -> Result<String> {
+    pub(in crate::web) fn body(&self) -> Result<String> {
         let mut actions = Html::EMPTY;
         if self.can_manage {
             actions = render(CreateButton {
@@ -59,7 +37,6 @@ impl Vendors {
                 ..Alert::default()
             })?);
         }
-        let (accounts, taxes, received) = self.choices(db, s).await?;
         let mut rows = vec![];
         body.push(&render(FilterToolbar::new(
             "vendor-filters",
@@ -71,49 +48,19 @@ impl Vendors {
                 "Search suppliers",
             )],
         ))?);
-        let search = self.list.search.to_lowercase();
-        let mut shown: Vec<Shown<'_>> = self
-            .all
-            .iter()
-            .filter(|v| {
-                v.code.to_lowercase().contains(&search)
-                    || v.party.name.to_lowercase().contains(&search)
-            })
-            .map(Shown::Vendor)
-            .collect();
-        shown.extend(
-            self.shared
-                .iter()
-                .filter(|party| {
-                    search.is_empty()
-                        || party.code.to_lowercase().contains(&search)
-                        || party.name.to_lowercase().contains(&search)
-                })
-                .map(Shown::Shared),
-        );
-        shown.sort_by(|left, right| {
-            left.code()
-                .cmp(right.code())
-                .then(left.name().cmp(right.name()))
-        });
-        let total = shown.len() as u64;
-        let start = ((self.list.page.saturating_sub(1)) * self.list.page_size) as usize;
-        for item in shown
-            .into_iter()
-            .skip(start)
-            .take(self.list.page_size as usize)
-        {
-            rows.push(match item {
-                Shown::Vendor(v) => self.row(db, s, v, &accounts, &taxes, &received).await?,
-                Shown::Shared(party) => self.shared_row(party)?,
+        for supplier in &self.rows {
+            rows.push(match (&supplier.vendor, &supplier.linked_party) {
+                (Some(vendor), _) => self.row(supplier, vendor)?,
+                (None, Some(party)) => self.shared_row(party)?,
+                (None, None) => continue,
             });
         }
         let mut table = FlexTable::new("payables-vendors-table", self.columns.flex_columns(), rows)
             .phone_columns(&["company", "owed", "overdue"])
             .pagination(Pagination::new(
                 "vendor-pagination",
-                PageCounts::new(self.list.page, self.list.page_size, total),
-                &[25, 50, 100],
+                PageCounts::new(self.list.page, self.list.page_size, self.total),
+                &SIZES,
             ));
         table.actions = self.actions.values().any(|offered| !offered.is_empty());
         table.caption = "Suppliers";
@@ -152,55 +99,52 @@ impl Vendors {
 
     /// The company's postable accounts, its tax codes and its goods received
     /// not invoiced accounts, for the editors in each row.
-    async fn choices(
+    pub(super) async fn choices(
         &self,
         db: &mut bilibi_database::Db,
         s: &Scope,
+        company: i64,
     ) -> Result<(Vec<Value>, Vec<Value>, Vec<i64>)> {
-        Ok(if let Some(company) = company(s) {
-            let mut input = json!({"company_id":company,"page_size":100});
-            let received = self
-                .pages
-                .ledger
-                .goods_received_accounts(db, s, company)
-                .await
-                .unwrap_or_default();
-            let mut accounts = Vec::new();
-            loop {
-                let a = self
-                    .read(db, s, "finance.ledger.account.list", input.clone())
-                    .await;
-                let a = match a {
-                    Ok(a) => a,
-                    Err(Error::Forbidden | Error::Unauthorized) => break,
-                    Err(e) => return Err(e),
-                };
-                for row in a["records"].as_array().into_iter().flatten() {
-                    if row["active"] == true && row["is_group"] != true {
-                        accounts.push(row.clone());
-                    }
+        let received = self
+            .pages
+            .ledger
+            .goods_received_accounts(db, s, company)
+            .await
+            .unwrap_or_default();
+        let mut input = json!({"company_id":company,"page_size":100});
+        let mut accounts = Vec::new();
+        loop {
+            let a = self
+                .read(db, s, "finance.ledger.account.list", input.clone())
+                .await;
+            let a = match a {
+                Ok(a) => a,
+                Err(Error::Forbidden | Error::Unauthorized) => break,
+                Err(e) => return Err(e),
+            };
+            for row in a["records"].as_array().into_iter().flatten() {
+                if row["active"] == true && row["is_group"] != true {
+                    accounts.push(row.clone());
                 }
-                if a["next_after_code"].is_null() {
-                    break;
-                }
-                input["after_code"] = a["next_after_code"].clone();
             }
-            let mut tax_input = json!({"company_id":company,"page_size":100});
-            let mut taxes = Vec::new();
-            loop {
-                let page = self
-                    .read(db, s, "finance.payables.tax_code.list", tax_input.clone())
-                    .await?;
-                taxes.extend(page["records"].as_array().into_iter().flatten().cloned());
-                if page["next_after_id"].is_null() {
-                    break;
-                }
-                tax_input["after_id"] = page["next_after_id"].clone();
+            if a["next_after_code"].is_null() {
+                break;
             }
-            (accounts, taxes, received)
-        } else {
-            (vec![], vec![], vec![])
-        })
+            input["after_code"] = a["next_after_code"].clone();
+        }
+        let mut tax_input = json!({"company_id":company,"page_size":100});
+        let mut taxes = Vec::new();
+        loop {
+            let page = self
+                .read(db, s, "finance.payables.tax_code.list", tax_input.clone())
+                .await?;
+            taxes.extend(page["records"].as_array().into_iter().flatten().cloned());
+            if page["next_after_id"].is_null() {
+                break;
+            }
+            tax_input["after_id"] = page["next_after_id"].clone();
+        }
+        Ok((accounts, taxes, received))
     }
 
     /// A vendor relationship that is not a payables row yet. The name opens the Core record.
@@ -270,15 +214,9 @@ impl Vendors {
     }
 
     /// One supplier's row: its company link and facts, and the editors for its terms, accounts, tax and status.
-    async fn row(
-        &self,
-        db: &mut bilibi_database::Db,
-        s: &Scope,
-        v: &Vendor,
-        accounts: &[Value],
-        taxes: &[Value],
-        received: &[i64],
-    ) -> Result<FlexRow> {
+    fn row(&self, supplier: &Supplier, v: &Vendor) -> Result<FlexRow> {
+        let (accounts, taxes) = (&self.accounts, &self.taxes);
+        let received = &self.received;
         let mut row = FlexRow::new(v.id.to_string()).cell("code", Cell::text(&v.code));
         let mut company_body = render(ActionLink {
             href: &v.party.path,
@@ -308,39 +246,13 @@ impl Vendors {
                     ..Fact::default()
                 });
             }
-            let billing = match self
-                .read(
-                    db,
-                    s,
-                    if v.party.kind == "person" {
-                        "core.address.person.list"
-                    } else {
-                        "core.address.company.list"
-                    },
-                    if v.party.kind == "person" {
-                        json!({"person_id":v.party.id})
-                    } else {
-                        json!({"company_id":v.party.id})
-                    },
-                )
-                .await
-            {
-                Ok(rows) => {
-                    let lines = bilibi_finance_ledger::party_billing_lines(
-                        &rows,
-                        &self.pages.today(db, s).await?.to_string(),
-                    );
-                    Html::text(&if lines.is_empty() {
-                        "No billing address yet".into()
-                    } else {
-                        lines.join(", ")
-                    })
-                }
-                Err(Error::Forbidden | Error::Unauthorized) => render(
+            let billing = match &supplier.billing_address {
+                Some(lines) if lines.is_empty() => Html::text("No billing address yet"),
+                Some(lines) => Html::text(&lines.join(", ")),
+                None => render(
                     Restricted::new(format!("vendor-{}-billing-restricted", v.id))
                         .reason("Viewing addresses needs permission."),
                 )?,
-                Err(e) => return Err(e),
             };
             facts.push(Fact {
                 title: "Billing address",
@@ -520,29 +432,19 @@ impl Vendors {
                 )?,
             })?,
         );
-        let relation = bilibi_finance_ledger::party_relation(
-            db,
-            &self.context(),
-            s,
-            &v.party.kind,
-            v.party.id,
-        )
-        .await?;
-        let relation = match relation {
+        let relation = match supplier.recorded_in_companies {
             // Recorded is the normal case and says nothing; only a missing
             // relationship needs the person.
-            bilibi_finance_ledger::PartyRelation::Recorded { .. } => Html::EMPTY,
-            bilibi_finance_ledger::PartyRelation::Hidden => {
-                Html::text("No access to company relationships")
-            }
-            bilibi_finance_ledger::PartyRelation::Missing if self.can_manage => Self::button(
+            Some(true) => Html::EMPTY,
+            None => Html::text("No access to company relationships"),
+            Some(false) if self.can_manage => Self::button(
                 &format!("vendor-{}-relationship", v.id),
                 "record_vendor_relationship",
                 "Record as supplier",
                 "vendor",
                 &v.id.to_string(),
             )?,
-            _ => Html::text("Not recorded"),
+            Some(false) => Html::text("Not recorded"),
         };
         row = row.slot("relationship", relation);
         self.attach_actions(

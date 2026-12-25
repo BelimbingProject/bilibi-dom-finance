@@ -3,16 +3,16 @@
 //! keeps a payables row so a bill can name it, with the publisher's own
 //! supplier ID so its orders are found (`order_lines`). The Suppliers page also
 //! reads the relationship directly, so the row is visible before delivery.
-use crate::{authorize, refusal, Payables, VIEW};
+use bilibi_agent_api::OperationClient;
 use bilibi_authz::SystemScope;
 use bilibi_database::{Change, Error};
 use bilibi_events::{
     Event, EventType, On, Subscribe, Subscriber, SubscriberFuture, EVENTS, SUBSCRIBERS,
 };
 use bilibi_module_registry::{Contribution, Provenance};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tokio_postgres::{GenericClient, Transaction};
+use tokio_postgres::Transaction;
 
 use crate::MODULE;
 
@@ -38,7 +38,7 @@ inventory::submit! {
     })
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct LinkedParty {
     pub kind: String,
     pub id: i64,
@@ -46,26 +46,9 @@ pub(crate) struct LinkedParty {
     pub name: String,
 }
 
-impl Payables {
-    pub(crate) async fn linked_parties(
-        &self,
-        db: &bilibi_database::Db,
-        scope: &bilibi_tenancy::Scope,
-        company: i64,
-    ) -> crate::Result<Vec<LinkedParty>> {
-        let client = db
-            .get()
-            .await
-            .map_err(|error| refusal(bilibi_database::Error::from(error)))?;
-        authorize(&**client, scope, company, VIEW).await?;
-        shared(&**client, scope.tenant(), company)
-            .await
-            .map_err(refusal)
-    }
-}
-
+/// The company's current suppliers in Companies that have no payables row.
 pub(crate) async fn shared(
-    client: &(impl GenericClient + Sync),
+    client: &dyn OperationClient,
     tenant: i64,
     company: i64,
 ) -> bilibi_database::Result<Vec<LinkedParty>> {
