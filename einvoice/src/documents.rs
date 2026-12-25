@@ -137,7 +137,7 @@ pub struct ConsolidatedSource {
 pub struct Reconciliation {
     /// Valid (or buyer-rejected) documents without their ledger entry.
     pub unposted: Vec<ReconciliationRow>,
-    /// Cancelled documents whose entry stands.
+    /// Cancelled documents and old sandbox postings whose entry stands.
     pub unreversed: Vec<ReconciliationRow>,
 }
 
@@ -333,21 +333,26 @@ impl Recorded {
         !self.source_links.is_empty()
     }
 
-    /// What its ledger side needs: a validated document without its entry,
-    /// or a cancelled one whose entry stands; a linked one needs nothing.
+    /// A sandbox document issued before environment isolation may still own
+    /// an entry. Correct it without cancelling anything at the authority.
+    pub(crate) fn reversible(&self) -> bool {
+        self.document.environment == "sandbox" || self.status() == "cancelled"
+    }
+
     fn ledger_attention(&self, status: &str) -> Option<Attention> {
         if self.recognised_by_source() {
             return None;
         }
         let failed = |name| self.latest(name).is_some();
         let posted = self.ledger_entry_id().is_some();
-        if VALID_STATUSES.contains(&status) && !posted {
+        if self.document.environment == "production" && VALID_STATUSES.contains(&status) && !posted
+        {
             Some(if failed("posting_failed") {
                 Attention::PostingFailed
             } else {
                 Attention::Unposted
             })
-        } else if status == "cancelled" && posted && self.reversal_entry_id().is_none() {
+        } else if posted && self.reversible() && self.reversal_entry_id().is_none() {
             Some(if failed("reversal_failed") {
                 Attention::ReversalFailed
             } else {
@@ -579,14 +584,15 @@ pub(crate) async fn standing_source_document(
     client: &dyn OperationClient,
     tenant: i64,
     company_id: i64,
+    environment: &str,
     module: &str,
     record: &str,
 ) -> Result<Option<i64>> {
     Ok(client
         .query_opt(
             "SELECT finance_einvoice_standing_source_link(\
-             ROW(0, $1, $2, 0, $3, $4, 1)::finance_einvoice_source_links, 0)",
-            &[&tenant, &company_id, &module, &record],
+             ROW(0, $1, $2, 0, $3, $4, 1)::finance_einvoice_source_links, 0, $5)",
+            &[&tenant, &company_id, &module, &record, &environment],
         )
         .await?
         .ok_or(Error::Internal)?
@@ -715,7 +721,7 @@ pub(crate) async fn summaries(
 
 /// The documents whose ledger side does not match their status, newest
 /// first: valid (or buyer-rejected) documents without their entry, and
-/// cancelled documents whose entry stands, each with the reason its last
+/// cancelled or sandbox documents whose entry stands, with the reason its last
 /// posting or reversal failed. A document linked to its source never posts,
 /// so it is never listed.
 pub(crate) async fn reconciliation(
@@ -744,10 +750,11 @@ pub(crate) async fn reconciliation(
              SELECT s.document_id, s.event, l.posted, l.reversed, l.posting_failed, \
                l.reversal_failed \
              FROM status s JOIN ledger l USING (document_id) \
+             JOIN finance_einvoice_documents d ON d.id = s.document_id AND d.tenant_id = $1 AND d.company_id = $2 \
              WHERE NOT EXISTS (SELECT 1 FROM finance_einvoice_source_links k \
                                WHERE k.document_id = s.document_id) \
-               AND ((s.event = ANY($4) AND l.posted IS NULL) \
-                 OR (s.event = 'cancelled' AND l.posted IS NOT NULL AND l.reversed IS NULL)) \
+               AND ((d.environment = 'production' AND s.event = ANY($4) AND l.posted IS NULL) \
+                 OR ((d.environment = 'sandbox' OR s.event = 'cancelled') AND l.posted IS NOT NULL AND l.reversed IS NULL)) \
              ORDER BY s.document_id DESC",
             &[
                 &tenant,
@@ -761,14 +768,14 @@ pub(crate) async fn reconciliation(
     let summaries = summaries(client, authority, tenant, company_id, &ids).await?;
     let mut reconciliation = Reconciliation::default();
     for (row, document) in rows.iter().zip(summaries) {
-        let cancelled = row.get::<_, String>(1) == "cancelled";
+        let reversing = row.get::<_, Option<i64>>(2).is_some();
         let entry = ReconciliationRow {
             document,
             ledger_entry_id: row.get(2),
             reversal_entry_id: row.get(3),
-            reason: row.get(if cancelled { 5 } else { 4 }),
+            reason: row.get(if reversing { 5 } else { 4 }),
         };
-        if cancelled {
+        if reversing {
             reconciliation.unreversed.push(entry);
         } else {
             reconciliation.unposted.push(entry);

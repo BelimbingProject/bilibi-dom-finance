@@ -434,7 +434,14 @@ impl Einvoice {
                 ));
             };
             let draft_party = self
-                .buyer(client, scope, company_id, &source, &authority)
+                .buyer(
+                    client,
+                    scope,
+                    company_id,
+                    &snap.environment,
+                    &source,
+                    &authority,
+                )
                 .await?;
             let buyer_missing = validate_buyer_only(&draft_party, &authority, &snap.codes);
             let core_id = source
@@ -455,7 +462,14 @@ impl Einvoice {
                     .await?
                     .ok_or(EinvoiceError::CompanyNotFound)?;
             let draft_party = self
-                .buyer_from_core(client, scope.tenant(), company_id, core, &authority)
+                .buyer_from_core(
+                    client,
+                    scope.tenant(),
+                    company_id,
+                    &snap.environment,
+                    core,
+                    &authority,
+                )
                 .await?;
             let buyer_missing = validate_buyer_only(&draft_party, &authority, &snap.codes);
             Some(BuyerReadiness {

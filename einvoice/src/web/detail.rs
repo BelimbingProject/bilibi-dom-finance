@@ -224,6 +224,7 @@ fn actor(e: &StatusEvent, people: &bilibi_finance_ledger::People) -> Person {
 fn attention(flag: Attention, d: &DocumentView) -> Result<(&'static str, Html)> {
     let id = d.document.id;
     let (key, mut message) = attention_text(flag);
+    let sandbox = d.document.environment == "sandbox";
     // Why the last try failed, in the words the posting recorded.
     let why = |event: &str| {
         d.events
@@ -239,7 +240,7 @@ fn attention(flag: Attention, d: &DocumentView) -> Result<(&'static str, Html)> 
         )),
         Attention::Unreversed | Attention::ReversalFailed => Some((
             format!("/finance/einvoice/reconciliation#einvoice-unreversed-{id}"),
-            "Reverse it again",
+            "Reverse the entry",
         )),
         _ => None,
     };
@@ -259,9 +260,14 @@ fn attention(flag: Attention, d: &DocumentView) -> Result<(&'static str, Html)> 
                 message = format!("Valid, but not in the books yet. {reason}");
             }
         }
+        Attention::Unreversed if sandbox => {
+            message = "This sandbox e-invoice was posted to the books.".into();
+        }
         Attention::ReversalFailed => {
             if let Some(reason) = why("reversal_failed") {
-                message = format!("Cancelled, journal entry not reversed yet: {reason}");
+                message = reason;
+            } else if sandbox {
+                message = "This sandbox entry still needs reversing.".into();
             }
         }
         _ => {}
@@ -934,38 +940,47 @@ impl Detail {
                 display.mode.as_str(),
             ))?;
         }
-        view.dialog = if self.confirming {
-            render(ConfirmDialog {
-                id: "einvoice-document-cancel-confirmation",
-                consequence: "Cancel this document",
-                detail: "This requests cancellation from the authority. If accepted, the ledger reversal is attempted; check its result on this document.",
-                confirm: "Cancel document",
-                working: "Cancelling…",
-                confirm_event: "cancel",
-                cancel_event: "close_cancel",
-            }
-            .destructive())?
-        } else if self.cancelling {
-            render(Modal {
-                id: "einvoice-document-cancel-modal",
-                title: "Cancel this document",
-                cancel_event: "close_cancel",
-                description: "Requests cancellation from the tax authority and reverses the ledger entry if accepted.",
-                body: render(CancelForm {
-                    reason: Field::in_form("cancel", "reason")
-                        .id("einvoice-document-cancel-reason")
-                        .kind(InputKind::Textarea)
-                        .label("Reason (1 to 300 characters)")
-                        .value(&self.reason)
-                        .required()
-                        .attr("maxlength", "300"),
-                })?,
-                flash: Some(flash),
-                ..Default::default()
-            })?
-        } else {
-            Html::EMPTY
-        };
+        view.dialog =
+            if self.confirming {
+                render(
+                    ConfirmDialog {
+                        id: "einvoice-document-cancel-confirmation",
+                        consequence: "Cancel this document",
+                        detail: "Ask the authority to cancel this e-invoice?",
+                        confirm: "Send request",
+                        working: "Cancelling…",
+                        confirm_event: "cancel",
+                        cancel_event: "close_cancel",
+                    }
+                    .destructive(),
+                )?
+            } else if self.cancelling {
+                render(Modal {
+                    id: "einvoice-document-cancel-modal",
+                    title: "Cancel this document",
+                    cancel_event: "close_cancel",
+                    description: if self.document.as_ref().is_some_and(|d| {
+                        d.ledger_entry_id.is_some() && d.reversal_entry_id.is_none()
+                    }) {
+                        "If the authority accepts, Bilibi will try to reverse the journal entry."
+                    } else {
+                        ""
+                    },
+                    body: render(CancelForm {
+                        reason: Field::in_form("cancel", "reason")
+                            .id("einvoice-document-cancel-reason")
+                            .kind(InputKind::Textarea)
+                            .label("Reason (1 to 300 characters)")
+                            .value(&self.reason)
+                            .required()
+                            .attr("maxlength", "300"),
+                    })?,
+                    flash: Some(flash),
+                    ..Default::default()
+                })?
+            } else {
+                Html::EMPTY
+            };
         view.render().map_err(|_| Error::Internal)
     }
 }

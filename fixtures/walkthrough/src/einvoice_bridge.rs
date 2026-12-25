@@ -1,7 +1,7 @@
 //! The e-invoice ledger bridge section of the walkthrough (slice NE4), run
 //! inside the clearance section while its stand-in authority and the real
-//! submit and poll jobs are still serving. Company 002 keeps its book in USD,
-//! so its MYR validations failed to post and wait on the reconciliation read.
+//! submit and poll jobs are still serving. Sandbox clearance leaves both
+//! companies' books alone. Production proofs start with recorded responses.
 //! Company 001 keeps its book in MYR: a validation posts its one owned entry
 //! once the posting accounts are set (a retry posts what failed before); a
 //! cancellation reverses it; a self-billed purchase posts to the payable side;
@@ -12,8 +12,8 @@
 //! and never post themselves. The evidence datasets close it. Every printed
 //! line is the facade's, the jobs' or the database's answer.
 use crate::clearance::{
-    buyer, d, draft, jobs_settle, save, show, shown, text, Outcome, CLIENT_ID, CLIENT_SECRET,
-    COMPANY,
+    buyer, d, draft, jobs_settle, production_status, save, show, shown, text, Outcome, CLIENT_ID,
+    CLIENT_SECRET, COMPANY,
 };
 use bilibi_database::{Db, Error};
 use bilibi_finance_einvoice::{
@@ -183,6 +183,26 @@ async fn issue(
         .id)
 }
 
+async fn switch_environment(
+    db: &mut Db,
+    services: &Services,
+    manager: &Scope,
+    environment: &str,
+) -> Outcome<()> {
+    let target = Target::Company(OrganisationId::new(LINKED_COMPANY)?);
+    let saved = save(
+        db,
+        services,
+        manager,
+        target,
+        "finance.einvoice.environment",
+        json!(environment),
+    )
+    .await?;
+    assert_eq!(saved, "stored");
+    Ok(())
+}
+
 /// Submits a document and waits for its jobs.
 async fn clear(
     einvoice: &Einvoice,
@@ -235,37 +255,11 @@ pub(crate) async fn run(
     let einvoice = services.get::<Einvoice>(SERVICE)?;
     let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
 
-    println!(
-        "\n-- Company 002 keeps its book in USD: every MYR validation's posting failed and waits"
-    );
-    print_reconciliation(
-        "reconciliation",
-        einvoice.reconciliation(db, manager, COMPANY).await,
-    );
-    let first = einvoice
-        .reconciliation(db, manager, COMPANY)
-        .await?
-        .unposted
-        .last()
-        .map(|row| row.document.id)
-        .ok_or(Error::Internal)?;
-    show(
-        "viewer retries a posting",
-        einvoice
-            .retry_posting(db, viewer, COMPANY, first)
-            .await
-            .map(|view| ledger_side(&view)),
-    );
-    show(
-        "manager retries it",
-        einvoice
-            .retry_posting(db, manager, COMPANY, first)
-            .await
-            .map(|view| ledger_side(&view)),
-    );
+    let sandbox = einvoice.reconciliation(db, manager, COMPANY).await?;
+    assert!(sandbox.unposted.is_empty() && sandbox.unreversed.is_empty());
     let linked = Target::Company(OrganisationId::new(LINKED_COMPANY)?);
     for (key, value) in [
-        ("finance.einvoice.environment", json!("sandbox")),
+        ("finance.einvoice.environment", json!("production")),
         ("finance.einvoice.document_version", json!("1.0")),
         ("finance.einvoice.supplier.tax_id", json!("C2584563222")),
         (
@@ -293,7 +287,6 @@ pub(crate) async fn run(
     ] {
         save(db, services, manager, linked, key, value).await?;
     }
-    println!("manager saved Company 001's sandbox profile, credentials and version 1.0");
 
     println!(
         "\n-- Company 001 keeps its book in MYR: a validation posts once its accounts are set"
@@ -336,8 +329,23 @@ pub(crate) async fn run(
         &draft("NE4-INV-0", None),
     )
     .await?;
-    let view = clear(&einvoice, db, manager, LINKED_COMPANY, first).await?;
-    println!("NE4-INV-0 after its jobs: {}", ledger_side(&view));
+    production_status(db, first, "valid").await?;
+    assert!(matches!(
+        einvoice
+            .retry_posting(db, viewer, LINKED_COMPANY, first)
+            .await,
+        Err(EinvoiceError::Unauthorized)
+    ));
+    assert!(matches!(
+        einvoice
+            .retry_posting(db, manager, LINKED_COMPANY, first)
+            .await,
+        Err(EinvoiceError::LedgerFollowUpFailed(_))
+    ));
+    let view = einvoice
+        .get_document(db, manager, LINKED_COMPANY, first)
+        .await?;
+    println!("NE4-INV-0 after validation: {}", ledger_side(&view));
     println!(
         "  its last event: {:?}",
         view.events
@@ -415,6 +423,7 @@ pub(crate) async fn run(
     let posted = einvoice
         .get_document(db, manager, LINKED_COMPANY, first)
         .await?;
+    assert!(posted.ledger_entry_id.is_some() && posted.reversal_entry_id.is_none());
     ledger_show(
         "the ledger refuses a second entry for the same document",
         ledger
@@ -465,7 +474,7 @@ pub(crate) async fn run(
         einvoice.reconciliation(db, manager, LINKED_COMPANY).await,
     );
 
-    println!("\n-- A validation posts at once; a cancellation reverses");
+    println!("\n-- Production validation and cancellation");
     let sale = issue(
         db,
         &einvoice,
@@ -474,12 +483,16 @@ pub(crate) async fn run(
         &draft("NE4-INV-1", None),
     )
     .await?;
-    let view = clear(&einvoice, db, manager, LINKED_COMPANY, sale).await?;
-    shown("NE4-INV-1 after its jobs", Ok(view.clone()));
+    production_status(db, sale, "valid").await?;
+    let view = einvoice
+        .retry_posting(db, manager, LINKED_COMPANY, sale)
+        .await?;
+    shown("NE4-INV-1 after validation", Ok(view.clone()));
     println!("  {}", ledger_side(&view));
     print_entry(db, &ledger, manager, LINKED_COMPANY, view.ledger_entry_id).await;
+    production_status(db, sale, "cancelled").await?;
     let view = einvoice
-        .cancel_document(db, manager, LINKED_COMPANY, sale, "Issued in error")
+        .retry_reversal(db, manager, LINKED_COMPANY, sale)
         .await?;
     shown("manager cancels NE4-INV-1", Ok(view.clone()));
     println!("  {}", ledger_side(&view));
@@ -525,7 +538,13 @@ pub(crate) async fn run(
         }
     }
 
-    println!("\n-- A self-billed purchase posts to the payable side");
+    switch_environment(db, services, manager, "sandbox").await?;
+    println!("\n-- A sandbox self-billed purchase never enters the book");
+    let as_of = Timestamp::now().to_zoned(crate::zone()).date();
+    let before = ledger
+        .trial_balance(db, manager, LINKED_COMPANY, as_of, None)
+        .await?;
+
     let purchase = issue(
         db,
         &einvoice,
@@ -534,7 +553,35 @@ pub(crate) async fn run(
         &self_billed(draft("NE4-SB-1", None)),
     )
     .await?;
+    switch_environment(db, services, manager, "production").await?;
     let view = clear(&einvoice, db, manager, LINKED_COMPANY, purchase).await?;
+    assert_eq!(view.status, "valid");
+    assert!(view.ledger_entry_id.is_none() && view.attention.is_empty());
+    let retried = einvoice
+        .retry_posting(db, manager, LINKED_COMPANY, purchase)
+        .await?;
+    assert_eq!(retried.events, view.events);
+    assert!(einvoice
+        .reconciliation(db, manager, LINKED_COMPANY)
+        .await?
+        .unposted
+        .is_empty());
+    let retry = crate::commit_write_operation(
+        db,
+        services,
+        manager,
+        "finance.einvoice.posting.retry",
+        &json!({"company_id":LINKED_COMPANY,"document_id":purchase}),
+    )
+    .await?;
+    assert_eq!(retry["result"]["record"]["unchanged"], true);
+    assert_eq!(
+        before,
+        ledger
+            .trial_balance(db, manager, LINKED_COMPANY, as_of, None)
+            .await?
+    );
+
     println!(
         "NE4-SB-1 (self-billed {}, counterparty {:?}): {}",
         view.self_billed,
@@ -617,6 +664,83 @@ pub(crate) async fn run(
     }
     println!("QR code of a blank text: {:?}", qr_code_svg("", 160));
 
+    // Re-create a pre-upgrade sandbox posting through its real ledger owner.
+    // It is still valid at the authority. No cancellation or resubmission is needed.
+    let old = ledger
+        .post_entry(
+            db,
+            manager,
+            LINKED_COMPANY,
+            &NewEntry {
+                entry_date: as_of,
+                description: "Pre-upgrade sandbox purchase".into(),
+                reference: None,
+                lines: vec![
+                    NewLine::debit(account("5000"), Money::parse("260", book.minor_units)?),
+                    NewLine::debit(account("2100"), Money::parse("15.60", book.minor_units)?),
+                    NewLine::credit(account("2000"), Money::parse("275.60", book.minor_units)?),
+                ],
+            },
+            &PostOptions {
+                owner: Some(EntryOwner {
+                    module: "finance/einvoice".into(),
+                    record: format!("document:{purchase}"),
+                }),
+                ..Default::default()
+            },
+        )
+        .await?;
+    db.get()
+        .await?
+        .execute(
+            "INSERT INTO finance_einvoice_status_events
+        (tenant_id, company_id, document_id, event, actor_type, actor_user_id, ledger_entry_id)
+        VALUES (1,1,$1,'posted','user',1,$2)",
+            &[&purchase, &old.id],
+        )
+        .await?;
+    let correction = einvoice.reconciliation(db, manager, LINKED_COMPANY).await?;
+    assert_eq!(correction.unreversed.len(), 1);
+    assert_eq!(correction.unreversed[0].ledger_entry_id, Some(old.id));
+    let input = json!({"company_id":LINKED_COMPANY, "document_id":purchase});
+    let result = crate::commit_write_operation(
+        db,
+        services,
+        manager,
+        "finance.einvoice.reversal.retry",
+        &input,
+    )
+    .await?;
+    assert_eq!(result["result"]["record"]["unchanged"], false);
+    let corrected = einvoice
+        .retry_reversal(db, manager, LINKED_COMPANY, purchase)
+        .await?;
+    assert_eq!(corrected.status, "valid");
+    assert!(corrected.attention.is_empty());
+    let reversal = ledger
+        .get_entry(
+            db,
+            manager,
+            LINKED_COMPANY,
+            corrected.reversal_entry_id.ok_or(Error::Internal)?,
+        )
+        .await?;
+    assert_eq!(reversal.reverses_entry_id, Some(old.id));
+    assert!(einvoice
+        .reconciliation(db, manager, LINKED_COMPANY)
+        .await?
+        .unreversed
+        .is_empty());
+    let after = ledger
+        .trial_balance(db, manager, LINKED_COMPANY, as_of, None)
+        .await?;
+    assert_eq!(after.through_entry_number, before.through_entry_number + 2);
+    assert_eq!(
+        (after.total_debit, after.total_credit),
+        (before.total_debit, before.total_credit)
+    );
+    println!("Pre-upgrade sandbox posting reversed once with its clearance history intact.");
+
     println!("\n-- Foreign-currency e-invoices post MYR equivalents with zero penny drift and reverse cleanly");
     // 10.01 net + 0.61 tax = 10.62 USD @ 4.45: naive rounding would yield 44.54 + 2.71 = 47.25 != 47.26.
     let mut usd_sale = draft("NE4-USD-1", None);
@@ -660,7 +784,10 @@ pub(crate) async fn run(
         .await
         .is_err());
     let usd_id = issue(db, &einvoice, manager, LINKED_COMPANY, &usd_sale).await?;
-    let usd_view = clear(&einvoice, db, manager, LINKED_COMPANY, usd_id).await?;
+    production_status(db, usd_id, "valid").await?;
+    let usd_view = einvoice
+        .retry_posting(db, manager, LINKED_COMPANY, usd_id)
+        .await?;
     assert_eq!(usd_view.status, "valid");
     assert_eq!(usd_view.document.currency_code, "USD");
     assert_eq!(
@@ -690,14 +817,9 @@ pub(crate) async fn run(
         "NE4-USD-1 MYR entry balanced exactly: {}",
         entry_line(&usd_entry)
     );
+    production_status(db, usd_id, "cancelled").await?;
     let usd_cancelled = einvoice
-        .cancel_document(
-            db,
-            manager,
-            LINKED_COMPANY,
-            usd_id,
-            "Foreign currency reversal proof",
-        )
+        .retry_reversal(db, manager, LINKED_COMPANY, usd_id)
         .await?;
     let usd_rev_id = usd_cancelled
         .reversal_entry_id
@@ -728,7 +850,10 @@ pub(crate) async fn run(
         }
     }
     let sgd_id = issue(db, &einvoice, manager, LINKED_COMPANY, &sgd_purchase).await?;
-    let sgd_view = clear(&einvoice, db, manager, LINKED_COMPANY, sgd_id).await?;
+    production_status(db, sgd_id, "valid").await?;
+    let sgd_view = einvoice
+        .retry_posting(db, manager, LINKED_COMPANY, sgd_id)
+        .await?;
     assert_eq!(sgd_view.status, "valid");
     let sgd_entry = ledger
         .get_entry(
@@ -749,6 +874,7 @@ pub(crate) async fn run(
         entry_line(&sgd_entry)
     );
 
+    switch_environment(db, services, manager, "sandbox").await?;
     println!("\n-- A month's consolidated document (September 2026, judged at chosen instants)");
     let mut large = draft("NE4-SEP-LARGE", None);
     large.lines.truncate(1);
@@ -1148,6 +1274,47 @@ pub(crate) async fn run(
             .map(|e| e.event.as_str())
             .collect::<Vec<_>>()
     );
+    assert_eq!(view.status, "valid");
+    assert_eq!(view.document.environment, "sandbox");
+    switch_environment(db, services, manager, "production").await?;
+    let standing = ledger
+        .fiscal_standing_on(
+            &**db.get().await?,
+            manager,
+            LINKED_COMPANY,
+            &ar.module,
+            std::slice::from_ref(&ar.record),
+        )
+        .await?;
+    assert!(standing.readable && standing.documents.is_empty());
+    let live = einvoice
+        .issue_document(db, manager, LINKED_COMPANY, &linked_sale)
+        .await?;
+    assert_eq!(live.document.environment, "production");
+    production_status(db, live.document.id, "valid").await?;
+    let live = einvoice
+        .retry_posting(db, manager, LINKED_COMPANY, live.document.id)
+        .await?;
+    assert!(live.ledger_entry_id.is_none());
+    assert_eq!(live.source_links, view.source_links);
+    let duplicate = Draft {
+        code_number: text("NE4-LIVE-2"),
+        ..linked_sale.clone()
+    };
+    assert!(
+        matches!(einvoice.issue_document(db, manager, LINKED_COMPANY, &duplicate).await,
+        Err(EinvoiceError::Invalid(fields)) if fields.iter().any(|e| e.field=="source"))
+    );
+    let note = draft("NE4-WRONG-ENV", Some(view.document.id));
+    let result = einvoice
+        .issue_document(db, manager, LINKED_COMPANY, &note)
+        .await;
+    assert!(
+        matches!(result, Err(EinvoiceError::Invalid(fields)) if fields.iter().any(|e| e.field == "original_document_id"))
+    );
+    println!("Sandbox clearance left the book unchanged and the same source and number cleared in production.");
+    switch_environment(db, services, manager, "sandbox").await?;
+
     show(
         "retry its posting (the source module's accounting)",
         einvoice

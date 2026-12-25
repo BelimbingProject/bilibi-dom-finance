@@ -172,10 +172,10 @@ pub(crate) async fn core_company_facts_on(
 
 impl Einvoice {
     async fn last_buyer_snapshot(
-        &self,
         client: &dyn OperationClient,
         tenant: i64,
         company_id: i64,
+        environment: &str,
         tax_id: &Option<String>,
         name: &Option<String>,
         authority: &impl Authority,
@@ -184,11 +184,11 @@ impl Einvoice {
         Ok(client
             .query_opt(
                 "SELECT d.buyer FROM finance_einvoice_documents d \
-                 WHERE d.tenant_id = $1 AND d.company_id = $2 AND NOT (d.document_type = ANY($5)) \
+                 WHERE d.tenant_id = $1 AND d.company_id = $2 AND d.environment = $6 AND NOT (d.document_type = ANY($5)) \
                    AND CASE WHEN $3::text IS NULL THEN d.buyer->>'name' = $4 \
                             ELSE d.buyer->>'tax_id' = $3 END \
                  ORDER BY d.id DESC LIMIT 1",
-                &[&tenant, &company_id, tax_id, name, &self_billed],
+                &[&tenant, &company_id, tax_id, name, &self_billed, &environment],
             )
             .await?
             .and_then(|row| serde_json::from_value::<PartySnapshot>(row.get(0)).ok())
@@ -204,6 +204,7 @@ impl Einvoice {
         client: &dyn OperationClient,
         scope: &Scope,
         company_id: i64,
+        environment: &str,
         source: &FiscalSource,
         authority: &impl Authority,
     ) -> Result<DraftParty> {
@@ -241,16 +242,16 @@ impl Einvoice {
         } else {
             core.as_ref().and_then(|c| c.name.clone())
         };
-        let last = self
-            .last_buyer_snapshot(
-                client,
-                scope.tenant(),
-                company_id,
-                &lookup_tax_id,
-                &lookup_name,
-                authority,
-            )
-            .await?;
+        let last = Self::last_buyer_snapshot(
+            client,
+            scope.tenant(),
+            company_id,
+            environment,
+            &lookup_tax_id,
+            &lookup_name,
+            authority,
+        )
+        .await?;
         let core_addr = core.as_ref().and_then(|c| c.address.as_ref());
         let registration_number = pick(
             &party.registration_number,
@@ -340,19 +341,20 @@ impl Einvoice {
         client: &dyn OperationClient,
         tenant: i64,
         company_id: i64,
+        environment: &str,
         core: CorePartyFacts,
         authority: &impl Authority,
     ) -> Result<DraftParty> {
-        let last = self
-            .last_buyer_snapshot(
-                client,
-                tenant,
-                company_id,
-                &core.tax_id,
-                &core.name,
-                authority,
-            )
-            .await?;
+        let last = Self::last_buyer_snapshot(
+            client,
+            tenant,
+            company_id,
+            environment,
+            &core.tax_id,
+            &core.name,
+            authority,
+        )
+        .await?;
         let registration_number = core.registration_number.or(last.registration_number);
         let registration_type = last
             .registration_type

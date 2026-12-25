@@ -108,7 +108,7 @@ impl State {
                 &reconciliation.unposted,
                 "unposted",
                 "Valid, with no journal entry",
-                "Every valid e-invoice is in the books.",
+                "No entries to post.",
                 "Post again",
                 "retry_posting",
             ),
@@ -116,9 +116,9 @@ impl State {
                 1,
                 &reconciliation.unreversed,
                 "unreversed",
-                "Cancelled, with a journal entry not reversed",
-                "Every cancelled e-invoice has its journal entry reversed.",
-                "Reverse again",
+                "Journal entries to reverse",
+                "No entries to reverse.",
+                "Reverse entry for",
                 "retry_reversal",
             ),
         ] {
@@ -144,7 +144,15 @@ impl State {
                             )
                             .slot(
                                 "reason",
-                                Html::text(r.reason.as_deref().unwrap_or("not attempted")),
+                                match (r.document.environment.as_str(), r.reason.as_deref()) {
+                                    ("sandbox", Some(why)) => {
+                                        Html::text(&format!("Sandbox e-invoice. {why}"))
+                                    }
+                                    ("sandbox", None) => Html::text("Sandbox e-invoice"),
+                                    (_, Some(why)) => Html::text(why),
+                                    (_, None) if kind == "unreversed" => Html::text("Cancelled"),
+                                    _ => Html::text("Not attempted"),
+                                },
                             );
                     // Retrying acts on this row: an icon button with its name.
                     if can_retry {
@@ -156,7 +164,14 @@ impl State {
                             value: &id.to_string(),
                             button_type: "button",
                             title: &tooltip,
-                            ..IconButton::new("arrow-path", &tooltip)
+                            ..IconButton::new(
+                                if kind == "unreversed" {
+                                    "arrow-uturn-left"
+                                } else {
+                                    "arrow-path"
+                                },
+                                &tooltip,
+                            )
                         })?;
                     }
                     Ok(row)
@@ -191,7 +206,9 @@ pub(crate) fn retry_error(error: &EinvoiceError) -> String {
         EinvoiceError::LedgerFollowUpFailed(reason) => format!("It failed again: {reason}."),
         EinvoiceError::Unauthorized => bilibi_ui::forbidden("post to the ledger"),
         EinvoiceError::NotPostable => "Only a valid document can be posted.".into(),
-        EinvoiceError::NotReversible => "Only a cancelled document can be reversed.".into(),
+        EinvoiceError::NotReversible => {
+            "Cancel the production e-invoice before reversing its entry.".into()
+        }
         EinvoiceError::CompanyArchived => "The company is archived.".into(),
         EinvoiceError::DocumentNotFound => "The document no longer exists.".into(),
         _ => "Nothing was changed. Reload the page and try again.".into(),

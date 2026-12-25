@@ -607,7 +607,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, "finance/einvoice.control_op
         Operation {
             key: "finance.einvoice.posting.retry",
             title: "Retry e-invoice ledger posting",
-            summary: "Post the ledger entry for a validated e-invoice whose automatic posting failed or was not attempted.",
+            summary: "Post the ledger entry for a validated production e-invoice whose automatic posting failed or was not attempted.",
             keywords: &["retry", "posting", "ledger"],
             capability: SUBMIT,
             input: get,
@@ -619,7 +619,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, "finance/einvoice.control_op
         Operation {
             key: "finance.einvoice.reversal.retry",
             title: "Retry e-invoice ledger reversal",
-            summary: "Reverse the ledger entry for a cancelled e-invoice whose automatic reversal failed or was not attempted.",
+            summary: "Reverse the ledger entry for a cancelled e-invoice or a sandbox e-invoice posted before the upgrade.",
             keywords: &["retry", "reversal", "ledger"],
             capability: SUBMIT,
             input: get,

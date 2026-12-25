@@ -82,7 +82,7 @@ page!(
 page!(
     "reconciliation",
     "/finance/einvoice/reconciliation",
-    "E-invoices not in the books",
+    "E-invoice reconciliation",
     VIEW,
     "vaadin-invoice",
     3

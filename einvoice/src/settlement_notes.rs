@@ -155,13 +155,13 @@ impl Einvoice {
         let mut staged_in_batch = BTreeSet::new();
         let mut reserved_codes = BTreeSet::new();
         let mut previews = Vec::with_capacity(adjustments.len());
-        let known = known_notes(client, scope, company_id, adjustments).await?;
+        let known = known_notes(client, scope, company_id, &environment, adjustments).await?;
         let originals = if can_issue {
             validated_originals(
                 client,
                 scope.tenant(),
                 company_id,
-                authority.source_document_type(false),
+                &environment,
                 adjustments,
                 &known,
                 false,
@@ -331,12 +331,12 @@ impl Einvoice {
         let now = Timestamp::now();
         let mut staged_in_batch = BTreeSet::new();
         let reserved_codes = BTreeSet::new();
-        let known = known_notes(tx.sql(), scope, company_id, adjustments).await?;
+        let known = known_notes(tx.sql(), scope, company_id, &environment, adjustments).await?;
         let originals = validated_originals(
             tx.sql(),
             scope.tenant(),
             company_id,
-            authority.source_document_type(false),
+            &environment,
             adjustments,
             &known,
             true,
@@ -666,6 +666,7 @@ async fn known_notes(
     client: &dyn OperationClient,
     scope: &Scope,
     company_id: i64,
+    environment: &str,
     adjustments: &[FiscalAdjustment],
 ) -> std::result::Result<BTreeMap<String, (i64, String, String)>, Error> {
     let mut grouped: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
@@ -684,8 +685,15 @@ async fn known_notes(
     for (module, records) in grouped {
         let records: Vec<String> = records.into_iter().collect();
         for chunk in records.chunks(FISCAL_ADJUSTMENT_PAGE as usize) {
-            for (record, id, number, status) in
-                newest(client, scope.tenant(), company_id, module, chunk).await?
+            for (record, id, number, status) in newest(
+                client,
+                scope.tenant(),
+                company_id,
+                environment,
+                module,
+                chunk,
+            )
+            .await?
             {
                 known.insert(record, (id, number, status));
             }
@@ -694,7 +702,7 @@ async fn known_notes(
     Ok(known)
 }
 
-fn einvoice_to_db(error: EinvoiceError) -> Error {
+pub(crate) fn einvoice_to_db(error: EinvoiceError) -> Error {
     match error {
         EinvoiceError::Failed(err) => err,
         EinvoiceError::Unauthorized => Error::Forbidden,

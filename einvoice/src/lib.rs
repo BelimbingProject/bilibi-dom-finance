@@ -8,7 +8,7 @@
 //! 2.1 JSON builder with its byte-exact writer, the JSON XAdES signer, and
 //! the authority's code lists with each company's overrides; clearance
 //! (issuing, submitting, refreshing and cancelling a document); and the
-//! ledger bridge: a validated document's one owned entry and a cancelled
+//! ledger bridge: a production document's entry and a cancelled or sandbox
 //! one's reversal, retried from the reconciliation read, source links to the
 //! entry another Finance module already posted, the monthly consolidated
 //! document, the printable PDF on Base Artifacts with the validation link's
@@ -126,6 +126,7 @@ inventory::submit! {
             ("finance-einvoice-002-consolidation", include_str!("../migrations/002-consolidation.sql")),
             ("finance-einvoice-003-source-links", include_str!("../migrations/003-source-links.sql")),
             ("finance-einvoice-004-currency-decimals", include_str!("../migrations/004-currency-decimals.sql")),
+            ("finance-einvoice-005-environment", include_str!("../migrations/005-environment.sql")),
         ],
         services: &[
             Service { id: SERVICE, factory: |services| {
@@ -250,7 +251,7 @@ pub enum EinvoiceError {
     /// A retry asked of a document that is neither valid nor rejected.
     #[error("The document is not validated")]
     NotPostable,
-    /// A reversal retry asked of a document that is not cancelled.
+    /// A reversal retry asked of a production document that is not cancelled.
     #[error("The document is not cancelled")]
     NotReversible,
     /// The ledger follow-up was tried and failed again; the reason is also

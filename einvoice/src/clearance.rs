@@ -222,6 +222,15 @@ impl Einvoice {
             Some(id) if id > 0 => documents::fetch(client, tenant, company_id, id).await?,
             _ => None,
         };
+        if original
+            .as_ref()
+            .is_some_and(|doc| doc.document.environment != environment)
+        {
+            return Err(EinvoiceError::Invalid(vec![FieldError::new(
+                "original_document_id",
+                format!("Choose the original invoice in {environment}."),
+            )]));
+        }
         let original_rules = original.as_ref().map(|original| Original {
             document_type: original.document.document_type.clone(),
             currency_code: original.document.currency_code.clone(),
@@ -247,7 +256,7 @@ impl Einvoice {
         }
         let source = match &draft.source {
             Some(source) => Some(
-                self.source_link(client, scope, company_id, source, &valid)
+                self.source_link(client, scope, company_id, &environment, source, &valid)
                     .await?
                     .map_err(|message| {
                         EinvoiceError::Invalid(vec![FieldError::new("source", message)])
@@ -1473,6 +1482,7 @@ impl Einvoice {
         client: &dyn OperationClient,
         scope: &Scope,
         company_id: i64,
+        environment: &str,
         source: &DraftSource,
         draft: &crate::ValidDraft,
     ) -> Result<std::result::Result<(SourceLink, Option<Vec<FiscalTax>>), String>> {
@@ -1622,9 +1632,15 @@ impl Einvoice {
                 ));
             }
         };
-        if let Some(standing) =
-            documents::standing_source_document(client, scope.tenant(), company_id, module, record)
-                .await?
+        if let Some(standing) = documents::standing_source_document(
+            client,
+            scope.tenant(),
+            company_id,
+            environment,
+            module,
+            record,
+        )
+        .await?
         {
             return Ok(Err(format!(
                 "is already the source of document {standing}, which stands"
@@ -1840,7 +1856,7 @@ impl Einvoice {
 
     pub(crate) async fn environment(
         &self,
-        client: &(impl GenericClient + Sync),
+        client: &dyn OperationClient,
         scope: &Scope,
         company_id: i64,
     ) -> Result<String> {

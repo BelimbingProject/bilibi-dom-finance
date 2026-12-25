@@ -110,6 +110,8 @@ impl Einvoice {
                      JOIN finance_einvoice_source_links n ON n.tenant_id = l.tenant_id
                        AND n.company_id = l.company_id AND n.source_module = l.source_module
                        AND n.source_record = l.source_record AND n.document_id > l.document_id
+                     JOIN finance_einvoice_documents newer ON newer.id = n.document_id
+                       AND newer.tenant_id = $1 AND newer.company_id = $2 AND newer.environment = d.environment
                      CROSS JOIN LATERAL (SELECT e.event, e.recorded_at
                        FROM finance_einvoice_status_events e
                        WHERE e.tenant_id = $1 AND e.company_id = $2

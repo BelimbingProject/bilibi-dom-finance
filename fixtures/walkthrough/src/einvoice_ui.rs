@@ -510,7 +510,7 @@ pub async fn run(
     has(&refreshed, "Status read from the authority: valid.");
     has(&refreshed, "Sandbox");
     has(&refreshed, "einvoice-document-qr");
-    has(&refreshed, "Needs attention");
+    assert!(!refreshed.html.contains("Valid, but not in the books yet."));
     for (field, code) in [
         ("receivable_account", "1100"),
         ("revenue_account", "4000"),
@@ -529,9 +529,9 @@ pub async fn run(
             "stored"
         );
     }
-    let posted = facade.retry_posting(db, &manager, 1, ids[0]).await?;
-    assert!(posted.ledger_entry_id.is_some());
-    assert!(posted.validated_at.is_none());
+    let retried = facade.retry_posting(db, &manager, 1, ids[0]).await?;
+    assert!(retried.ledger_entry_id.is_none());
+    assert!(retried.validated_at.is_none());
     let pdf = event(db, &mut detail, &manager, json!({"type":"generate_pdf"})).await?;
     has(&pdf, "PDF generated.");
     let d = facade.get_document(db, &manager, 1, ids[0]).await?;
@@ -718,8 +718,8 @@ pub async fn run(
     has(&cancelled_body, "The authority cancelled the document.");
     let cancelled_view = facade.get_document(db, &manager, 1, ids[0]).await?;
     assert_eq!(cancelled_view.status, "cancelled");
-    assert_eq!(cancelled_view.ledger_entry_id, posted.ledger_entry_id);
-    assert!(cancelled_view.reversal_entry_id.is_some());
+    assert_eq!(cancelled_view.ledger_entry_id, retried.ledger_entry_id);
+    assert!(cancelled_view.reversal_entry_id.is_none());
     assert_eq!(
         cancelled_view.validated_at,
         Some("2026-11-06T09:13:00Z".parse()?)
@@ -905,7 +905,7 @@ pub async fn run(
         Some("https://example.test/DOCUMENT-0003/share/LONGID-0003-WALKTHROUGH"),
     )?;
     let before = facade.get_document(db, &manager, 1, invalid).await?;
-    assert!(before.ledger_entry_id.is_some());
+    assert!(before.ledger_entry_id.is_none());
     let saved_valid = facade.generate_pdf(db, &manager, 1, invalid).await?;
     let (entered, resume) = authority.pause_next_cancel();
     let reject_while_cancelling = {
@@ -935,7 +935,7 @@ pub async fn run(
     let after = facade.get_document(db, &manager, 1, invalid).await?;
     assert_eq!(after.status, "cancelled");
     assert_eq!(after.ledger_entry_id, before.ledger_entry_id);
-    assert!(after.reversal_entry_id.is_some());
+    assert!(after.reversal_entry_id.is_none());
     let saved_path = HashMap::from([
         ("id".into(), invalid.to_string()),
         ("artifact_id".into(), saved_valid.artifact_id),
