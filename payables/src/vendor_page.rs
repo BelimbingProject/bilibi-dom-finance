@@ -16,18 +16,20 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashMap;
 
-/// One supplier as the list shows it: a payables vendor, or a party that is a
-/// supplier in Companies and has no payables record yet.
+/// One supplier, holding only what the Suppliers list shows the same reader: a
+/// payables vendor, or a party that is a supplier in Companies and has no
+/// payables record yet, with its code, name and link (kind and id) alone.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Supplier {
     pub vendor: Option<Vendor>,
     pub linked_party: Option<LinkedParty>,
     /// The vendor's billing address as of the day asked, one line per entry;
     /// `None` when the reader may not see addresses, and always `None` for a
-    /// `linked_party`, whose address is not read.
+    /// `linked_party`.
     pub billing_address: Option<Vec<String>>,
     /// Whether Companies records the party as this company's supplier;
-    /// `None` when the reader may not see company relationships.
+    /// `None` when the reader may not see company relationships, and always
+    /// `None` for a `linked_party`.
     pub recorded_in_companies: Option<bool>,
 }
 
@@ -112,7 +114,7 @@ impl Payables {
                     vendor: None,
                     linked_party: Some(party),
                     billing_address: None,
-                    recorded_in_companies: Some(true),
+                    recorded_in_companies: None,
                 }),
                 Found::Vendor(id) => {
                     let vendor = vendors.remove(&id)?;
