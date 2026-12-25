@@ -12,6 +12,7 @@ impl Walkthrough<'_> {
         step: i64,
         received: &str,
         billed: Option<&str>,
+        cancelled: bool,
     ) -> Result<()> {
         let events = self.services.get::<Events>(bilibi_base::events::SERVICE)?;
         let boundary = self
@@ -23,7 +24,9 @@ impl Walkthrough<'_> {
                 self.manager.mutation_context("walkthrough.order.snapshot"),
             )
             .await?;
-        let status = if received == "0" {
+        let status = if cancelled {
+            "cancelled"
+        } else if received == "0" {
             "sent"
         } else {
             "partially_received"
@@ -56,14 +59,15 @@ impl Walkthrough<'_> {
 
     pub(super) async fn billing_history(&mut self, supplier: i64, vendor: i64) -> Result<()> {
         let prior = Decimal::new(31251, 4);
-        self.snapshot(supplier, 1, "0", Some("3.1251")).await?;
+        self.snapshot(supplier, 1, "0", Some("3.1251"), false)
+            .await?;
         let totals = self
             .payables
             .billed_quantities(self.db, self.manager, COMPANY, &[LINE])
             .await?;
         assert_eq!(totals[&LINE], prior);
 
-        self.snapshot(supplier, 2, "4", None).await?;
+        self.snapshot(supplier, 2, "4", None, false).await?;
         let duplicate = self
             .bill(vendor, "BILL-OLD", LINE, "3.1251", "312.51")
             .await?;
@@ -79,7 +83,8 @@ impl Walkthrough<'_> {
             .await?;
         assert_eq!(remainder.status, "posted");
         assert_eq!(remainder.match_status.as_deref(), Some("matched"));
-        self.snapshot(supplier, 3, "3", Some("3.1251")).await?;
+        self.snapshot(supplier, 3, "3", Some("3.1251"), false)
+            .await?;
         let flagged = self
             .payables
             .get_document(self.db, self.manager, COMPANY, remainder.id)
@@ -88,7 +93,7 @@ impl Walkthrough<'_> {
         assert_eq!(flagged.match_reviews[0].billed_quantity, Decimal::from(4));
         assert_eq!(flagged.match_reviews[0].received_quantity, Decimal::from(3));
 
-        self.snapshot(supplier, 4, "3", None).await?;
+        self.snapshot(supplier, 4, "3", None, false).await?;
         self.assert_match(remainder.id, "review_needed").await?;
         let evidence = self
             .payables
@@ -103,13 +108,19 @@ impl Walkthrough<'_> {
         assert_eq!(exported["already_billed_quantity"], json!("3.1251"));
         assert_eq!(exported["supplier_id"], json!(supplier));
 
-        self.snapshot(supplier, 5, "3", Some("0")).await?;
+        self.snapshot(supplier, 5, "3", Some("0"), false).await?;
         self.assert_match(remainder.id, "matched").await?;
         let cleared = self
             .payables
             .billed_quantities(self.db, self.manager, COMPANY, &[LINE])
             .await?;
         assert_eq!(cleared[&LINE], Decimal::new(8749, 4));
+
+        self.snapshot(supplier, 6, "3", None, true).await?;
+        let closed = &self.offered(json!({"order_line_ids": [LINE]})).await?[0];
+        assert_eq!(closed["billing"], "order_not_open");
+        assert_eq!(closed["quantity_left"], "0");
+        assert_eq!(closed["quantity_without_hold"], "0");
         println!("PASS 10 ordered, 4 received, 3.1251 billed before entry. Duplicate held, 0.8749 matched and reviewed after return.");
         Ok(())
     }

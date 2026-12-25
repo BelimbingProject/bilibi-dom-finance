@@ -3,7 +3,7 @@
 use super::*;
 
 impl Walkthrough<'_> {
-    async fn offered(&mut self, input: Value) -> Result<Vec<Value>> {
+    pub(super) async fn offered(&mut self, input: Value) -> Result<Vec<Value>> {
         let mut input = input;
         input["company_id"] = json!(COMPANY);
         let answer = read_op(

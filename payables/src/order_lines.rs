@@ -15,6 +15,10 @@ pub(crate) enum Billing {
     NotReceived,
     /// Posted and waiting bills take all of it.
     Billed,
+    /// An amendment replaced the line.
+    Superseded,
+    /// The order's status takes no bill.
+    OrderNotOpen,
 }
 
 /// One order line a bill line may name, with the order's own facts.
@@ -141,6 +145,7 @@ async fn read(
             "WITH copied AS (
                 SELECT l.order_line_id,l.order_id,l.order_number,l.line_number,l.description,l.unit,
                     l.currency_code,l.unit_price,l.quantity,l.order_status,
+                    l.superseded_by_amendment_id IS NOT NULL AS superseded,
                     GREATEST(l.received_quantity,0) AS received,
                     l.already_billed_quantity+COALESCE(b.posted,0) AS billed,
                     COALESCE(b.waiting,0) AS waiting,
@@ -182,7 +187,7 @@ async fn read(
              SELECT order_line_id,order_id,order_number,line_number,description,unit,currency_code,
                 unit_price,quantity,received,billed,waiting,known,stage,
                 GREATEST(CASE stage WHEN 0 THEN receivable WHEN 1 THEN orderable ELSE 0 END,0),
-                to_bill,not_received
+                to_bill,not_received,superseded,order_status
              FROM counted
              WHERE NOT EXISTS (
                 SELECT 1 FROM unnest($8::text[]) word
@@ -211,6 +216,9 @@ async fn read(
             let figure = |at: usize| r.get::<_, Decimal>(at).normalize();
             let (price, ordered, received, billed) = (figure(7), figure(8), figure(9), figure(10));
             let price_allowance = allowance(&price_tolerance, price);
+            let closed = matching::closed_to_billing(r.get(17), r.get(18));
+            let without_hold =
+                ordered.min(received) + allowance(&quantity_tolerance, ordered) - billed;
             BillableLine {
                 order_line_id: r.get(0),
                 order_id: r.get(1),
@@ -224,17 +232,16 @@ async fn read(
                 received_quantity: received,
                 billed_quantity: billed,
                 waiting_quantity: figure(11),
-                billing: match r.get::<_, i32>(13) {
+                billing: closed.unwrap_or_else(|| match r.get::<_, i32>(13) {
                     0 => Billing::ToBill,
                     1 => Billing::NotReceived,
                     _ => Billing::Billed,
-                },
-                quantity_left: figure(14),
-                quantity_without_hold: (ordered.min(received)
-                    + allowance(&quantity_tolerance, ordered)
-                    - billed)
-                    .max(Decimal::ZERO)
-                    .normalize(),
+                }),
+                quantity_left: closed.map_or_else(|| figure(14), |_| Decimal::ZERO),
+                quantity_without_hold: closed.map_or_else(
+                    || without_hold.max(Decimal::ZERO).normalize(),
+                    |_| Decimal::ZERO,
+                ),
                 lowest_unit_price: (price - price_allowance).normalize(),
                 highest_unit_price: (price + price_allowance).normalize(),
                 supplier_known: r.get(12),

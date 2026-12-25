@@ -421,7 +421,7 @@ impl Bill {
                         "order_line",
                         Cell::text(l.order_line_id.map_or_else(
                             || f::optional(&l.external_order_line_id).to_owned(),
-                            |id| self.order_line(id),
+                            |id| self.order_line(id, None),
                         )),
                     )
                     .cell("quantity", Cell::text(f::decimal(l.quantity)))
@@ -465,10 +465,15 @@ impl Bill {
     }
 
     /// "PO #7 line 2", as the order's own page names it.
-    fn order_line(&self, id: i64) -> String {
-        self.orders
-            .get(&id)
-            .map_or_else(|| "Not available".into(), |line| line.reference())
+    fn order_line(&self, id: i64, recorded: Option<i64>) -> String {
+        let found = self.orders.get(&id);
+        if let Some(line) = found.filter(|line| line.line_number.is_some()) {
+            return line.reference();
+        }
+        match found.and_then(|line| line.order_number).or(recorded) {
+            Some(order) => format!("PO #{order} · #{id}"),
+            None => format!("#{id}"),
+        }
     }
 
     pub(super) fn account(&self, id: i64) -> String {
@@ -498,7 +503,10 @@ impl Bill {
             };
             rows.push(
                 row.cell("number", Cell::text(l.line_number.to_string()))
-                    .cell("order", Cell::text(self.order_line(l.order_line_id)))
+                    .cell(
+                        "order",
+                        Cell::text(self.order_line(l.order_line_id, l.order_number)),
+                    )
                     .cell(
                         "billed",
                         Cell::text(format!(

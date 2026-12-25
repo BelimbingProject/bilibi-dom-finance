@@ -101,15 +101,23 @@ impl Line {
     }
     /// The line under the heading: which order, and what it leaves to bill.
     pub(super) fn order_note(&self) -> Option<String> {
-        self.order_line?;
+        let id = self.order_line?;
         Some(match &self.order {
             Some(order) => format!("{} · {}", order.reference(), left(order)),
-            None => "Purchase order line".into(),
+            None => format!("Purchase order line #{id}"),
         })
     }
     /// Said beside the quantity before saving, when the order cannot take it.
     pub(super) fn quantity_note(&self) -> Option<String> {
         let order = self.order.as_ref()?;
+        let closed = match order.billing {
+            Billing::Superseded => Some("The order line was amended"),
+            Billing::OrderNotOpen => Some("The order is not open to billing"),
+            _ => None,
+        };
+        if let Some(why) = closed {
+            return Some(format!("{why}, so this bill will be held."));
+        }
         let quantity = self.typed_quantity()?;
         if quantity > order.quantity_without_hold {
             let why = if order.billed_quantity >= order.ordered_quantity {
@@ -183,6 +191,8 @@ fn left(order: &BillableLine) -> String {
             measured(order.waiting_quantity, order)
         ),
         Billing::Billed => format!("{} already billed", measured(order.billed_quantity, order)),
+        Billing::Superseded => "replaced by an amendment".into(),
+        Billing::OrderNotOpen => "order not open to billing".into(),
     }
 }
 /// The goods, or what tells the line apart before a receipt describes it.

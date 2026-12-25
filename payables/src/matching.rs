@@ -4,6 +4,7 @@
 //! against that line, within the company's tolerances. The result is the
 //! figures compared and the exceptions found, which the facade records as a
 //! match event. Callers authorize first.
+use crate::order_lines::Billing;
 use crate::*;
 use bilibi_finance_ledger::MinorUnits;
 use rust_decimal::RoundingStrategy;
@@ -133,18 +134,25 @@ fn number(order: &orders::OrderLine) -> String {
         .map(|n| n.to_string())
         .unwrap_or_default()
 }
+pub(crate) fn closed_to_billing(superseded: bool, status: &str) -> Option<Billing> {
+    if superseded {
+        Some(Billing::Superseded)
+    } else {
+        (!OPEN_ORDER_STATUSES.contains(&status)).then_some(Billing::OrderNotOpen)
+    }
+}
 fn check_order(line: &mut MatchLine, order: &orders::OrderLine) {
-    if order.superseded_by_amendment_id.is_some() {
-        exception(
+    let superseded = order.superseded_by_amendment_id.is_some();
+    match closed_to_billing(superseded, &order.order_status) {
+        Some(Billing::Superseded) => exception(
             line,
             "order_line_superseded",
             format!(
                 "the order line was replaced by an amendment of order {}",
                 number(order)
             ),
-        );
-    } else if !OPEN_ORDER_STATUSES.contains(&order.order_status.as_str()) {
-        exception(
+        ),
+        Some(_) => exception(
             line,
             "order_not_open",
             format!(
@@ -152,7 +160,8 @@ fn check_order(line: &mut MatchLine, order: &orders::OrderLine) {
                 number(order),
                 order.order_status
             ),
-        );
+        ),
+        None => {}
     }
 }
 fn check_quantities(line: &mut MatchLine, order: &orders::OrderLine) {
