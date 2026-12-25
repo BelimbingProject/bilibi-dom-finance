@@ -157,7 +157,7 @@ pub(super) fn customers() -> Value {
             "after":identifier(),
             "page_size":{"type":"integer","minimum":1,"maximum":100},
             "customer_ids":{"type":"array","items":identifier(),"description":"Only these customers."},
-            "contacts":{"type":"boolean","description":"False leaves out email, phone, tax ID and registration number and answers much faster. Default true."},
+            "contacts":{"type":"boolean","description":"False leaves out email, phone, tax ID and registration number. Default true."},
             "finance_only":{"type":"boolean","description":"True answers only id, payment_terms_days, cash_discount_term_id and active, with no Core read. Default false."}
         }),
     )

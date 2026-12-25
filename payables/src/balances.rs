@@ -356,8 +356,10 @@ impl Payables {
             party.documents.push(d);
         }
         let mut parties: Vec<_> = parties.into_values().collect();
+        let keys: Vec<&str> = parties.iter().map(|p| p.party_key.as_str()).collect();
+        let vendors = vendors::of_keys(c, s.tenant(), company, &keys).await?;
         for p in &mut parties {
-            p.vendor_id = vendors::of_key(c, s.tenant(), company, &p.party_key).await?;
+            p.vendor_id = vendors.get(&p.party_key).copied();
         }
         parties.sort_by(|a, b| (&a.party_code, &a.party_key).cmp(&(&b.party_code, &b.party_key)));
         let mut buckets = empty;

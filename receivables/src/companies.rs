@@ -62,19 +62,31 @@ impl Receivables {
             .await?;
         with_party(row, party)
     }
-    /// The customer with its party's code, name and status and no contact or
-    /// registration facts, which costs one Core read instead of several.
-    pub(crate) async fn named_customer(
+    /// Customer rows with their Core parties, in a fixed number of reads.
+    /// Without `contacts` a party has its code, name and status only.
+    pub(crate) async fn customers(
         &self,
         client: &dyn OperationClient,
         scope: &Scope,
-        row: Value,
-    ) -> Result<Customer> {
-        let (kind, id) = reference(&row)?;
-        let party = PartyLinks::new(&self.parties)
-            .named(client, scope, kind, id)
+        rows: Vec<Value>,
+        contacts: bool,
+    ) -> Result<Vec<Customer>> {
+        let parties = rows
+            .iter()
+            .map(|row| reference(row).map(|(kind, id)| (kind.to_owned(), id)))
+            .collect::<Result<Vec<_>>>()?;
+        let facts = PartyLinks::new(&self.parties)
+            .summaries(client, scope, &parties, contacts)
             .await?;
-        with_party(row, party)
+        rows.into_iter()
+            .zip(&parties)
+            .map(|(row, party)| {
+                let party = facts.get(party).cloned().ok_or_else(|| {
+                    invalid("record_id", "the linked Core party is not available")
+                })?;
+                with_party(row, party)
+            })
+            .collect()
     }
     /// The saved Core code and name of each of these customers, by customer
     /// ID. A customer whose Core record is gone is left out.
@@ -91,17 +103,23 @@ impl Receivables {
                 &[&scope.tenant(), &company, &ids],
             )
             .await?;
-        let parties = PartyLinks::new(&self.parties);
-        let mut names = HashMap::new();
+        let mut customers = Vec::with_capacity(rows.len());
         for row in rows {
-            let kind: String = row.get(1);
             let record: String = row.get(2);
-            let record = record.parse().map_err(|_| Error::Invalid)?;
-            if let Some(party) = parties.identity(client, scope, &kind, record).await? {
-                names.insert(row.get(0), (party.code, party.name));
-            }
+            let record: i64 = record.parse().map_err(|_| Error::Invalid)?;
+            customers.push((row.get(0), (row.get(1), record)));
         }
-        Ok(names)
+        let parties: Vec<_> = customers.iter().map(|(_, party)| party.clone()).collect();
+        let named = PartyLinks::new(&self.parties)
+            .identities(client, scope, &parties)
+            .await?;
+        Ok(customers
+            .into_iter()
+            .filter_map(|(id, party)| {
+                let party = named.get(&party)?;
+                Some((id, (party.code.clone(), party.name.clone())))
+            })
+            .collect())
     }
     /// The customers with a record in `table` whose code or name contains
     /// `search`, for a list searched in the database: code and name are

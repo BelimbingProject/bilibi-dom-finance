@@ -368,7 +368,9 @@ impl Pages {
     ) -> Result<Vec<T>> {
         let mut records = Vec::new();
         let mut input = input;
-        input["page_size"] = json!(100);
+        if input["page_size"].is_null() {
+            input["page_size"] = json!(100);
+        }
         loop {
             let page = self.read(db, scope, key, input.clone()).await?;
             for record in page["records"].as_array().into_iter().flatten() {

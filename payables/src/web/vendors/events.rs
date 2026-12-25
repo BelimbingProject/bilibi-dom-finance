@@ -33,12 +33,19 @@ impl Vendors {
             self.notice = Some((StatusKind::Error, bilibi_ui::forbidden("manage suppliers")));
             self.reload(db, s).await?;
             return Ok(LiveBody {
-                html: self.body(db, s).await?,
+                html: self.body()?,
                 notice: self.notice.clone(),
                 ..LiveBody::default()
             });
         }
+        if self.read_for != company(s) {
+            self.reload(db, s).await?;
+        }
         let prev_notice = self.notice.take();
+        let mut changed = matches!(
+            event,
+            "filters" | "page" | "save_vendor" | "record_vendor_relationship"
+        );
         match event {
             "filters" => self.list.apply_filters(
                 &params::form_values_checked(v, "filters", params::FIELD_LIMIT)
@@ -128,7 +135,7 @@ impl Vendors {
                         )]));
                         self.notice = prev_notice;
                         return Ok(LiveBody {
-                            html: self.body(db, s).await?,
+                            html: self.body()?,
                             ..LiveBody::default()
                         });
                     };
@@ -211,6 +218,7 @@ impl Vendors {
                             c.chooser.resume_new();
                         }
                         if added > 0 {
+                            changed = true;
                             self.notice =
                                 Some((StatusKind::Success, format!("{added} supplier(s) added.")));
                         }
@@ -227,9 +235,6 @@ impl Vendors {
                     .ok_or(Error::Invalid)?;
                 let key = v["field"].as_str().ok_or(Error::Invalid)?;
                 let value = v["value"].as_str().ok_or(Error::Invalid)?;
-                if !self.all.iter().any(|v| v.id == id) {
-                    return Err(Error::Invalid);
-                }
                 let mut input = json!({"company_id":company(s),"vendor_id":id});
                 if matches!(
                     key,
@@ -293,32 +298,38 @@ impl Vendors {
                     .as_str()
                     .and_then(|v| v.parse::<i64>().ok())
                     .ok_or(Error::Invalid)?;
-                let target = self.all.iter().find(|v| v.id == id).ok_or(Error::Invalid)?;
-                let recorded = record_party_relationship(
-                    db,
-                    &context,
-                    s,
-                    credential,
-                    event,
-                    &target.party.kind,
-                    target.party.id,
-                )
-                .await?;
-                self.notice = Some(match recorded {
-                    Ok(()) => (
-                        StatusKind::Success,
-                        "Recorded as a supplier in Companies.".into(),
-                    ),
-                    Err(e) => (StatusKind::Warning, e),
+                let target = self
+                    .rows
+                    .iter()
+                    .filter_map(|row| row.vendor.as_ref())
+                    .find(|vendor| vendor.id == id)
+                    .map(|vendor| (vendor.party.kind.clone(), vendor.party.id));
+                self.notice = Some(match target {
+                    None => (StatusKind::Warning, bilibi_ui::stale_record().into()),
+                    Some((kind, party)) => {
+                        match record_party_relationship(
+                            db, &context, s, credential, event, &kind, party,
+                        )
+                        .await?
+                        {
+                            Ok(()) => (
+                                StatusKind::Success,
+                                "Recorded as a supplier in Companies.".into(),
+                            ),
+                            Err(e) => (StatusKind::Warning, e),
+                        }
+                    }
                 });
             }
             _ => return Err(Error::Invalid),
         }
         let notice = self.notice.clone();
         self.notice = notice.clone().or(prev_notice);
-        self.reload(db, s).await?;
+        if changed {
+            self.show(db, s).await?;
+        }
         Ok(LiveBody {
-            html: self.body(db, s).await?,
+            html: self.body()?,
             query: self.list.to_params(),
             notice,
             ..LiveBody::default()

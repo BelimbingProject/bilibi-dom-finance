@@ -47,6 +47,7 @@ pub use payment_formats::{
     PAYMENT_FILE_FORMATS,
 };
 mod settlements;
+mod vendor_page;
 mod vendors;
 pub use vendors::{Vendor, VendorBankDetails, VendorInput};
 mod payments;
@@ -106,7 +107,7 @@ pub const PREPAYMENT_SOURCE: &str = prepayments::PREPAYMENT_SOURCE;
 
 inventory::submit! { Module {
     id: MODULE, layer: Layer::Domains,
-    dependencies: &["base/agent_api", "base/artifacts", "base/audit", "base/authz", "base/database", "base/datetime", "base/events", "base/locale", "base/menu", "base/party_ids", "base/principal_directory", "base/records", "base/settings", "base/tenancy", "base/ui", "core/company", "core/currency", "finance/attachments", "finance/ledger"],
+    dependencies: &["base/agent_api", "base/artifacts", "base/audit", "base/authz", "base/database", "base/datetime", "base/events", "base/locale", "base/menu", "base/party_ids", "base/principal_directory", "base/records", "base/settings", "base/tenancy", "base/ui", "core/address", "core/company", "core/currency", "core/party", "finance/attachments", "finance/ledger"],
     migrations: &[
         ("finance-payables-001-documents", include_str!("../migrations/001-documents.sql")),
         ("finance-payables-002-payments", include_str!("../migrations/002-payments.sql")),

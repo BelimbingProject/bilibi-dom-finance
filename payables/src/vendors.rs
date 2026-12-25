@@ -3,8 +3,9 @@
 use crate::*;
 use crate::{settings::account, store::Table};
 use bilibi_database::Db;
-use bilibi_finance_ledger::{AccountType, PartyFacts, PartyLinks};
+use bilibi_finance_ledger::{AccountType, PartyFacts, PartyLinks, PartyRef};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Vendor {
@@ -91,6 +92,28 @@ pub(crate) async fn of_key(
     .await?
     .map(|r| r.get(0)))
 }
+/// Which of these settlement keys are of a vendor of this company, by key.
+pub(crate) async fn of_keys(
+    c: &dyn OperationClient,
+    tenant: i64,
+    company: i64,
+    keys: &[&str],
+) -> bilibi_database::Result<HashMap<String, i64>> {
+    Ok(c.query(
+        "SELECT 'vendor:' || id, id FROM finance_payables_vendors WHERE tenant_id=$1 AND company_id=$2 AND 'vendor:' || id = ANY($3)",
+        &[&tenant, &company, &keys],
+    )
+    .await?
+    .iter()
+    .map(|row| (row.get(0), row.get(1)))
+    .collect())
+}
+pub(crate) fn party(kind: Option<&str>, id: Option<&str>) -> Result<PartyRef> {
+    match (kind, id.and_then(|id| id.parse().ok())) {
+        (Some(kind), Some(id)) => Ok((kind.to_owned(), id)),
+        _ => Err(Error::Invalid.into()),
+    }
+}
 pub(crate) fn key(id: i64) -> String {
     format!("vendor:{id}")
 }
@@ -102,19 +125,50 @@ impl Payables {
         company: i64,
         id: i64,
     ) -> Result<Vendor> {
-        let row = c.query_opt("SELECT to_jsonb(v) FROM finance_payables_vendors v WHERE tenant_id=$1 AND company_id=$2 AND id=$3", &[&s.tenant(), &company,&id]).await?.ok_or_else(|| invalid("vendor_id","is not a vendor of this company"))?;
-        let mut value: Value = row.get(0);
-        let core_id = value["record_id"]
-            .as_str()
-            .and_then(|id| id.parse().ok())
-            .ok_or(Error::Invalid)?;
-        let kind = value["record_kind"].as_str().ok_or(Error::Invalid)?;
+        self.vendors_by_id(c, s, company, &[id])
+            .await?
+            .pop()
+            .ok_or_else(|| invalid("vendor_id", "is not a vendor of this company"))
+    }
+    /// These vendors of the company, in no particular order.
+    pub(crate) async fn vendors_by_id(
+        &self,
+        c: &dyn OperationClient,
+        s: &Scope,
+        company: i64,
+        ids: &[i64],
+    ) -> Result<Vec<Vendor>> {
+        let rows = c.query("SELECT to_jsonb(v) FROM finance_payables_vendors v WHERE tenant_id=$1 AND company_id=$2 AND id=ANY($3)", &[&s.tenant(), &company, &ids]).await?;
+        let rows = rows.iter().map(|row| row.get(0)).collect();
+        self.with_parties(c, s, rows, true).await
+    }
+    /// Vendor rows with their Core parties, in a fixed number of reads. Without
+    /// `contacts` a party has its code, name and status only.
+    async fn with_parties(
+        &self,
+        c: &dyn OperationClient,
+        s: &Scope,
+        rows: Vec<Value>,
+        contacts: bool,
+    ) -> Result<Vec<Vendor>> {
+        let parties = rows
+            .iter()
+            .map(|row| party(row["record_kind"].as_str(), row["record_id"].as_str()))
+            .collect::<Result<Vec<_>>>()?;
         let facts = PartyLinks::new(&self.parties)
-            .summary(c, s, kind, core_id)
+            .summaries(c, s, &parties, contacts)
             .await?;
-        value["code"] = json!(facts.code);
-        value["party"] = json!(facts);
-        serde_json::from_value(value).map_err(|_| Error::Invalid.into())
+        rows.into_iter()
+            .zip(&parties)
+            .map(|(mut row, party)| {
+                let facts = facts.get(party).ok_or_else(|| {
+                    invalid("record_id", "the linked Core party is not available")
+                })?;
+                row["code"] = json!(facts.code);
+                row["party"] = json!(facts);
+                serde_json::from_value(row).map_err(|_| Error::Invalid.into())
+            })
+            .collect()
     }
     pub async fn get_vendor(&self, db: &Db, s: &Scope, company: i64, id: i64) -> Result<Vendor> {
         let c = db.get().await.map_err(Error::from)?;
@@ -141,7 +195,7 @@ impl Payables {
     ) -> Result<Vec<Vendor>> {
         let c = db.get().await.map_err(Error::from)?;
         authorize(&**c, s, company, VIEW).await?;
-        self.vendors_on(&**c, s, company, after, limit).await
+        self.vendors_on(&**c, s, company, after, limit, true).await
     }
     pub(crate) async fn vendors_on(
         &self,
@@ -150,13 +204,14 @@ impl Payables {
         company: i64,
         after: i64,
         limit: i64,
+        contacts: bool,
     ) -> Result<Vec<Vendor>> {
         if after < 0 || !(1..=500).contains(&limit) {
             return Err(PayablesError::InvalidOption);
         }
-        let mut records = Vec::new();
-        for row in c.query("SELECT id FROM finance_payables_vendors WHERE tenant_id=$1 AND company_id=$2 AND id>$3 ORDER BY id LIMIT $4",&[&s.tenant(),&company,&after,&limit]).await? { records.push(self.vendor_read_on(c,s,company,row.get(0)).await?); }
-        Ok(records)
+        let rows = c.query("SELECT to_jsonb(v) FROM finance_payables_vendors v WHERE tenant_id=$1 AND company_id=$2 AND id>$3 ORDER BY id LIMIT $4", &[&s.tenant(), &company, &after, &limit]).await?;
+        let rows = rows.iter().map(|row| row.get(0)).collect();
+        self.with_parties(c, s, rows, contacts).await
     }
     pub(crate) async fn prepare_vendor(
         &self,

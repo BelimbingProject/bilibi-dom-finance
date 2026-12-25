@@ -1,8 +1,7 @@
 //! Every customer of the current company as a page holds them, for choices and
-//! search. Core names one party per read, and its contacts cost several more,
-//! so a page reads each customer's name once and contacts only for the
-//! customers that need them. A reload reads Finance's own fields of those held,
-//! with no Core read, and names only those recorded since.
+//! search. A page reads the names once and contacts only for the customers that
+//! need them. A reload reads Finance's own fields of those held, with no Core
+//! read, and names only those recorded since.
 use super::Pages;
 use crate::Customer;
 use bilibi_database::{Db, Result};

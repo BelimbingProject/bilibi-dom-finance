@@ -121,6 +121,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
     )
     .await?;
+    bilibi_finance_walkthrough_fixture::vendors::prove_page(db, services, &manager, 1).await?;
     let before_book = p
         .create_vendor(
             db,

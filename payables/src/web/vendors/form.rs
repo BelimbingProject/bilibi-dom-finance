@@ -2,13 +2,13 @@
 //! page or carried by "Add to…"), built on one modal and one draft held by the
 //! server.
 use super::{Create, Vendors, FORM};
-use crate::web::render;
-use crate::MANAGE_SETTINGS;
+use crate::web::{company, render};
+use crate::{Vendor, MANAGE_SETTINGS};
 use bilibi_database::{Error, Result};
 use bilibi_finance_ledger::{MultiPartyChooser, PartyErrors};
 use bilibi_tenancy::Scope;
 use bilibi_ui::*;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::HashMap;
 
 impl Vendors {
@@ -18,23 +18,31 @@ impl Vendors {
         db: &mut bilibi_database::Db,
         s: &Scope,
     ) -> Result<()> {
-        self.reload(db, s).await?;
-        let existing = self
-            .all
-            .iter()
-            .map(|vendor| {
+        let mut existing = HashMap::new();
+        let mut input = json!({"company_id":company(s),"page_size":100,"contacts":false});
+        loop {
+            let found = self
+                .read(db, s, "finance.payables.vendor.list", input.clone())
+                .await?;
+            for vendor in found["records"].as_array().into_iter().flatten() {
+                let vendor: Vendor =
+                    serde_json::from_value(vendor.clone()).map_err(|_| Error::Internal)?;
                 let query = url::form_urlencoded::Serializer::new(String::new())
                     .append_pair("search", &vendor.code)
                     .finish();
-                (
+                existing.insert(
                     format!("{}:{}", vendor.record_kind, vendor.record_id),
                     format!(
                         "/finance/payables/vendors?{query}#payables-vendors-table-row-{}",
                         vendor.id
                     ),
-                )
-            })
-            .collect();
+                );
+            }
+            if found["next_after_id"].is_null() {
+                break;
+            }
+            input["after_id"] = found["next_after_id"].clone();
+        }
         self.create = Some(Create {
             chooser: MultiPartyChooser::new("vendor-new", FORM).existing(
                 "Already a supplier",

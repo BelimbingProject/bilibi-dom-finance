@@ -287,7 +287,7 @@ impl BillForm {
         scope: &Scope,
         company: i64,
     ) -> Result<Vec<Vendor>> {
-        let mut input = json!({"company_id":company,"page_size":100});
+        let mut input = json!({"company_id":company,"page_size":100,"contacts":false});
         let mut vendors = Vec::new();
         loop {
             let answer = self

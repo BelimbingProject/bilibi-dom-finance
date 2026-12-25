@@ -640,7 +640,11 @@ impl ReadHandler for Read {
                         let mut records=Vec::with_capacity(rows.len());
                         let contacts=input["contacts"]!=json!(false);
                         let finance_only=input["finance_only"]==json!(true);
-                        for row in rows {records.push(if customer && finance_only {json!({"id":row["id"],"payment_terms_days":row["payment_terms_days"],"cash_discount_term_id":row["cash_discount_term_id"],"active":row["active"]})} else if customer && contacts {json!(service.customer(client,scope,row).await?)} else if customer {json!(service.named_customer(client,scope,row).await?)} else if table.name==TAX.name {json!(store::decode::<TaxCode>(row)?)} else {json!(store::decode::<Series>(row)?)});}
+                        if customer && !finance_only {
+                            records.extend(service.customers(client,scope,rows,contacts).await?.into_iter().map(|c|json!(c)));
+                        } else {
+                            for row in rows {records.push(if customer {json!({"id":row["id"],"payment_terms_days":row["payment_terms_days"],"cash_discount_term_id":row["cash_discount_term_id"],"active":row["active"]})} else if table.name==TAX.name {json!(store::decode::<TaxCode>(row)?)} else {json!(store::decode::<Series>(row)?)});}
+                        }
                         if customer {json!({"records":records,"next_after_id":next})} else {json!({"records":records,"next_after_code":next})}
                     }
                     Self::Aging => {
