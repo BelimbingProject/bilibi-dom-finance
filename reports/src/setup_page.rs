@@ -210,7 +210,9 @@ impl Setup {
             .display(&**client, scope, scope.current_company(), locale)
             .await?;
         let clock = Clock::resolve(&display, None, jiff::Timestamp::now());
-        let today = clock.today.to_string();
+        let today = bilibi_datetime::company_today(&**client, scope, scope.current_company())
+            .await?
+            .to_string();
         let book = self
             .pages
             .contracts

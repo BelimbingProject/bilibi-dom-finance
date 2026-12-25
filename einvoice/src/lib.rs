@@ -361,7 +361,7 @@ pub struct Setup {
     pub client_secret_set: bool,
     /// When the current environment's client secret expires, as `YYYY-MM-DD`.
     pub client_secret_expires_on: Option<String>,
-    /// Whole days from today (the database's UTC date) until it expires;
+    /// Whole days from today where the company is until it expires;
     /// negative once expired.
     pub client_secret_days_left: Option<i64>,
     pub certificate_set: bool,
@@ -592,7 +592,7 @@ impl Einvoice {
 
         let expires_on = value(&expires).filter(|date| date.parse::<Date>().is_ok());
         let days_left = match &expires_on {
-            Some(date) => Some(days_until(client, date).await?),
+            Some(date) => Some(days_until(client, scope.tenant(), company_id, date).await?),
             None => None,
         };
         let now = Timestamp::now();
@@ -767,12 +767,17 @@ pub(crate) fn text(value: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Whole days from the database's UTC date until `date` (`YYYY-MM-DD`).
-async fn days_until(client: &(impl GenericClient + Sync), date: &str) -> Result<i64> {
+/// Whole days from today where the company is until `date` (`YYYY-MM-DD`).
+async fn days_until(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    company_id: i64,
+    date: &str,
+) -> Result<i64> {
     let row = client
         .query_one(
-            "SELECT ($1::text::date - (now() AT TIME ZONE 'UTC')::date)::bigint",
-            &[&date],
+            "SELECT ($3::text::date - base_company_today($1,$2))::bigint",
+            &[&tenant, &company_id, &date],
         )
         .await
         .map_err(Error::from)?;

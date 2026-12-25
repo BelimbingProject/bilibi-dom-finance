@@ -7,7 +7,6 @@ use bilibi_database::Error;
 use bilibi_finance_ledger::FiscalSource;
 use bilibi_party::{CalendarDate, OrganisationId, PartyId};
 use bilibi_tenancy::Scope;
-use jiff::Timestamp;
 
 /// Non-restricted Core company and billing address facts pulled for a buyer.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -31,17 +30,13 @@ fn non_blank(raw: Option<String>) -> Option<String> {
     })
 }
 
-pub(crate) fn today_calendar_date() -> CalendarDate {
-    let today = Timestamp::now()
-        .to_zoned(jiff::tz::TimeZone::UTC)
-        .date()
-        .to_string();
-    CalendarDate::try_from(today).expect("UTC date formats as YYYY-MM-DD")
-}
-
-pub(crate) fn calendar_date_or_today(raw: Option<&str>) -> CalendarDate {
-    raw.and_then(|s| CalendarDate::try_from(s.trim().to_owned()).ok())
-        .unwrap_or_else(today_calendar_date)
+/// Today where the person's company is, as Core dates a new address.
+pub(crate) async fn today_calendar_date(
+    client: &dyn OperationClient,
+    scope: &Scope,
+) -> Result<CalendarDate> {
+    let today = bilibi_datetime::company_today(client, scope, scope.current_company()).await?;
+    CalendarDate::try_from(today.to_string()).map_err(|_| Error::Internal.into())
 }
 
 /// Reads the active billing/primary address for a Core company under the
@@ -62,9 +57,9 @@ pub(crate) async fn core_billing_address_on(
         Ok(Some(attached)) => attached,
         Ok(None) => {
             // An address added in Core after an older invoice was issued starts
-            // on CURRENT_DATE by default; fall back to today's active billing
+            // on the day it is added by default; fall back to today's active billing
             // address when none was effective on the invoice date.
-            let today = today_calendar_date();
+            let today = today_calendar_date(client, scope).await?;
             if as_of == &today {
                 return Ok((None, None));
             }
@@ -216,7 +211,10 @@ impl Einvoice {
         let is_core_company = party.party_kind.as_deref() == Some("company");
         let core = if is_core_company {
             if let Some(core_id) = party.party_id {
-                let as_of = calendar_date_or_today(Some(&source.issue_date));
+                let as_of = match CalendarDate::try_from(source.issue_date.trim().to_owned()) {
+                    Ok(day) => day,
+                    Err(_) => today_calendar_date(client, scope).await?,
+                };
                 core_company_facts_on(client, scope, core_id, &as_of, authority, false).await?
             } else {
                 None

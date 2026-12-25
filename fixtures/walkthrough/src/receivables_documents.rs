@@ -302,9 +302,7 @@ pub async fn run(
     else {
         panic!("issue must be a reviewed write");
     };
-    let today = jiff::Timestamp::now()
-        .to_zoned(jiff::tz::TimeZone::UTC)
-        .date();
+    let today = jiff::Timestamp::now().to_zoned(crate::zone()).date();
     match issue_handler
         .preview(
             &**db.get().await?,

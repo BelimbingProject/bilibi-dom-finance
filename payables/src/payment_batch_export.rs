@@ -81,9 +81,8 @@ impl Owner for BatchArtifactOwner {
     }
 }
 
-pub(crate) fn retain_until(payment_date: Date) -> SystemTime {
-    let now_year = Timestamp::now().to_zoned(TimeZone::UTC).date().year();
-    let base_year = payment_date.year().max(now_year);
+pub(crate) fn retain_until(payment_date: Date, today: Date) -> SystemTime {
+    let base_year = payment_date.year().max(today.year());
     let end = Date::constant(base_year, 12, 31)
         .checked_add(Span::new().years(RETENTION_YEARS))
         .unwrap_or_else(|_| Date::constant(2100, 12, 31));
@@ -530,12 +529,13 @@ impl Payables {
         .await?;
 
         let org = OrganisationId::new(company).map_err(|_| PayablesError::CompanyNotFound)?;
+        let today = bilibi_datetime::company_today(tx.sql(), s, Some(org)).await?;
         self.artifacts
             .for_owner(s, org, &BatchArtifactOwner)
             .retain_in(
                 tx,
                 &staged.artifact_id,
-                retain_until(batch.payment_date),
+                retain_until(batch.payment_date, today),
                 Some("Payment batch export"),
             )
             .await

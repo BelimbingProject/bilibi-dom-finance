@@ -64,7 +64,7 @@ impl Returns {
             ]),
             flash: None,
             framed: false,
-            today: crate::today(),
+            today: Date::ZERO,
             kept_from: None,
             period_columns: columns(
                 "sst-periods-table",
@@ -102,7 +102,7 @@ impl Returns {
 
     pub(super) async fn reload(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
         let clock = self.pages.clock(db, scope).await?;
-        self.today = clock.today;
+        self.today = self.pages.today(db, scope).await?;
         let sst = &self.pages.sst;
         let loaded = async {
             let company = company(scope).ok_or(SstError::Unauthorized)?;
@@ -271,7 +271,7 @@ impl Returns {
             row.dom_id = Some(format!("period-{}", p.period_start));
             // A return of a period still running can be prepared and read,
             // and finalised only after it ends: the row says from when.
-            let running = p.period_end >= crate::today();
+            let running = p.period_end >= self.today;
             // The due date counts down until every registered tax's return
             // of the period is finalised: an open one always, and one not
             // prepared yet unless it fell due before SST was kept here.

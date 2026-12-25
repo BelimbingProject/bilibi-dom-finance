@@ -312,7 +312,9 @@ async fn main() -> Outcome<()> {
     );
 
     // Open fiscal year covering today.
-    let today = Timestamp::now().to_zoned(jiff::tz::TimeZone::UTC).date();
+    let today = Timestamp::now()
+        .to_zoned(bilibi_finance_walkthrough_fixture::zone())
+        .date();
     let year_start = date(today.year(), 1, 1);
     let year_end = date(today.year(), 12, 31);
     ledger

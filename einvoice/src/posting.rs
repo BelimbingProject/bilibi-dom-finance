@@ -46,10 +46,9 @@ use bilibi_database::{Db, Error, MutationTransaction};
 use bilibi_finance_ledger::{
     Entry, EntryOwner, LedgerError, Money, NewEntry, NewLine, PostOptions, Reversal, POST_ENTRIES,
 };
+use bilibi_party_ids::OrganisationId;
 use bilibi_tenancy::Scope;
 use jiff::civil::Date;
-use jiff::tz::TimeZone;
-use jiff::Timestamp;
 use serde_json::{json, Map, Value};
 
 /// A status event keeps at most this much of a reason.
@@ -125,15 +124,14 @@ impl Einvoice {
         company_id: i64,
         document_id: i64,
         bridge: Bridge,
-        on: Date,
         writer: Writer<'_>,
     ) -> Settled {
         let mut outcome = self
-            .bridge_once(db, scope, company_id, document_id, bridge, on, writer)
+            .bridge_once(db, scope, company_id, document_id, bridge, writer)
             .await;
         if let Err(Refused::Transient(_)) = outcome {
             outcome = self
-                .bridge_once(db, scope, company_id, document_id, bridge, on, writer)
+                .bridge_once(db, scope, company_id, document_id, bridge, writer)
                 .await;
         }
         let message = match outcome {
@@ -162,7 +160,6 @@ impl Einvoice {
         company_id: i64,
         document_id: i64,
         bridge: Bridge,
-        on: Date,
         writer: Writer<'_>,
     ) -> std::result::Result<Option<Entry>, Refused> {
         let client = db.get_mut().await.map_err(|error| database(error.into()))?;
@@ -195,7 +192,7 @@ impl Einvoice {
                 .await
                 .map_err(refused)?,
             Bridge::Reverse => self
-                .reverse_entry(&mut tx, scope, company_id, &current, on)
+                .reverse_entry(&mut tx, scope, company_id, &current)
                 .await
                 .map_err(refused)?,
         };
@@ -288,7 +285,11 @@ impl Einvoice {
             Some(end) if current.consolidated() => end.parse::<Date>().map_err(|_| {
                 EinvoiceError::LedgerFollowUpFailed("the billing period's end is not a date".into())
             })?,
-            _ => utc_date(document.issued_at),
+            _ => {
+                let zone =
+                    bilibi_datetime::company_zone(client, scope, organisation(company_id)?).await?;
+                document.issued_at.to_zoned(zone).date()
+            }
         };
         Ok((
             NewEntry {
@@ -342,8 +343,8 @@ impl Einvoice {
         scope: &Scope,
         company_id: i64,
         current: &Recorded,
-        on: Date,
     ) -> Result<Entry> {
+        let on = company_today(tx.sql(), scope, company_id).await?;
         let (entry_id, entry_owner, reversal) = Self::build_reverse_entry(current, on)?;
         self.ledger
             .reverse_owned_entry(tx, scope, company_id, entry_id, &entry_owner, &reversal)
@@ -487,7 +488,6 @@ impl Einvoice {
         company_id: i64,
         document_id: i64,
         bridge: Bridge,
-        on: Date,
         can_read: bool,
     ) -> Result<Option<PreparedRetry>> {
         authorize(sql, scope, company_id, SUBMIT).await?;
@@ -544,6 +544,7 @@ impl Einvoice {
                     .map_err(|error| retry_refusal(from_ledger_error(error), can_read))?
             }
             Bridge::Reverse => {
+                let on = company_today(sql, scope, company_id).await?;
                 let (entry_id, entry_owner, reversal) = Self::build_reverse_entry(&current, on)
                     .map_err(|error| retry_refusal(error, can_read))?;
                 self.ledger
@@ -573,7 +574,6 @@ impl Einvoice {
         company_id: i64,
         document_id: i64,
         bridge: Bridge,
-        on: Date,
         can_read: bool,
     ) -> Result<RetryOutcome> {
         authorize(tx.sql(), scope, company_id, SUBMIT).await?;
@@ -644,10 +644,7 @@ impl Einvoice {
         }
         let entry = match bridge {
             Bridge::Post => self.post_entry(tx, scope, company_id, &current).await,
-            Bridge::Reverse => {
-                self.reverse_entry(tx, scope, company_id, &current, on)
-                    .await
-            }
+            Bridge::Reverse => self.reverse_entry(tx, scope, company_id, &current).await,
         }
         .map_err(|refusal| retry_refusal(refusal, can_read))?;
         let mut event = NewEvent::new(match bridge {
@@ -692,20 +689,13 @@ impl Einvoice {
         company_id: i64,
         document_id: i64,
     ) -> Result<DocumentView> {
-        self.retry(
-            db,
-            scope,
-            company_id,
-            document_id,
-            Bridge::Post,
-            Timestamp::now(),
-        )
-        .await
+        self.retry(db, scope, company_id, document_id, Bridge::Post)
+            .await
     }
 
     /// Reverses the ledger entry of a cancelled document whose reversal failed
-    /// or was never attempted, dated today (UTC). The same grants, results and
-    /// audit action as [`Einvoice::retry_posting`]; `NotReversible` for a
+    /// or was never attempted, dated today where the company is. The same
+    /// grants, results and audit action as [`Einvoice::retry_posting`]; `NotReversible` for a
     /// document that is not cancelled.
     pub async fn retry_reversal(
         &self,
@@ -714,15 +704,8 @@ impl Einvoice {
         company_id: i64,
         document_id: i64,
     ) -> Result<DocumentView> {
-        self.retry(
-            db,
-            scope,
-            company_id,
-            document_id,
-            Bridge::Reverse,
-            Timestamp::now(),
-        )
-        .await
+        self.retry(db, scope, company_id, document_id, Bridge::Reverse)
+            .await
     }
 
     async fn retry(
@@ -732,7 +715,6 @@ impl Einvoice {
         company_id: i64,
         document_id: i64,
         bridge: Bridge,
-        now: Timestamp,
     ) -> Result<DocumentView> {
         let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company_id, SUBMIT).await?;
@@ -765,7 +747,6 @@ impl Einvoice {
                 company_id,
                 document_id,
                 bridge,
-                utc_date(now),
                 Writer::Session(SUBMIT),
             )
             .await;
@@ -823,9 +804,19 @@ pub(crate) fn owner(document_id: i64) -> EntryOwner {
     }
 }
 
-/// The calendar date of an instant in UTC.
-pub(crate) fn utc_date(at: Timestamp) -> Date {
-    at.to_zoned(TimeZone::UTC).date()
+fn organisation(company_id: i64) -> Result<Option<OrganisationId>> {
+    OrganisationId::new(company_id)
+        .map(Some)
+        .map_err(|_| EinvoiceError::CompanyNotFound)
+}
+
+/// Today where the company is, the date a reversal takes.
+pub(crate) async fn company_today(
+    client: &dyn bilibi_tenancy::ProofClient,
+    scope: &Scope,
+    company_id: i64,
+) -> Result<Date> {
+    Ok(bilibi_datetime::company_today(client, scope, organisation(company_id)?).await?)
 }
 
 fn description(current: &Recorded) -> String {

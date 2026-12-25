@@ -1349,7 +1349,11 @@ impl ReadHandler for Read {
                     Self::VendorPage => {
                         let as_of = match v["as_of"].as_str() {
                             Some(day) => day.to_owned(),
-                            None => crate::document_page::today().to_string(),
+                            None => c
+                                .query_opt("SELECT base_company_today($1,$2)::text", &[&tenant, &company])
+                                .await?
+                                .ok_or(bilibi_database::Error::Internal)?
+                                .get(0),
                         };
                         let as_of = as_of.try_into().map_err(|_| invalid("as_of", "must be YYYY-MM-DD"))?;
                         json!(owner()?.page_vendors_on(c, s, company, &ListRequest::read(v), &as_of).await?)

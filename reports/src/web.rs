@@ -24,6 +24,7 @@ use bilibi_datetime::{
 };
 use bilibi_finance_ledger::{DimensionChoice, DimensionControls, DimensionSlice};
 use bilibi_locale::Locales;
+use bilibi_party_ids::OrganisationId;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{
@@ -136,9 +137,13 @@ impl State {
             None => company(scope)?,
         };
         let display = pages.display(request.db, scope, company).await?;
-        let clock = display.clock(None, Timestamp::now());
+        let today = pages.today(request.db, scope, company).await?;
+        let clock = Clock {
+            today,
+            ..display.clock(None, Timestamp::now())
+        };
         let years = pages
-            .financial_years(request.db, scope, clock.today, company)
+            .financial_years(request.db, scope, today, company)
             .await?;
         let spec = ListSpec {
             omit_defaults: true,
@@ -534,12 +539,16 @@ impl State {
     async fn reclock(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
         let company = drill_company(&self.query).unwrap_or(company(scope)?);
         self.display = self.pages.display(db, scope, company).await?;
-        self.clock = self
-            .display
-            .clock(self.browser_zone.as_deref(), Timestamp::now());
+        let today = self.pages.today(db, scope, company).await?;
+        self.clock = Clock {
+            today,
+            ..self
+                .display
+                .clock(self.browser_zone.as_deref(), Timestamp::now())
+        };
         self.years = self
             .pages
-            .financial_years(db, scope, self.clock.today, company)
+            .financial_years(db, scope, today, company)
             .await?;
         self.filter = self.filter.clone().financial_years(self.years);
         Ok(())
@@ -728,6 +737,13 @@ impl Pages {
         company: i64,
     ) -> Result<Option<FinancialYears>> {
         activity::financial_years(self, db, scope, today, company).await
+    }
+
+    /// Today where `company` is, the day its periods and years are read on.
+    async fn today(&self, db: &Db, scope: &Scope, company: i64) -> Result<jiff::civil::Date> {
+        let company = OrganisationId::new(company).map_err(|_| Error::Invalid)?;
+        let client = db.get().await?;
+        bilibi_datetime::company_today(&**client, scope, Some(company)).await
     }
 
     async fn display(&self, db: &Db, scope: &Scope, company: i64) -> Result<DisplayContext> {

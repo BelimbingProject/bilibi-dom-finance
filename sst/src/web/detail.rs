@@ -414,7 +414,7 @@ impl Return {
                 id: "sst-return-due",
                 value: f::due(
                     r.due_date,
-                    self.pages.clock(db, scope).await?.today,
+                    self.pages.today(db, scope).await?,
                     r.status == ReturnStatus::Open,
                 )?,
             },

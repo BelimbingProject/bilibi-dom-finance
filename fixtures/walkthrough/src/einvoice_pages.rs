@@ -188,7 +188,7 @@ pub async fn run() -> Outcome<()> {
     }
     let now = Timestamp::now();
     let month = now
-        .to_zoned(jiff::tz::TimeZone::UTC)
+        .to_zoned(crate::zone())
         .date()
         .first_of_month()
         .yesterday()?
@@ -226,7 +226,7 @@ pub async fn run() -> Outcome<()> {
         ("sandbox.client_secret", json!("wrong-for-proof")),
         (
             "sandbox.secret_expires_on",
-            json!(now.to_zoned(jiff::tz::TimeZone::UTC).date().to_string()),
+            json!(now.to_zoned(crate::zone()).date().to_string()),
         ),
     ] {
         setting(
@@ -597,7 +597,7 @@ pub async fn run() -> Outcome<()> {
         .list_fiscal_years(db, &manager, COMPANY)
         .await?
         .remove(0);
-    let current = now.to_zoned(jiff::tz::TimeZone::UTC).date();
+    let current = now.to_zoned(crate::zone()).date();
     let mut closed = None;
     let mut year_closed = false;
     for period in year

@@ -133,7 +133,7 @@ impl crate::Einvoice {
                 _ => crate::EinvoiceError::Failed(bilibi_database::Error::Internal),
             })?;
         let authority = Self::authority();
-        let today = crate::buyer_prefill::today_calendar_date();
+        let today = crate::buyer_prefill::today_calendar_date(client, scope).await?;
         let (address, address_phone) = crate::buyer_prefill::core_billing_address_on(
             client,
             scope,

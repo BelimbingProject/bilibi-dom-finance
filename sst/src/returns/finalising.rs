@@ -25,7 +25,7 @@ impl Sst {
                 authorize(&**c, s, company, FINALISE_RETURNS).await?;
                 let loaded = load(&**c, s, company, id).await?;
                 loaded.open()?;
-                if !loaded.period_ended() {
+                if !loaded.period_ended(crate::today(&**c, tenant, company).await?) {
                     return Err(SstError::PeriodNotEnded);
                 }
                 let registration =
@@ -111,7 +111,7 @@ impl Sst {
             }
             Err(error) => return Err(error),
         }
-        if !loaded.period_ended() {
+        if !loaded.period_ended(crate::today(sql, tenant, company).await?) {
             return Err(if can_read {
                 SstError::PeriodNotEnded
             } else {

@@ -449,7 +449,7 @@ impl Einvoice {
                 buyer: draft_party,
             })
         } else if let Some(customer_company_id) = query.customer_company_id {
-            let as_of = today_calendar_date();
+            let as_of = today_calendar_date(client, scope).await?;
             let core =
                 core_company_facts_on(client, scope, customer_company_id, &as_of, &authority, true)
                     .await?

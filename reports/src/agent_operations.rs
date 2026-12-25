@@ -202,7 +202,9 @@ impl ReadHandler for HomeRead {
                 .as_str()
                 .and_then(|s| s.parse::<jiff::civil::Date>().ok())
                 .ok_or_else(|| bilibi_agent_api::invalid("as_of", "Enter a date."))?;
-            let timezone = input["timezone"].as_str().unwrap_or("UTC");
+            let timezone = input["timezone"]
+                .as_str()
+                .ok_or_else(|| bilibi_agent_api::invalid("timezone", "Enter a time zone."))?;
             let returns = owner
                 .sources
                 .sst

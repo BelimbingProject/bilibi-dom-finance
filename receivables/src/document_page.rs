@@ -23,13 +23,21 @@ pub(crate) struct InvoiceSummary {
 /// evidence and owes nothing.
 const REPLACED: &str = "EXISTS(SELECT 1 FROM finance_receivables_opening_items i JOIN finance_receivables_opening_decisions x ON x.replaces_batch_id=i.batch_id AND x.tenant_id=$1 AND x.company_id=$2 WHERE i.tenant_id=$1 AND i.company_id=$2 AND i.document_id=d.id)";
 
-/// The day overdue is counted against: the one asked for, else today in UTC.
-fn as_of(input: &Value) -> Result<Date> {
+/// The day overdue is counted against: the one asked for, else today where the
+/// company is.
+async fn as_of(
+    client: &dyn OperationClient,
+    scope: &Scope,
+    company: i64,
+    input: &Value,
+) -> Result<Date> {
     match input["as_of"].as_str() {
         Some(day) => day.parse().map_err(|_| invalid("as_of", "is not a date")),
-        None => Ok(jiff::Timestamp::now()
-            .to_zoned(jiff::tz::TimeZone::UTC)
-            .date()),
+        None => {
+            let company =
+                bilibi_party_ids::OrganisationId::new(company).map_err(|_| Error::Invalid)?;
+            Ok(bilibi_datetime::company_today(client, scope, Some(company)).await?)
+        }
     }
 }
 
@@ -42,7 +50,7 @@ pub(crate) async fn page(
     input: &Value,
 ) -> Result<Value> {
     let tenant = scope.tenant();
-    let as_of = as_of(input)?;
+    let as_of = as_of(client, scope, company, input).await?;
     let day = as_of.to_string();
     let kind = input["kind"].as_str();
     let status = input["status"].as_str();
@@ -160,11 +168,12 @@ pub(crate) async fn page(
 /// still owed, and those of them past their due date.
 pub(crate) async fn summary(
     client: &dyn OperationClient,
-    tenant: i64,
+    scope: &Scope,
     company: i64,
     input: &Value,
 ) -> Result<Value> {
-    let as_of = as_of(input)?;
+    let tenant = scope.tenant();
+    let as_of = as_of(client, scope, company, input).await?;
     let day = as_of.to_string();
     let row = client
         .query_opt(

@@ -88,5 +88,6 @@ pub(crate) fn short_hash(hash: &str) -> String {
 
 /// The date of a retain-until, which is the end of that day in UTC.
 pub(crate) fn retain_until(until: jiff::Timestamp) -> String {
+    // company-day: a retain-until is stored as the end of its day in UTC.
     bilibi_finance_ledger::dates::display(until.to_zoned(jiff::tz::TimeZone::UTC).date())
 }

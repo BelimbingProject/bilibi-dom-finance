@@ -271,9 +271,7 @@ pub async fn run(
     let admin = crate::sign_in(db, services, 1, 4).await?;
     let other = crate::sign_in(db, services, 2, 5).await?;
     let facade = services.get::<Einvoice>(bilibi_finance_einvoice::SERVICE)?;
-    let today = jiff::Timestamp::now()
-        .to_zoned(jiff::tz::TimeZone::UTC)
-        .date();
+    let today = jiff::Timestamp::now().to_zoned(crate::zone()).date();
     if today.year() > crate::FISCAL_YEAR_START.year() {
         use bilibi_finance_ledger::{Ledger, NewFiscalYear};
         let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;

@@ -328,12 +328,13 @@ impl Payables {
 
         if let Some(staged) = staged {
             let org = OrganisationId::new(company).map_err(|_| PayablesError::CompanyNotFound)?;
+            let today = bilibi_datetime::company_today(tx.sql(), s, Some(org)).await?;
             self.artifacts
                 .for_owner(s, org, &BatchArtifactOwner)
                 .retain_in(
                     tx,
                     &staged.artifact_id,
-                    retain_until(batch.payment_date),
+                    retain_until(batch.payment_date, today),
                     Some("Payment batch confirmation"),
                 )
                 .await

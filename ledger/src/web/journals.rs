@@ -134,6 +134,7 @@ impl Journals {
         let window = Window::parse(query);
         let clock = Clock {
             timezone: "Etc/UTC".into(),
+            // company-day: a placeholder; the first load sets the company's clock.
             today: Timestamp::now().to_zoned(jiff::tz::TimeZone::UTC).date(),
         };
         Ok(Self {
