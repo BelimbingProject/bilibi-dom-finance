@@ -167,7 +167,7 @@ In production, once a `valid` (or `rejected`) status commits, the bridge posts t
 
 ## Ledger bridge
 
-The document keeps the environment in which it was issued. Sandbox clearance and retries never post, even after the company switches to production. The same source and number can be used once in each environment. Source choices and original invoices for notes use the current environment. A record's list, page and printed validation link use the current environment too, and fall back to its production e-invoice, so switching to sandbox does not hide it; production never shows a sandbox one. Remembered buyer and line details come from the latest e-invoice in either environment.
+The document keeps the environment in which it was issued. Sandbox clearance and retries never post, even after the company switches to production. The same source and number can be used once in each environment. Source choices and original invoices for notes use the current environment. A record's list, page, printed validation link and listed cash-discount note show its production e-invoice whatever the current environment, and a sandbox one only in sandbox when there is no production one. In the note list, readiness still follows staging in the current environment. Remembered buyer and line details come from the latest e-invoice in either environment.
 
 ### Upgrading a book with sandbox entries
 

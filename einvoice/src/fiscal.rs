@@ -112,9 +112,9 @@ pub(crate) async fn newest(
         .collect())
 }
 
-/// Each record's e-invoice in the current environment, else its production
-/// one: what a read of the record shows. A choice uses `newest`.
-pub(crate) async fn newest_or_production(
+/// Each record's production e-invoice, else the current environment's: what a
+/// read of the record shows. A choice uses `newest`.
+pub(crate) async fn production_first(
     client: &dyn OperationClient,
     tenant: i64,
     company_id: i64,
@@ -122,14 +122,14 @@ pub(crate) async fn newest_or_production(
     module: &str,
     records: &[String],
 ) -> std::result::Result<Vec<(String, i64, String, String)>, bilibi_database::Error> {
-    let mut found = newest(client, tenant, company_id, environment, module, records).await?;
+    let mut found = newest(client, tenant, company_id, "production", module, records).await?;
     if environment != "production" {
         let missing: Vec<String> = records
             .iter()
             .filter(|record| !found.iter().any(|(named, ..)| named == *record))
             .cloned()
             .collect();
-        found.extend(newest(client, tenant, company_id, "production", module, &missing).await?);
+        found.extend(newest(client, tenant, company_id, environment, module, &missing).await?);
     }
     Ok(found)
 }
@@ -182,26 +182,22 @@ impl FiscalDocuments for Issued {
             }
             let environment = active_environment(client, scope, company_id).await?;
             let records = vec![record.to_owned()];
-            let mut valid = None;
-            for environment in [environment.as_str(), "production"] {
-                valid = newest(
-                    client,
-                    scope.tenant(),
-                    company_id,
-                    environment,
-                    module,
-                    &records,
-                )
-                .await?
-                .into_iter()
-                .find(|(.., status)| status == "valid");
-                if valid.is_some() {
-                    break;
-                }
-            }
-            let Some((_, id, ..)) = valid else {
+            let Some((_, id, _, status)) = production_first(
+                client,
+                scope.tenant(),
+                company_id,
+                &environment,
+                module,
+                &records,
+            )
+            .await?
+            .into_iter()
+            .next() else {
                 return Ok(None);
             };
+            if status != "valid" {
+                return Ok(None);
+            }
             let Some(doc) = documents::fetch(client, scope.tenant(), company_id, id)
                 .await
                 .map_err(|_| bilibi_database::Error::Internal)?
@@ -235,7 +231,7 @@ impl FiscalDocuments for Issued {
                 return Ok(FiscalStandings::default());
             }
             let environment = active_environment(client, scope, company_id).await?;
-            let documents = newest_or_production(
+            let documents = production_first(
                 client,
                 scope.tenant(),
                 company_id,

@@ -26,7 +26,7 @@ use bilibi_finance_ledger::{
 };
 use bilibi_module_registry::Services;
 use bilibi_party_ids::OrganisationId;
-use bilibi_settings::Target;
+use bilibi_settings::{Settings, Target};
 use bilibi_tenancy::Scope;
 use jiff::civil::date;
 use jiff::Timestamp;
@@ -1314,6 +1314,33 @@ pub(crate) async fn run(
     );
     println!("Sandbox clearance left the book unchanged and the same source and number cleared in production.");
     switch_environment(db, services, manager, "sandbox").await?;
+    {
+        let client = db.get().await?;
+        let standing = ledger
+            .fiscal_standing_on(
+                &**client,
+                manager,
+                LINKED_COMPANY,
+                &ar.module,
+                std::slice::from_ref(&ar.record),
+            )
+            .await?;
+        assert_eq!(
+            standing.documents[0].href,
+            format!("/finance/einvoice/documents/{}", live.document.id)
+        );
+        let link = ledger
+            .fiscal_validation_url_on(
+                &**client,
+                &*services.get::<Settings>("base/settings.store")?,
+                manager,
+                LINKED_COMPANY,
+                &ar.module,
+                &ar.record,
+            )
+            .await?;
+        assert!(link.is_some_and(|url| url.contains(&format!("LIVE-{}", live.document.id))));
+    }
 
     show(
         "retry its posting (the source module's accounting)",

@@ -18,7 +18,8 @@ use bilibi_finance_ledger::{
 };
 use bilibi_finance_receivables::Receivables;
 use bilibi_finance_walkthrough_fixture::clearance::{
-    buyer, certificate, jobs_settle, save, serve, StandIn, CLIENT_ID, CLIENT_SECRET,
+    buyer, certificate, jobs_settle, production_status, save, serve, StandIn, CLIENT_ID,
+    CLIENT_SECRET,
 };
 use bilibi_finance_walkthrough_fixture::{sign_in, CHART, CURRENCY, MINOR_UNITS};
 use bilibi_party_ids::OrganisationId;
@@ -88,21 +89,17 @@ async fn run_plan(
     Ok((review, result))
 }
 
-async fn issue_and_validate_invoice_einvoice(
-    db: &mut Db,
-    einvoice: &Einvoice,
-    scope: &Scope,
-    company: i64,
+fn invoice_draft(
     doc: &bilibi_finance_receivables::Document,
     exchange_rate: Option<Decimal>,
-) -> Result<bilibi_finance_einvoice::DocumentView, Box<dyn std::error::Error>> {
+) -> Draft {
     let now = Timestamp::now();
     let issued_at = Timestamp::from_second(now.as_second()).unwrap_or(now);
     let code_number = doc
         .document_reference
         .clone()
         .expect("issued document reference");
-    let draft = Draft {
+    Draft {
         document_type: Some("01".into()),
         code_number: Some(code_number),
         issued_at: Some(issued_at),
@@ -136,7 +133,18 @@ async fn issue_and_validate_invoice_einvoice(
             ledger_entry_id: doc.ledger_entry_id,
         }),
         ..Draft::default()
-    };
+    }
+}
+
+async fn issue_and_validate_invoice_einvoice(
+    db: &mut Db,
+    einvoice: &Einvoice,
+    scope: &Scope,
+    company: i64,
+    doc: &bilibi_finance_receivables::Document,
+    exchange_rate: Option<Decimal>,
+) -> Result<bilibi_finance_einvoice::DocumentView, Box<dyn std::error::Error>> {
+    let draft = invoice_draft(doc, exchange_rate);
     let issued = einvoice.issue_document(db, scope, company, &draft).await?;
     einvoice
         .submit_document(db, scope, company, issued.document.id)
@@ -1389,6 +1397,47 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .filter(|l| l.account_id == tax_account.id)
         .fold(Decimal::ZERO, |sum, l| sum + l.debit.amount());
     assert_eq!(posted_tax, dec("0.04"));
+
+    println!("Back in sandbox, the note list shows the production note");
+    let sandbox_note = replaced.staged[0].document_id;
+    einvoice
+        .submit_document(db, &manager, company, sandbox_note)
+        .await?;
+    jobs_settle(db.get().await?).await?;
+    einvoice
+        .cancel_document(db, &manager, company, sandbox_note, "Test finished")
+        .await?;
+    let environment = "finance.einvoice.environment";
+    save(
+        db,
+        services,
+        &admin,
+        target,
+        environment,
+        json!("production"),
+    )
+    .await?;
+    let original = einvoice
+        .issue_document(db, &manager, company, &invoice_draft(&inv3, None))
+        .await?;
+    production_status(db, original.document.id, "valid").await?;
+    let live = einvoice
+        .stage_settlement_notes(db, &manager, company, Some(&alloc3_record))
+        .await?;
+    assert!(live.staged[0].created);
+    save(db, services, &admin, target, environment, json!("sandbox")).await?;
+    let pending = einvoice
+        .pending_settlement_notes(db, &manager, company)
+        .await?;
+    let note = pending
+        .iter()
+        .find(|n| n.record == alloc3_record)
+        .expect("sandbox can still stage a test note");
+    assert!(note.ready);
+    assert_eq!(
+        note.document.as_ref().map(|d| d.href.as_str()),
+        Some(live.staged[0].href.as_str())
+    );
 
     let _ = stop_tx.send(true);
     let _ = worker.await;

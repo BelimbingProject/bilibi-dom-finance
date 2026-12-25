@@ -564,7 +564,7 @@ pub async fn serve(standin: Arc<StandIn>) -> Outcome<String> {
 /// Production only accepts HTTPS and never calls the loopback authority.
 /// Start the production ledger proofs at a recorded authority response.
 /// The real submission trigger still checks the source before validation.
-pub(crate) async fn production_status(db: &Db, id: i64, event: &str) -> Outcome<()> {
+pub async fn production_status(db: &Db, id: i64, event: &str) -> Outcome<()> {
     let client = db.get().await?;
     if event == "valid" {
         assert_eq!(
@@ -593,8 +593,8 @@ pub(crate) async fn production_status(db: &Db, id: i64, event: &str) -> Outcome<
             client
                 .execute(
                     "INSERT INTO finance_einvoice_status_events
-             (tenant_id,company_id,document_id,event,document_uuid,actor_type,actor_user_id)
-             SELECT tenant_id,company_id,id,$2,'LIVE-' || id,'user',1
+             (tenant_id,company_id,document_id,event,document_uuid,long_id,actor_type,actor_user_id)
+             SELECT tenant_id,company_id,id,$2,'LIVE-' || id,'LONG-' || id,'user',1
              FROM finance_einvoice_documents
              WHERE tenant_id=1 AND company_id=1 AND id=$1 AND environment='production'",
                     &[&id, &status],

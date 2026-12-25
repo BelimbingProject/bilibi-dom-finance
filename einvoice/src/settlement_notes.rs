@@ -23,9 +23,7 @@ use self::draft::{is_concrete_record, validated_originals, Evaluated, PreparedNo
 use crate::authority::Authority;
 use crate::code_lists::{self, Codes};
 use crate::documents;
-use crate::fiscal::{
-    ledger_error, may, newest, newest_or_production, replaceable, standing, START,
-};
+use crate::fiscal::{ledger_error, may, newest, production_first, replaceable, standing, START};
 use crate::{authorize, Einvoice, EinvoiceError, FieldError, Result, ISSUE, VIEW};
 use bilibi_agent_api::OperationClient;
 use bilibi_database::{Db, Error, MutationTransaction};
@@ -157,15 +155,8 @@ impl Einvoice {
         let mut staged_in_batch = BTreeSet::new();
         let mut reserved_codes = BTreeSet::new();
         let mut previews = Vec::with_capacity(adjustments.len());
-        let known = known_notes(
-            client,
-            scope,
-            company_id,
-            &environment,
-            adjustments,
-            !can_issue,
-        )
-        .await?;
+        let known =
+            known_notes(client, scope, company_id, &environment, adjustments, false).await?;
         let originals = if can_issue {
             validated_originals(
                 client,
@@ -569,9 +560,21 @@ impl Einvoice {
         let previews = self
             .preview_adjustments_on(client, scope, company_id, &adjustments)
             .await?;
+        let environment = self.environment(client, scope, company_id).await?;
+        let existing =
+            known_notes(client, scope, company_id, &environment, &adjustments, true).await?;
         let mut items = Vec::new();
         for (adj, preview) in adjustments.into_iter().zip(previews) {
-            if pending_only && preview.already_staged.is_some() {
+            let document = existing
+                .get(&adj.record)
+                .filter(|(_, _, status)| !replaceable(status))
+                .map(|(id, number, status)| {
+                    standing(adj.record.clone(), *id, number.clone(), status.clone())
+                });
+            if pending_only
+                && !preview.will_stage
+                && (preview.already_staged.is_some() || document.is_some())
+            {
                 continue;
             }
             items.push(SettlementNoteStatus {
@@ -587,9 +590,9 @@ impl Einvoice {
                 original_document_id: preview.original_document_id,
                 original_code_number: preview.original_code_number,
                 document_type: preview.document_type,
-                document: preview.already_staged,
                 ready: preview.will_stage,
-                skip_reason: preview.skip_reason,
+                skip_reason: preview.skip_reason.filter(|_| document.is_none()),
+                document,
             });
         }
         Ok(items)
@@ -706,7 +709,7 @@ async fn known_notes(
         for chunk in records.chunks(FISCAL_ADJUSTMENT_PAGE as usize) {
             let tenant = scope.tenant();
             let found = if reading {
-                newest_or_production(client, tenant, company_id, environment, module, chunk).await?
+                production_first(client, tenant, company_id, environment, module, chunk).await?
             } else {
                 newest(client, tenant, company_id, environment, module, chunk).await?
             };
