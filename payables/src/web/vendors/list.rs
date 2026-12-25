@@ -4,7 +4,7 @@
 use super::{Vendors, SIZES};
 use crate::party_sync::LinkedParty;
 use crate::web::render;
-use crate::{vendor_page::Supplier, Vendor};
+use crate::{vendors::Supplier, Vendor};
 
 use bilibi_database::{Error, Result};
 use bilibi_finance_ledger::AccountType;

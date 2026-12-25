@@ -189,6 +189,38 @@ pub(super) fn document_summary_schema() -> Value {
         json!({"as_of":{"type":"string","format":"date","description":"The day overdue is counted against: today where the company is. Defaults to today in UTC."}}),
     )
 }
+pub(super) fn vendor_schema(update: bool) -> Value {
+    let mut props = json!({
+        "payment_terms_days": {"type":"integer","minimum":0,"maximum":3650},
+        "payable_account_id": identifier(),
+        "expense_account_id": identifier(),
+        "tax_code_id": identifier(),
+        "clear_payable_account": boolean(),
+        "clear_expense_account": boolean(),
+        "clear_tax_code": boolean(),
+        "bank_account_number": string(64),
+        "bank_code": string(32),
+        "payee_id": string(64),
+        "national_id": string(64),
+        "clear_bank_account_number": boolean(),
+        "clear_bank_code": boolean(),
+        "clear_payee_id": boolean(),
+        "clear_national_id": boolean(),
+        "active": boolean(),
+    });
+    let mut required = vec![];
+    if !update {
+        props["record_kind"] = json!({"type":"string","enum":["company","person"]});
+        props["record_id"] = identifier();
+        props["new_company"] = json!({"type":"object","required":["name"],"properties":{"name":string(160),"registration_number":string(255),"tax_id":string(64),"email":string(254),"phone":string(64),"create_anyway":{"type":"object"}}});
+        props["new_person"] = json!({"type":"object","required":["name","kind"],"properties":{"name":string(160),"kind":json!({"type":"string","enum":["human","agent"]}),"email":string(254),"phone":string(64)}});
+    }
+    if update {
+        props["vendor_id"] = identifier();
+        required.push("vendor_id");
+    }
+    schema(&required, props)
+}
 pub(super) fn vendor_page_schema() -> Value {
     schema(
         &[],

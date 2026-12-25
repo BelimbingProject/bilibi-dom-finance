@@ -12,10 +12,10 @@ use std::{collections::BTreeMap, future::Future, pin::Pin, sync::OnceLock};
 
 mod schemas;
 use schemas::{
-    aging, bank_account_schema, bill_create_schema, boolean, company, dated_document, day,
-    document_id, document_page_schema, document_schema, document_summary_schema, identifier,
-    list_schema, output, payment_id, payment_schema, replace_schema, request_id, schema,
-    settings_schema, string, tax_schema, vendor_page_schema,
+    aging, bank_account_schema, bill_create_schema, company, dated_document, day, document_id,
+    document_page_schema, document_schema, document_summary_schema, identifier, list_schema,
+    output, payment_id, payment_schema, replace_schema, request_id, schema, settings_schema,
+    string, tax_schema, vendor_page_schema, vendor_schema,
 };
 
 static OWNER: OnceLock<Arc<Payables>> = OnceLock::new();
@@ -351,38 +351,6 @@ async fn vendor_input(
         }
     }
     serde_json::from_value(input).map_err(|_| invalid("base", "vendor settings are invalid"))
-}
-fn vendor_schema(update: bool) -> Value {
-    let mut props = json!({
-        "payment_terms_days": {"type":"integer","minimum":0,"maximum":3650},
-        "payable_account_id": identifier(),
-        "expense_account_id": identifier(),
-        "tax_code_id": identifier(),
-        "clear_payable_account": boolean(),
-        "clear_expense_account": boolean(),
-        "clear_tax_code": boolean(),
-        "bank_account_number": string(64),
-        "bank_code": string(32),
-        "payee_id": string(64),
-        "national_id": string(64),
-        "clear_bank_account_number": boolean(),
-        "clear_bank_code": boolean(),
-        "clear_payee_id": boolean(),
-        "clear_national_id": boolean(),
-        "active": boolean(),
-    });
-    let mut required = vec![];
-    if !update {
-        props["record_kind"] = json!({"type":"string","enum":["company","person"]});
-        props["record_id"] = identifier();
-        props["new_company"] = json!({"type":"object","required":["name"],"properties":{"name":string(160),"registration_number":string(255),"tax_id":string(64),"email":string(254),"phone":string(64),"create_anyway":{"type":"object"}}});
-        props["new_person"] = json!({"type":"object","required":["name","kind"],"properties":{"name":string(160),"kind":json!({"type":"string","enum":["human","agent"]}),"email":string(254),"phone":string(64)}});
-    }
-    if update {
-        props["vendor_id"] = identifier();
-        required.push("vendor_id");
-    }
-    schema(&required, props)
 }
 async fn resolve_document_input(
     p: &Payables,

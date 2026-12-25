@@ -8,7 +8,7 @@ mod form;
 mod list;
 
 use super::{company, render, Pages, PAGES};
-use crate::{vendor_page::Supplier, Vendor, MANAGE_SETTINGS};
+use crate::{vendors::Supplier, Vendor, MANAGE_SETTINGS};
 use bilibi_database::{Error, Result};
 use bilibi_finance_ledger::{
     ListPage, MinorUnits, Money, MultiPartyChooser, PartyErrors, PartyPickerContext,

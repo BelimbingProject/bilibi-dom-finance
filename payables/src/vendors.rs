@@ -7,6 +7,9 @@ use bilibi_finance_ledger::{AccountType, PartyFacts, PartyLinks, PartyRef};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
+mod page;
+pub(crate) use page::Supplier;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Vendor {
     pub id: i64,

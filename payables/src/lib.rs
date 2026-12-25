@@ -47,7 +47,6 @@ pub use payment_formats::{
     PAYMENT_FILE_FORMATS,
 };
 mod settlements;
-mod vendor_page;
 mod vendors;
 pub use vendors::{Vendor, VendorBankDetails, VendorInput};
 mod payments;
