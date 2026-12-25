@@ -16,6 +16,7 @@ use jiff::Timestamp;
 use rsa::pkcs1::DecodeRsaPrivateKey;
 use rsa::pkcs8::{DecodePrivateKey, DecodePublicKey};
 use rsa::{RsaPrivateKey, RsaPublicKey};
+use serde::Serialize;
 use x509_parser::pem::Pem;
 use x509_parser::prelude::{FromDer, X509Certificate, X509Name};
 
@@ -28,6 +29,34 @@ pub enum CertificateError {
     /// Not exactly one unencrypted RSA private key.
     #[error("invalid private key")]
     InvalidPrivateKey,
+}
+
+/// The stored signing certificate as the setup reports it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub enum CertificateSetup {
+    /// No certificate is stored.
+    Missing,
+    /// One is stored but cannot be read now: it does not parse, or the
+    /// settings key is unavailable.
+    Unreadable,
+    Facts(CertificateFacts),
+}
+
+/// What the setup page shows of the signing certificate.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct CertificateFacts {
+    pub issuer_name: String,
+    pub subject_name: String,
+    pub serial_number: String,
+    /// The tax ID the certificate's subject carries, as the authority writes it.
+    pub tax_id: Option<String>,
+    pub registration_number: Option<String>,
+    pub not_before: Timestamp,
+    pub not_after: Timestamp,
+    /// Whole days until it expires; negative once expired.
+    pub days_until_expiry: i64,
+    /// Whether the stored private key belongs to it.
+    pub private_key_matches: bool,
 }
 
 /// The facts of one X.509 certificate.

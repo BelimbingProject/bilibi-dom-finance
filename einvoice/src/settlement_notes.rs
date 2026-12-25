@@ -24,6 +24,7 @@ use crate::authority::Authority;
 use crate::code_lists::{self, Codes};
 use crate::documents;
 use crate::fiscal::{ledger_error, may, newest, production_first, replaceable, standing, START};
+use crate::source_links;
 use crate::{authorize, Einvoice, EinvoiceError, FieldError, Result, ISSUE, VIEW};
 use bilibi_agent_api::OperationClient;
 use bilibi_database::{Db, Error, MutationTransaction};
@@ -424,7 +425,7 @@ impl Einvoice {
                         source.record.clone(),
                         source.ledger_entry_id,
                     );
-                    documents::record_source_link(tx, scope, company_id, document_id, source)
+                    source_links::record_source_link(tx, scope, company_id, document_id, source)
                         .await?;
                     crate::clearance::action(
                         tx,

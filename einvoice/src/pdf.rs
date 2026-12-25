@@ -3,6 +3,7 @@ use crate::authority::Authority;
 use crate::clearance::{action, Writer};
 use crate::documents::{self, NewEvent, StatusEvent};
 use crate::myinvois::TAX_PLACES;
+use crate::source_links;
 use crate::{
     authorize, print_layouts::CONTRACT, print_values, Einvoice, EinvoiceError, Result, VIEW,
 };
@@ -510,7 +511,7 @@ impl Einvoice {
                 serde_json::from_value(response["source_indices"].clone())
                     .map_err(|_| EinvoiceError::Unauthorized)?;
             if !source_indices.is_empty() {
-                let links = documents::source_links_of(
+                let links = source_links::source_links_of(
                     &**client,
                     scope.tenant(),
                     company_id,

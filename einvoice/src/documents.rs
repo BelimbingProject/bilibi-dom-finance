@@ -534,112 +534,18 @@ pub(crate) async fn fetch(
         issued_by_impersonator_id: row.get("issued_by_impersonator_id"),
         recorded_at: stamp(&row, "recorded_at")?,
         events: events(client, tenant, company_id, document_id).await?,
-        source_links: source_links_of(client, tenant, company_id, &[document_id])
-            .await?
-            .into_iter()
-            .map(|(_, link)| link)
-            .collect(),
+        source_links: crate::source_links::source_links_of(
+            client,
+            tenant,
+            company_id,
+            &[document_id],
+        )
+        .await?
+        .into_iter()
+        .map(|(_, link)| link)
+        .collect(),
         document,
     }))
-}
-
-/// Each document's source links, as `(document, link)` in link order.
-pub(crate) async fn source_links_of(
-    client: &dyn OperationClient,
-    tenant: i64,
-    company_id: i64,
-    document_ids: &[i64],
-) -> Result<Vec<(i64, SourceLink)>> {
-    if document_ids.is_empty() {
-        return Ok(Vec::new());
-    }
-    Ok(client
-        .query(
-            "SELECT document_id, source_module, source_record, ledger_entry_id \
-             FROM finance_einvoice_source_links \
-             WHERE tenant_id = $1 AND company_id = $2 AND document_id = ANY($3) ORDER BY id",
-            &[&tenant, &company_id, &document_ids],
-        )
-        .await?
-        .iter()
-        .map(|row| {
-            (
-                row.get(0),
-                SourceLink {
-                    module: row.get(1),
-                    record: row.get(2),
-                    ledger_entry_id: row.get(3),
-                },
-            )
-        })
-        .collect())
-}
-
-/// The document that stands as the fiscal document of a source, or `None`:
-/// its latest status is `submitted`, `valid`, `rejected` or `consolidated`,
-/// or a submission was stored after its latest status event (an attempt the
-/// authority may hold). The database's own rule, asked for a document not
-/// recorded yet.
-pub(crate) async fn standing_source_document(
-    client: &dyn OperationClient,
-    tenant: i64,
-    company_id: i64,
-    environment: &str,
-    module: &str,
-    record: &str,
-) -> Result<Option<i64>> {
-    Ok(client
-        .query_opt(
-            "SELECT finance_einvoice_standing_source_link(\
-             ROW(0, $1, $2, 0, $3, $4, 1)::finance_einvoice_source_links, 0, $5)",
-            &[&tenant, &company_id, &module, &record, &environment],
-        )
-        .await?
-        .ok_or(Error::Internal)?
-        .get(0))
-}
-
-/// Records a source link for the document, in the transaction that records
-/// the document.
-pub(crate) async fn record_source_link(
-    tx: &mut MutationTransaction<'_>,
-    scope: &Scope,
-    company_id: i64,
-    document_id: i64,
-    link: SourceLink,
-) -> Result<()> {
-    let tenant = scope.tenant();
-    tx.mutate(move |sql| {
-        Box::pin(async move {
-            let id: i64 = sql
-                .query_one(
-                    "INSERT INTO finance_einvoice_source_links (tenant_id, company_id, \
-                     document_id, source_module, source_record, ledger_entry_id) \
-                     VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
-                    &[
-                        &tenant,
-                        &company_id,
-                        &document_id,
-                        &link.module,
-                        &link.record,
-                        &link.ledger_entry_id,
-                    ],
-                )
-                .await?
-                .get(0);
-            let change = Change {
-                kind: "finance.einvoice.source_link".into(),
-                id,
-                old: Value::Null,
-                new: json!({
-                    "document_id": document_id, "source_module": link.module,
-                    "source_record": link.record, "ledger_entry_id": link.ledger_entry_id,
-                }),
-            };
-            Ok(((), vec![change]))
-        })
-    })
-    .await
 }
 
 /// The documents' summaries with their current status, in the order of
