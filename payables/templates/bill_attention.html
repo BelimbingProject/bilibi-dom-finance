@@ -6,7 +6,7 @@
 <ul class="mt-3 list-disc space-y-1 pl-5 text-sm text-ink">{% for review in reviews %}<li>{{ review }}</li>{% endfor %}</ul>
 {% else %}
 {% call ui::section_heading(id="payables-bill-attention-heading", title="Held by the three-way match") %}{% endcall %}
-{% if approved %}<p class="mt-2 text-sm text-ink">Exceptions approved: post the bill.</p>{% else %}<p class="mt-2 text-sm text-ink">Unapproved match exceptions: approve them with a reason, wait for goods, or void.</p>{% endif %}
-{% if has_match %}<ul class="mt-3 list-disc space-y-1 pl-5 text-sm text-ink">{% for exception in exceptions %}<li id="payables-exception-{{ exception.line }}-{{ exception.code }}">Line {{ exception.line }}: {{ exception.detail }} <span class="text-ink-muted">({{ exception.code }})</span></li>{% endfor %}</ul>{% endif %}
+{% if approved %}<p class="mt-2 text-sm text-ink">Exceptions approved: post the bill.</p>{% else %}<p class="mt-2 text-sm text-ink">It differs from its purchase order. Approve the exceptions with a reason, wait for the goods, or void it.</p>{% endif %}
+{% if has_match %}<ul class="mt-3 list-disc space-y-1 pl-5 text-sm text-ink">{% for exception in exceptions %}<li id="payables-exception-{{ exception.line }}-{{ exception.code }}">Line {{ exception.line }}: {{ exception.detail }}</li>{% endfor %}</ul>{% endif %}
 {% endif %}
 {% endcall %}

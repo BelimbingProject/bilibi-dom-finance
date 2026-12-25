@@ -1,7 +1,8 @@
 //! A supplier is the Core party plus the vendor relationship. Supply Chain
 //! publishes `supply_chain/purchasing.supplier_registered`; this subscriber
-//! keeps a payables row so a bill can name it. The Suppliers page also reads
-//! the relationship directly, so the row is visible before delivery.
+//! keeps a payables row so a bill can name it, with the publisher's own
+//! supplier ID so its orders are found (`order_lines`). The Suppliers page also
+//! reads the relationship directly, so the row is visible before delivery.
 use bilibi_agent_api::OperationClient;
 use bilibi_authz::SystemScope;
 use bilibi_database::{Change, Error};
@@ -103,6 +104,8 @@ struct Registered {
     company_id: i64,
     party_kind: String,
     party_id: i64,
+    #[serde(default)]
+    supplier_id: Option<i64>,
 }
 
 struct SupplierRegistered;
@@ -123,7 +126,7 @@ impl Subscribe for SupplierRegistered {
             let record_id = registered.party_id.to_string();
             let existing = tx
                 .query_opt(
-                    "SELECT id FROM finance_payables_vendors \
+                    "SELECT id, order_supplier_id, to_jsonb(v) FROM finance_payables_vendors v \
                      WHERE tenant_id=$1 AND company_id=$2 AND record_kind=$3 AND record_id=$4",
                     &[
                         &tenant,
@@ -133,19 +136,38 @@ impl Subscribe for SupplierRegistered {
                     ],
                 )
                 .await?;
-            if existing.is_some() {
-                return Ok(Vec::new());
+            if let Some(existing) = existing {
+                let (id, linked, old): (i64, Option<i64>, Value) =
+                    (existing.get(0), existing.get(1), existing.get(2));
+                if registered.supplier_id.is_none() || linked == registered.supplier_id {
+                    return Ok(Vec::new());
+                }
+                let new: Value = tx
+                    .query_one(
+                        "UPDATE finance_payables_vendors SET order_supplier_id=$2, updated_at=timezone('UTC',clock_timestamp()) \
+                         WHERE id=$1 RETURNING to_jsonb(finance_payables_vendors)",
+                        &[&id, &registered.supplier_id],
+                    )
+                    .await?
+                    .get(0);
+                return Ok(vec![Change {
+                    kind: "finance.payables.vendor".into(),
+                    id,
+                    old,
+                    new,
+                }]);
             }
             let row = tx
                 .query_one(
-                    "INSERT INTO finance_payables_vendors(tenant_id,company_id,record_kind,record_id,payment_terms_days,active,inserted_at,updated_at) \
-                     VALUES($1,$2,$3,$4,0,true,timezone('UTC',clock_timestamp()),timezone('UTC',clock_timestamp())) \
+                    "INSERT INTO finance_payables_vendors(tenant_id,company_id,record_kind,record_id,order_supplier_id,payment_terms_days,active,inserted_at,updated_at) \
+                     VALUES($1,$2,$3,$4,$5,0,true,timezone('UTC',clock_timestamp()),timezone('UTC',clock_timestamp())) \
                      RETURNING id, to_jsonb(finance_payables_vendors)",
                     &[
                         &tenant,
                         &registered.company_id,
                         &registered.party_kind,
                         &record_id,
+                        &registered.supplier_id,
                     ],
                 )
                 .await?;

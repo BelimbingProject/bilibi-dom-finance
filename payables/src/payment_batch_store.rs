@@ -35,6 +35,48 @@ pub(crate) async fn ensure_payment_reversible(
     Ok(())
 }
 
+/// Why a rejection marked by hand can no longer be undone, if it cannot.
+pub(crate) async fn rejection_undo_blocker(
+    c: &dyn OperationClient,
+    tenant: i64,
+    company: i64,
+    item: &PaymentBatchItem,
+) -> Result<Option<String>> {
+    let reversed = c
+        .query_opt(
+            "SELECT id FROM finance_payables_payments \
+             WHERE tenant_id=$1 AND company_id=$2 AND reverses_payment_id=$3",
+            &[&tenant, &company, &item.payment_id],
+        )
+        .await?;
+    if reversed.is_some() {
+        return Ok(Some(
+            "This payment has been reversed, so the rejection cannot be undone. Check with your bank"
+                .into(),
+        ));
+    }
+    let newer = c
+        .query_opt(
+            "SELECT b.batch_number, b.status \
+             FROM finance_payables_payment_batch_items i \
+             JOIN finance_payables_payment_batches b \
+               ON b.id=i.batch_id AND b.tenant_id=i.tenant_id AND b.company_id=i.company_id \
+             WHERE i.tenant_id=$1 AND i.company_id=$2 AND i.payment_id=$3 AND i.id>$4 \
+               AND i.status<>'cancelled' \
+             ORDER BY i.id DESC LIMIT 1",
+            &[&tenant, &company, &item.payment_id, &item.id],
+        )
+        .await?;
+    Ok(newer.map(|row| {
+        let number: i64 = row.get(0);
+        if row.get::<_, &str>(1) == "draft" {
+            format!("This payment is already in draft payment batch #{number}. Cancel that batch first, then undo the rejection")
+        } else {
+            format!("This payment is in a newer payment batch, #{number}, so the rejection cannot be undone. Check with your bank before paying it again")
+        }
+    }))
+}
+
 pub(crate) async fn batch_links_for_requests(
     c: &(impl tokio_postgres::GenericClient + Sync),
     tenant: i64,
@@ -274,12 +316,18 @@ pub(crate) async fn fetch_batch(
                         i.party_key, i.party_code, i.party_name, i.amount, i.currency_code, \
                         i.exchange_rate, i.functional_amount, \
                         i.payment_reference, i.status, i.bank_reference, i.confirmation_detail, \
-                        to_char(i.confirmed_at AT TIME ZONE 'UTC','{ISO}') \
+                        to_char(i.confirmed_at AT TIME ZONE 'UTC','{ISO}'), \
+                        c.imported_by_user_id, c.imported_by_impersonator_id, \
+                        EXISTS (SELECT 1 FROM finance_payables_payments rev \
+                                WHERE rev.tenant_id=i.tenant_id AND rev.company_id=i.company_id \
+                                  AND rev.reverses_payment_id=i.payment_id) \
                  FROM finance_payables_payment_batch_items i \
                  JOIN finance_payables_payment_requests r \
                    ON r.id=i.request_id AND r.tenant_id=i.tenant_id AND r.company_id=i.company_id \
                  JOIN finance_payables_payments p \
                    ON p.id=i.payment_id AND p.tenant_id=i.tenant_id AND p.company_id=i.company_id \
+                 LEFT JOIN finance_payables_payment_batch_confirmations c \
+                   ON c.rejected_item_id=i.id AND c.tenant_id=i.tenant_id AND c.company_id=i.company_id \
                  WHERE i.tenant_id=$1 AND i.company_id=$2 AND i.batch_id=$3 \
                  ORDER BY i.line_number"
             ),
@@ -310,6 +358,9 @@ pub(crate) async fn fetch_batch(
             bank_reference: ir.get(15),
             confirmation_detail: ir.get(16),
             confirmed_at: ir.get(17),
+            rejected_by_user_id: ir.get(18),
+            rejected_by_impersonator_id: ir.get(19),
+            reversed: ir.get(20),
         });
     }
 
@@ -321,6 +372,7 @@ pub(crate) async fn fetch_batch(
                         to_char(imported_at AT TIME ZONE 'UTC','{ISO}') \
                  FROM finance_payables_payment_batch_confirmations \
                  WHERE tenant_id=$1 AND company_id=$2 AND batch_id=$3 \
+                   AND rejected_item_id IS NULL \
                  ORDER BY id"
             ),
             &[&tenant, &company, &id],
