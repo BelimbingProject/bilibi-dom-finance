@@ -493,6 +493,7 @@ inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_reg
         ("export_payment_batch", "finance.payables.payment_batch.export"),
         ("confirm_payment_batch", "finance.payables.payment_batch.confirm"),
         ("cancel_payment_batch", "finance.payables.payment_batch.cancel"),
+        ("reject_batch_payment", "finance.payables.payment_batch.reject_payment"),
         ("save_settings", "finance.payables.settings.put"),
         ("save_bank_account", "finance.payables.bank_account.put"),
         ("save_bank_account_new", "finance.payables.bank_account.put"),

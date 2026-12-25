@@ -1,6 +1,7 @@
 //! One payment batch run (`/finance/payables/payment-batches/{id}`): the
 //! grouped supplier payments, the exported payment file stored in Base
-//! Artifacts, bank confirmation import and cancellation.
+//! Artifacts, bank confirmation import, "Rejected by the bank" on one payment
+//! and cancellation.
 mod dialogs;
 
 use super::{company, format as f, render, Pages};
@@ -14,8 +15,8 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     params, BackLink, BuiltinColumn, Button, ButtonVariant, Cell, EmptyState, Facts, FlashMap,
-    FlexRow, FlexTable, Html, ListColumns, RecordField, RecordFieldType, StatusKind, Uploads,
-    NO_FLASH,
+    FlexRow, FlexTable, Html, IconButton, IconKind, ListColumns, RecordField, RecordFieldType,
+    StatusKind, Uploads, NO_FLASH,
 };
 use dialogs::{BatchDialogs, DialogOutcome};
 use serde_json::{json, Value};
@@ -51,7 +52,7 @@ impl BatchPage {
             ("reference", "Reference"),
             ("amount", "Amount"),
             ("status", "Status"),
-            ("bank_reference", "Bank reference"),
+            ("bank_reference", "Bank response"),
         ]
         .into_iter()
         .map(|(id, label)| {
@@ -197,7 +198,13 @@ impl BatchPage {
                     b.confirmed_by_impersonator_id,
                     b.cancelled_by_user_id,
                     b.cancelled_by_impersonator_id,
-                ],
+                ]
+                .into_iter()
+                .chain(
+                    b.items
+                        .iter()
+                        .flat_map(|i| [i.rejected_by_user_id, i.rejected_by_impersonator_id]),
+                ),
             )
             .await?;
         let account = self
@@ -285,7 +292,7 @@ impl BatchPage {
                 ..bilibi_ui::Fact::default()
             });
         }
-        if !b.confirmations.is_empty() {
+        if b.accepted_count.is_some() {
             let acc = b.accepted_count.unwrap_or(0);
             let rej = b.rejected_count.unwrap_or(0);
             let pending = b.item_count - acc - rej;
@@ -296,24 +303,37 @@ impl BatchPage {
             };
             summary.push(f::fact("Outcome", &outcome));
         }
-        if let Some(conf) = &b.confirmation {
+        let confirmed = match (&b.confirmation, b.confirmed_at.as_deref()) {
+            (_, Some(at)) => Some((
+                "Confirmed",
+                b.confirmed_by_user_id,
+                b.confirmed_by_impersonator_id,
+                at,
+            )),
+            (Some(conf), None) => Some((
+                "Last confirmation",
+                Some(conf.imported_by_user_id),
+                conf.imported_by_impersonator_id,
+                conf.imported_at.as_str(),
+            )),
+            (None, None) => None,
+        };
+        if let Some((title, user, impersonator, at)) = confirmed {
             summary.push(bilibi_ui::Fact {
-                title: if b.status == "confirmed" {
-                    "Confirmed"
-                } else {
-                    "Last confirmation"
-                },
+                title,
                 value: f::actor_at(
                     &display,
                     &people,
-                    Some(conf.imported_by_user_id),
-                    conf.imported_by_impersonator_id,
-                    Some(&conf.imported_at),
+                    user,
+                    impersonator,
+                    Some(at),
                     "payables-batch-confirmed-at",
                     " · ",
                 )?,
                 ..bilibi_ui::Fact::default()
             });
+        }
+        if let Some(conf) = &b.confirmation {
             let file_label = if b.confirmations.len() > 1 {
                 "Latest confirmation file"
             } else {
@@ -364,7 +384,31 @@ impl BatchPage {
                 (None, Some(d)) => d.clone(),
                 (None, None) => "—".into(),
             };
+            let mut rejected_by = Html::EMPTY;
+            if let Some(user) = item.rejected_by_user_id {
+                rejected_by.push(&Html::text(
+                    &people.who(Some(user), item.rejected_by_impersonator_id),
+                ));
+                if let Some(at) = item.confirmed_at.as_deref() {
+                    let id = format!("payables-batch-item-{}-rejected-at", item.line_number);
+                    rejected_by.push(&Html::text(" · "));
+                    rejected_by.push(&f::day(&display, &id, at)?);
+                }
+            }
             let mut row = FlexRow::new(item.line_number.to_string());
+            if self.can_batch && item.status == "exported" {
+                row.actions = render(IconButton {
+                    id: &format!("payables-batch-item-{}-reject", item.line_number),
+                    aria_label: &format!("Rejected by the bank: payment #{}", item.payment_number),
+                    title: "Rejected by the bank",
+                    kind: IconKind::Danger,
+                    class: "ui-named-action",
+                    event: "open_reject",
+                    name: "payment_id",
+                    value: &item.payment_id.to_string(),
+                    ..IconButton::new("x-circle", "Rejected by the bank")
+                })?;
+            }
             row.dom_id = Some(format!("payables-batch-item-{}", item.line_number));
             rows.push(
                 row.cell("line", Cell::text(item.line_number.to_string()))
@@ -399,13 +443,20 @@ impl BatchPage {
                         })?,
                     )
                     .slot("status", f::batch_item_status(&item.status)?)
-                    .cell("bank_reference", Cell::text(bank_info)),
+                    .slot(
+                        "bank_reference",
+                        render(BankResponse {
+                            text: bank_info,
+                            rejected_by,
+                        })?,
+                    ),
             );
         }
         let mut table = FlexTable::new(&self.items.id, self.items.flex_columns(), rows)
             .phone_columns(&["party", "payment", "amount", "status"]);
         table.event = "items_grid";
         table.caption = "Supplier payments in batch";
+        table.actions = self.can_batch && b.items.iter().any(|i| i.status == "exported");
         table.framed = false;
         table.zoom = self.items.zoom;
         table.suggestions = self.items.flex_suggestions();
@@ -458,7 +509,7 @@ impl BatchPage {
             ));
         }
         if self.can_batch
-            && (b.status == "draft" || (b.status == "exported" && b.confirmations.is_empty()))
+            && (b.status == "draft" || (b.status == "exported" && b.accepted_count.is_none()))
         {
             items.push(RecordAction::here(
                 "no-symbol",
@@ -529,7 +580,10 @@ impl BatchPage {
                 Ok(false)
             }
             _ => {
-                if matches!(event, "open_export" | "open_confirm" | "open_cancel") {
+                if matches!(
+                    event,
+                    "open_export" | "open_confirm" | "open_cancel" | "open_reject"
+                ) {
                     self.flash = None;
                 }
                 match self
@@ -568,7 +622,13 @@ impl LiveState<Scope, Error> for BatchPage {
                     let event = v["type"].as_str();
                     if matches!(
                         event,
-                        Some("clear-flash" | "open_export" | "open_confirm" | "open_cancel")
+                        Some(
+                            "clear-flash"
+                                | "open_export"
+                                | "open_confirm"
+                                | "open_cancel"
+                                | "open_reject"
+                        )
                     ) {
                         self.event(r.db, r.scope, r.credential, v).await?
                     } else {
@@ -587,6 +647,7 @@ impl LiveState<Scope, Error> for BatchPage {
                                                 | "preview_confirmation"
                                                 | "confirm_payment_batch"
                                                 | "cancel_payment_batch"
+                                                | "reject_batch_payment"
                                         )
                                     )))
                             .then(|| (StatusKind::Error, cur.unwrap_or_default().to_owned()))
@@ -676,6 +737,18 @@ struct DownloadLink {
 struct PaymentLink {
     request_id: i64,
     text: String,
+}
+
+/// What the bank said about a line, and who marked it rejected when no bank
+/// file did.
+#[derive(Template)]
+#[template(
+    source = r#"<div>{{ text }}</div>{% if !rejected_by.is_empty() %}<div class="text-xs text-ink-muted">{{ rejected_by|safe }}</div>{% endif %}"#,
+    ext = "html"
+)]
+struct BankResponse {
+    text: String,
+    rejected_by: Html,
 }
 
 #[derive(Template)]

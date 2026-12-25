@@ -274,12 +274,15 @@ pub(crate) async fn fetch_batch(
                         i.party_key, i.party_code, i.party_name, i.amount, i.currency_code, \
                         i.exchange_rate, i.functional_amount, \
                         i.payment_reference, i.status, i.bank_reference, i.confirmation_detail, \
-                        to_char(i.confirmed_at AT TIME ZONE 'UTC','{ISO}') \
+                        to_char(i.confirmed_at AT TIME ZONE 'UTC','{ISO}'), \
+                        c.imported_by_user_id, c.imported_by_impersonator_id \
                  FROM finance_payables_payment_batch_items i \
                  JOIN finance_payables_payment_requests r \
                    ON r.id=i.request_id AND r.tenant_id=i.tenant_id AND r.company_id=i.company_id \
                  JOIN finance_payables_payments p \
                    ON p.id=i.payment_id AND p.tenant_id=i.tenant_id AND p.company_id=i.company_id \
+                 LEFT JOIN finance_payables_payment_batch_confirmations c \
+                   ON c.rejected_item_id=i.id AND c.tenant_id=i.tenant_id AND c.company_id=i.company_id \
                  WHERE i.tenant_id=$1 AND i.company_id=$2 AND i.batch_id=$3 \
                  ORDER BY i.line_number"
             ),
@@ -310,6 +313,8 @@ pub(crate) async fn fetch_batch(
             bank_reference: ir.get(15),
             confirmation_detail: ir.get(16),
             confirmed_at: ir.get(17),
+            rejected_by_user_id: ir.get(18),
+            rejected_by_impersonator_id: ir.get(19),
         });
     }
 
@@ -321,6 +326,7 @@ pub(crate) async fn fetch_batch(
                         to_char(imported_at AT TIME ZONE 'UTC','{ISO}') \
                  FROM finance_payables_payment_batch_confirmations \
                  WHERE tenant_id=$1 AND company_id=$2 AND batch_id=$3 \
+                   AND rejected_item_id IS NULL \
                  ORDER BY id"
             ),
             &[&tenant, &company, &id],

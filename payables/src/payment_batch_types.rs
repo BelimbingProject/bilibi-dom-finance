@@ -101,6 +101,10 @@ pub struct PaymentBatchItem {
     pub bank_reference: Option<String>,
     pub confirmation_detail: Option<String>,
     pub confirmed_at: Option<String>,
+    /// Who marked the payment rejected by the bank; `None` when a bank
+    /// confirmation file settled it.
+    pub rejected_by_user_id: Option<i64>,
+    pub rejected_by_impersonator_id: Option<i64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

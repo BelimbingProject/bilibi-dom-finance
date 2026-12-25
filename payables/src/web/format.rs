@@ -129,8 +129,24 @@ pub(super) fn timestamp(at: &str) -> Result<jiff::Timestamp> {
 }
 
 pub(super) fn time(display: &DisplayContext, id: &str, at: &str) -> Result<Html> {
-    let r = display.render(timestamp(at)?, Format::DateTime, Precision::Second);
+    instant(display, id, at, Format::DateTime, "datetime")
+}
+
+/// The day of an instant, where a narrow cell has no room for the clock.
+pub(super) fn day(display: &DisplayContext, id: &str, at: &str) -> Result<Html> {
+    instant(display, id, at, Format::Date, "date")
+}
+
+fn instant(
+    display: &DisplayContext,
+    id: &str,
+    at: &str,
+    format: Format,
+    format_name: &'static str,
+) -> Result<Html> {
+    let r = display.render(timestamp(at)?, format, Precision::Second);
     super::render(Time {
+        format: format_name,
         element_id: id,
         iso: r.iso,
         text: r.text,
@@ -142,10 +158,11 @@ pub(super) fn time(display: &DisplayContext, id: &str, at: &str) -> Result<Html>
 
 #[derive(Template)]
 #[template(
-    source = r#"<time id="{{ element_id }}" datetime="{{ iso }}" data-format="datetime" data-precision="second" data-mode="{{ mode }}" data-text-company="{{ company }}" data-text-utc="{{ utc }}" data-follow-shell="true" data-hook="DateTime" class="tabular-nums">{{ text }}</time>"#,
+    source = r#"<time id="{{ element_id }}" datetime="{{ iso }}" data-format="{{ format }}" data-precision="second" data-mode="{{ mode }}" data-text-company="{{ company }}" data-text-utc="{{ utc }}" data-follow-shell="true" data-hook="DateTime" class="tabular-nums">{{ text }}</time>"#,
     ext = "html"
 )]
 struct Time<'a> {
+    format: &'static str,
     element_id: &'a str,
     iso: String,
     text: String,

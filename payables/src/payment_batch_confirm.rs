@@ -24,7 +24,7 @@ use bilibi_finance_ledger::PartyLinks;
 use bilibi_party_ids::OrganisationId;
 use bilibi_tenancy::Scope;
 use rust_decimal::Decimal;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 const MAX_CONFIRMATION_BYTES: usize = 512 * 1024;
@@ -291,112 +291,25 @@ impl Payables {
                 return Err(PayablesError::Failed(Error::Conflict));
             }
         }
-        let tenant = s.tenant();
-        let actor_user = s.user();
-        let actor_imp = s.impersonator().map(|p| p.user());
-        let file_accepted = preview.accepted_count;
-        let file_rejected = preview.rejected_count;
-        let prior_accepted = batch
-            .items
-            .iter()
-            .filter(|i| i.status == "accepted")
-            .count() as i32;
-        let prior_rejected = batch
-            .items
-            .iter()
-            .filter(|i| i.status == "rejected")
-            .count() as i32;
-        let total_accepted = prior_accepted + file_accepted;
-        let total_rejected = prior_rejected + file_rejected;
-        let next_status = if total_accepted + total_rejected == batch.item_count {
-            "confirmed"
-        } else {
-            "exported"
-        };
-        let confirmed_by_user = (next_status == "confirmed").then_some(actor_user);
-        let confirmed_by_imp = (next_status == "confirmed").then_some(actor_imp).flatten();
-
         let conf_record = json!({
-            "tenant_id": tenant,
-            "company_id": company,
-            "batch_id": batch_id,
             "format_key": preview.format_key,
             "artifact_id": staged.map(|st| st.artifact_id.clone()),
             "file_name": preview.file_name,
             "content_type": preview.content_type,
             "byte_size": preview.byte_size,
             "sha256": preview.sha256,
-            "accepted_count": file_accepted,
-            "rejected_count": file_rejected,
-            "imported_by_user_id": actor_user,
-            "imported_by_impersonator_id": actor_imp,
         });
-        let item_updates = preview.items;
-
-        tx.mutate(move |sql| {
-            Box::pin(async move {
-                let (_, conf_change) =
-                    store::insert(sql, Table::PaymentBatchConfirmations, conf_record).await?;
-                let mut changes = vec![conf_change];
-                for u in item_updates {
-                    let before_item =
-                        store::raw(sql, Table::PaymentBatchItems, tenant, company, u.item_id)
-                            .await?;
-                    sql.execute(
-                        "UPDATE finance_payables_payment_batch_items \
-                         SET status=$4, bank_reference=$5, confirmation_detail=$6 \
-                         WHERE tenant_id=$1 AND company_id=$2 AND id=$3",
-                        &[
-                            &tenant,
-                            &company,
-                            &u.item_id,
-                            &u.outcome.as_str(),
-                            &u.bank_reference,
-                            &u.detail,
-                        ],
-                    )
-                    .await?;
-                    let after_item =
-                        store::raw(sql, Table::PaymentBatchItems, tenant, company, u.item_id)
-                            .await?;
-                    changes.push(store::update_change(
-                        Table::PaymentBatchItems,
-                        u.item_id,
-                        before_item,
-                        after_item,
-                    ));
-                }
-                let before_batch =
-                    store::raw(sql, Table::PaymentBatches, tenant, company, batch_id).await?;
-                sql.execute(
-                    "UPDATE finance_payables_payment_batches \
-                     SET status=$4, accepted_count=$5, rejected_count=$6, \
-                         confirmed_by_user_id=$7, confirmed_by_impersonator_id=$8 \
-                     WHERE tenant_id=$1 AND company_id=$2 AND id=$3",
-                    &[
-                        &tenant,
-                        &company,
-                        &batch_id,
-                        &next_status,
-                        &total_accepted,
-                        &total_rejected,
-                        &confirmed_by_user,
-                        &confirmed_by_imp,
-                    ],
-                )
-                .await?;
-                let after_batch =
-                    store::raw(sql, Table::PaymentBatches, tenant, company, batch_id).await?;
-                changes.push(store::update_change(
-                    Table::PaymentBatches,
-                    batch_id,
-                    before_batch,
-                    after_batch,
-                ));
-                Ok(((), changes))
+        let outcomes = preview
+            .items
+            .into_iter()
+            .map(|i| ItemOutcome {
+                item_id: i.item_id,
+                outcome: i.outcome,
+                bank_reference: i.bank_reference,
+                detail: i.detail,
             })
-        })
-        .await?;
+            .collect();
+        record_outcomes(tx, s, company, &batch, conf_record, outcomes).await?;
 
         if let Some(staged) = staged {
             let org = OrganisationId::new(company).map_err(|_| PayablesError::CompanyNotFound)?;
@@ -412,8 +325,209 @@ impl Payables {
                 .map_err(artifact_error)?;
         }
 
-        bstore::fetch_batch(tx.sql(), &self.formats, tenant, company, batch_id).await
+        bstore::fetch_batch(tx.sql(), &self.formats, s.tenant(), company, batch_id).await
     }
+
+    /// The batch, its item and the reason of one payment the bank rejected.
+    /// Refuses a payment that is not waiting for the bank.
+    pub(crate) async fn prepare_reject_batch_payment(
+        &self,
+        c: &dyn OperationClient,
+        s: &Scope,
+        company: i64,
+        batch_id: i64,
+        payment_id: i64,
+        reason: &str,
+    ) -> Result<(PaymentBatch, PaymentBatchItem, String)> {
+        let batch = bstore::fetch_batch(c, &self.formats, s.tenant(), company, batch_id).await?;
+        let item = batch
+            .items
+            .iter()
+            .find(|i| i.payment_id == payment_id)
+            .cloned()
+            .ok_or_else(|| invalid("payment_id", "is not in this payment batch"))?;
+        match item.status.as_str() {
+            "exported" => {}
+            "accepted" => return Err(PayablesError::PaymentAcceptedByBank),
+            "rejected" => return Err(PayablesError::PaymentRejectedByBank),
+            "cancelled" => return Err(PayablesError::PaymentBatchCancelled),
+            _ => return Err(PayablesError::PaymentBatchNotExportedYet),
+        }
+        let reason = string(reason, "reason", 500, true)?
+            .ok_or_else(|| invalid("reason", "cannot be blank"))?;
+        Ok((batch, item, reason))
+    }
+
+    /// Records that the bank rejected one payment of an exported batch, as a
+    /// return file would, and releases it for a new batch or a reversal.
+    pub async fn reject_batch_payment(
+        &self,
+        db: &mut Db,
+        s: &Scope,
+        company: i64,
+        batch_id: i64,
+        payment_id: i64,
+        reason: &str,
+    ) -> Result<PaymentBatch> {
+        let c = db.get_mut().await.map_err(Error::from)?;
+        let mut tx = self
+            .write(
+                c,
+                s,
+                company,
+                POST_PAYMENTS,
+                "finance.payables.reject_batch_payment",
+            )
+            .await?;
+        let batch = self
+            .reject_batch_payment_on(&mut tx, s, company, batch_id, payment_id, reason)
+            .await?;
+        tx.commit().await?;
+        Ok(batch)
+    }
+
+    pub(crate) async fn reject_batch_payment_on(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        s: &Scope,
+        company: i64,
+        batch_id: i64,
+        payment_id: i64,
+        reason: &str,
+    ) -> Result<PaymentBatch> {
+        // The company lock comes first, so a confirmation import running at
+        // the same time has either committed or waits for this one.
+        join(tx, s, company, POST_PAYMENTS).await?;
+        let (batch, item, reason) = self
+            .prepare_reject_batch_payment(tx.sql(), s, company, batch_id, payment_id, reason)
+            .await?;
+        record_outcomes(
+            tx,
+            s,
+            company,
+            &batch,
+            json!({"format_key": batch.format_key, "rejected_item_id": item.id}),
+            vec![ItemOutcome {
+                item_id: item.id,
+                outcome: BatchConfirmationOutcome::Rejected,
+                bank_reference: None,
+                detail: Some(reason),
+            }],
+        )
+        .await?;
+        bstore::fetch_batch(tx.sql(), &self.formats, s.tenant(), company, batch_id).await
+    }
+}
+
+/// What the bank did with one batch line.
+struct ItemOutcome {
+    item_id: i64,
+    outcome: BatchConfirmationOutcome,
+    bank_reference: Option<String>,
+    detail: Option<String>,
+}
+
+/// Writes bank outcomes: the append-only record saying where they came from
+/// (`record`: a return file, or the one item a person marked rejected), each
+/// item, and the batch's counts and status.
+async fn record_outcomes(
+    tx: &mut MutationTransaction<'_>,
+    s: &Scope,
+    company: i64,
+    batch: &PaymentBatch,
+    mut record: Value,
+    outcomes: Vec<ItemOutcome>,
+) -> Result<()> {
+    let tenant = s.tenant();
+    let batch_id = batch.id;
+    let actor_user = s.user();
+    let actor_imp = s.impersonator().map(|p| p.user());
+    let settled = |status: &str| batch.items.iter().filter(|i| i.status == status).count() as i32;
+    let accepted = outcomes
+        .iter()
+        .filter(|o| o.outcome == BatchConfirmationOutcome::Accepted)
+        .count() as i32;
+    let rejected = outcomes.len() as i32 - accepted;
+    let total_accepted = settled("accepted") + accepted;
+    let total_rejected = settled("rejected") + rejected;
+    let next_status = if total_accepted + total_rejected == batch.item_count {
+        "confirmed"
+    } else {
+        "exported"
+    };
+    let confirmed_by_user = (next_status == "confirmed").then_some(actor_user);
+    let confirmed_by_imp = (next_status == "confirmed").then_some(actor_imp).flatten();
+    record["tenant_id"] = json!(tenant);
+    record["company_id"] = json!(company);
+    record["batch_id"] = json!(batch_id);
+    record["accepted_count"] = json!(accepted);
+    record["rejected_count"] = json!(rejected);
+    record["imported_by_user_id"] = json!(actor_user);
+    record["imported_by_impersonator_id"] = json!(actor_imp);
+
+    tx.mutate(move |sql| {
+        Box::pin(async move {
+            let (_, conf_change) =
+                store::insert(sql, Table::PaymentBatchConfirmations, record).await?;
+            let mut changes = vec![conf_change];
+            for u in outcomes {
+                let before_item =
+                    store::raw(sql, Table::PaymentBatchItems, tenant, company, u.item_id).await?;
+                sql.execute(
+                    "UPDATE finance_payables_payment_batch_items \
+                     SET status=$4, bank_reference=$5, confirmation_detail=$6 \
+                     WHERE tenant_id=$1 AND company_id=$2 AND id=$3",
+                    &[
+                        &tenant,
+                        &company,
+                        &u.item_id,
+                        &u.outcome.as_str(),
+                        &u.bank_reference,
+                        &u.detail,
+                    ],
+                )
+                .await?;
+                let after_item =
+                    store::raw(sql, Table::PaymentBatchItems, tenant, company, u.item_id).await?;
+                changes.push(store::update_change(
+                    Table::PaymentBatchItems,
+                    u.item_id,
+                    before_item,
+                    after_item,
+                ));
+            }
+            let before_batch =
+                store::raw(sql, Table::PaymentBatches, tenant, company, batch_id).await?;
+            sql.execute(
+                "UPDATE finance_payables_payment_batches \
+                 SET status=$4, accepted_count=$5, rejected_count=$6, \
+                     confirmed_by_user_id=$7, confirmed_by_impersonator_id=$8 \
+                 WHERE tenant_id=$1 AND company_id=$2 AND id=$3",
+                &[
+                    &tenant,
+                    &company,
+                    &batch_id,
+                    &next_status,
+                    &total_accepted,
+                    &total_rejected,
+                    &confirmed_by_user,
+                    &confirmed_by_imp,
+                ],
+            )
+            .await?;
+            let after_batch =
+                store::raw(sql, Table::PaymentBatches, tenant, company, batch_id).await?;
+            changes.push(store::update_change(
+                Table::PaymentBatches,
+                batch_id,
+                before_batch,
+                after_batch,
+            ));
+            Ok(((), changes))
+        })
+    })
+    .await?;
+    Ok(())
 }
 
 fn find_item_for_row<'a>(
@@ -525,7 +639,19 @@ fn match_confirmation_rows(
                 ),
             ));
         }
-        if item.status != "exported" {
+        // A person may mark a payment rejected before the bank's file arrives;
+        // the file saying the same must still settle the other lines.
+        let marked_rejected = item.rejected_by_user_id.is_some();
+        if marked_rejected && row.outcome == BatchConfirmationOutcome::Accepted {
+            return Err(invalid(
+                "content",
+                format!(
+                    "batch line {} was marked as rejected, but this file says the bank paid it. Check with your bank before paying it again. To import the other lines, remove this one from the file",
+                    item.line_number
+                ),
+            ));
+        }
+        if item.status != "exported" && !marked_rejected {
             return Err(invalid(
                 "content",
                 format!(
@@ -546,6 +672,9 @@ fn match_confirmation_rows(
                 ));
             }
         }
+        if marked_rejected {
+            continue;
+        }
         let bank_ref = optional(&row.bank_reference, "bank_reference", 120)?;
         let detail = optional(&row.detail, "detail", 500)?;
         if matched
@@ -560,6 +689,13 @@ fn match_confirmation_rows(
                 ),
             ));
         }
+    }
+
+    if matched.is_empty() {
+        return Err(invalid(
+            "content",
+            "every payment in this file is already marked as rejected",
+        ));
     }
 
     let mut preview_items = Vec::new();
