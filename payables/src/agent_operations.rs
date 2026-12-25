@@ -12,10 +12,10 @@ use std::{collections::BTreeMap, future::Future, pin::Pin, sync::OnceLock};
 
 mod schemas;
 use schemas::{
-    aging, bank_account_schema, bill_create_schema, company, dated_document, day, document_id,
-    document_page_schema, document_schema, document_summary_schema, identifier, list_schema,
-    output, payment_id, payment_schema, replace_schema, request_id, schema, settings_schema,
-    string, tax_schema, vendor_page_schema, vendor_schema,
+    aging, bank_account_schema, bill_create_schema, boolean, company, dated_document, day,
+    document_id, document_page_schema, document_schema, document_summary_schema, identifier,
+    list_schema, output, payment_id, payment_schema, replace_schema, request_id, schema,
+    settings_schema, string, tax_schema, vendor_page_schema, vendor_schema,
 };
 
 static OWNER: OnceLock<Arc<Payables>> = OnceLock::new();
