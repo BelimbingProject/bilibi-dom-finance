@@ -1,6 +1,8 @@
 //! End-to-end Supply Chain PO + Goods Receipt + Purchase Return -> Base Events ->
 //! Finance Payables 3-way match walkthrough. Mount Supply Chain for the full proof;
 //! `absent` proves Finance alone boots without Supply Chain.
+#[path = "return-matching/choosing.rs"]
+mod choosing;
 #[path = "return-matching/history.rs"]
 mod history;
 
@@ -128,7 +130,7 @@ async fn drain_events(
                     d.subscriber.as_str(),
                     "finance/payables.purchase_orders"
                         | "finance/payables.goods_receipts"
-                        | "finance/payables.vendors"
+                        | "finance/payables.supplier_registered"
                 )
             });
             if !pending {
@@ -747,6 +749,7 @@ async fn main() -> Result<()> {
     );
     println!("PASS 1.5 at 0.33 billed 0.50 matches; 0.51 is held: {held:?}");
     w.billing_history(supplier_id, vendor_id).await?;
+    w.choosing(supplier_id, vendor_id).await?;
 
     Ok(())
 }

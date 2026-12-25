@@ -436,7 +436,9 @@ fn document_input(
                 order_line_id: l["order_line_id"].as_i64(),
                 quantity: opt(l, "quantity")
                     .map(|q| {
-                        Decimal::from_str_exact(&q).map_err(|_| invalid("quantity", "is invalid"))
+                        Money::ungrouped(&q)
+                            .and_then(|q| Decimal::from_str_exact(&q).ok())
+                            .ok_or_else(|| invalid("quantity", "must be a number such as 1,250.5"))
                     })
                     .transpose()?,
                 dimensions: bilibi_finance_ledger::parse_dimension_tags(l.get("dimensions"))
@@ -1275,6 +1277,7 @@ enum Read {
     Requests,
     Payment,
     Payments,
+    OrderLines,
 }
 pub(super) fn document_value(document: Document) -> Value {
     let mut value = json!(document);
@@ -1336,6 +1339,7 @@ impl ReadHandler for Read {
                         json!({"records":records,"next_after_id":next})
                     },
                     Self::Settings=>json!({"settings":store::settings(c,tenant,company).await?.map(|(_,s)|s)}),
+                    Self::OrderLines=>crate::order_lines::list(c,tenant,company,owner()?.order_source,v).await?,
                     Self::BankAccounts=>json!({"records":owner()?.list_payment_bank_accounts_on(c,s,company).await?}),
                     Self::DocumentPage => json!(
                         owner()?
@@ -1622,6 +1626,7 @@ inventory::submit! {Contribution::new(DEFINITIONS,"finance/payables.operations",
         Operation {key:"finance.payables.document.page",title:"Read bills page",summary:"Read bills and debit notes with source and status filters, search, SQL totals and bounded page offsets. Each posted bill says where its money is: due_date, outstanding, payment_status (awaiting_payment, part_paid, paid) and days_overdue.",keywords:&["opening","overdue","unpaid","paid"],capability:VIEW,input:document_page_schema,output,handler:Handler::Read(&Read::DocumentPage),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.payables.document.summary",title:"Read what is owed to suppliers in three figures",summary:"Read the count and amount of bills not posted yet, of posted bills still owed, and of those past their due date with the oldest days late.",keywords:&["overdue","unpaid","awaiting payment"],capability:VIEW,input:document_summary_schema,output,handler:Handler::Read(&Read::DocumentSummary),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.payables.document.list",title:"List payable documents",summary:"Read bills and debit notes by ID, optionally filtered by source, party, type and status.",keywords:&[],capability:VIEW,input:||list_schema("document"),output,handler:Handler::Read(&Read::Documents),channels:Channels::Every,step_up:&[]},
+        Operation {key:"finance.payables.order_line.list",title:"List order lines to bill",summary:"Read the purchase order lines a bill may name, with what is ordered, received, billed, waiting on unposted bills and left to bill. Name one on a bill line with order_line_id and quantity so the bill is matched and a quantity cannot be billed twice.",keywords:&["purchase order","PO","match","over-billing","duplicate"],capability:VIEW,input:||schema(&[],crate::order_lines::schema_props()),output,handler:Handler::Read(&Read::OrderLines),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.payables.payment_request.get",title:"Read a payment request",summary:"Read retained allocations, submitter, decision and posted payment ID.",keywords:&[],capability:VIEW,input:request_id,output,handler:Handler::Read(&Read::Request),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.payables.payment_request.list",title:"List payment requests",summary:"Read requests by ID, oldest first or with newest_first newest first, with party and status filters and a bounded cursor.",keywords:&[],capability:VIEW,input:||list_schema("request"),output,handler:Handler::Read(&Read::Requests),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.payables.payment.get",title:"Read a payable payment",summary:"Read a posted payment, allocations, entry and reversal identifiers.",keywords:&[],capability:VIEW,input:payment_id,output,handler:Handler::Read(&Read::Payment),channels:Channels::Every,step_up:&[]},

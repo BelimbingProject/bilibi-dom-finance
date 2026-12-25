@@ -3,6 +3,7 @@
 {% import "forms.html" as form %}
 {% if let Some(summary) = summary %}{{ summary|safe }}{% endif %}
 {% if let Some(notice) = notice %}{{ notice|safe }}{% endif %}
+{% if let Some(told) = told %}{{ told|safe }}{% endif %}
 {% if let Some(text) = replaces %}<p id="payables-record-replaces" class="mb-3 text-sm text-ink-muted">{{ text }}</p>{% endif %}
 <form id="payables-record-form" data-event="edit" data-change data-submit-event="save" class="mt-4 space-y-3">
 {% call form::section(labelledby="payables-record-supplier-heading", heading=party_heading) %}
@@ -20,14 +21,17 @@
 {% endcall %}
 {% call form::section(labelledby="payables-record-lines-heading", heading="Lines") %}
 {% if let Some(text) = no_accounts %}<p id="payables-record-no-accounts" class="mb-2 text-sm text-ink-muted">{{ text }}</p>{% endif %}
+{% if let Some(picker) = order_picker %}{{ picker|safe }}{% endif %}
 {% for line in lines %}
 <div id="{{ line.dom_id }}"{% if !loop.first %} class="mt-3 border-t border-line pt-3"{% endif %}>
 <div class="mb-2 flex items-center justify-between"><span class="text-xs font-semibold uppercase tracking-wider text-ink-subtle">Line {{ line.number }}</span>{% if let Some(remove) = line.remove %}{{ remove|safe }}{% endif %}</div>
+{% if let Some(order) = line.order %}<p id="{{ line.dom_id }}-order" class="mb-2 text-sm text-ink-muted">{{ order }}</p>{% endif %}
 <div class="grid gap-x-3 gap-y-2 md:grid-cols-4">
 {% call form::input(field=line.description) %}{% endcall %}
 {% call form::combobox(combo=line.account) %}{% endcall %}
 {% call form::input(field=line.tax) %}{% endcall %}
 {% call form::input(field=line.tariff) %}{% endcall %}
+{% if let Some(quantity) = line.quantity %}{% call form::input(field=quantity) %}{% endcall %}{% endif %}
 {% call form::input(field=line.amount) %}{% endcall %}
 </div>
 {% if !line.dimensions.is_empty() %}

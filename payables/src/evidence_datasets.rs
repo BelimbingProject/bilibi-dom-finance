@@ -126,6 +126,7 @@ pub(super) const DATASETS: &[(&str, &str, &[&str])] = &[
             "active",
             "inserted_at",
             "updated_at",
+            "order_supplier_id",
         ],
     ),
     (
@@ -306,6 +307,7 @@ pub(super) const DATASETS: &[(&str, &str, &[&str])] = &[
             "order_event_key",
             "received_quantity",
             "already_billed_quantity",
+            "supplier_id",
         ],
     ),
     (

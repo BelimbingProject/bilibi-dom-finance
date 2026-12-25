@@ -35,7 +35,8 @@ pub const MATCH_STATUSES: [&str; 6] = [
 ];
 /// The order statuses a bill is matched against; any other order is not open
 /// to billing.
-const OPEN_ORDER_STATUSES: [&str; 4] = ["approved", "sent", "partially_received", "closed"];
+pub(crate) const OPEN_ORDER_STATUSES: [&str; 4] =
+    ["approved", "sent", "partially_received", "closed"];
 
 /// Matches the bill's order lines: one result per bill line naming an order
 /// line, each with the figures compared and its exceptions, empty when the
@@ -190,14 +191,7 @@ fn check_price(
 ) {
     let ordered = order.unit_price;
     let allowance = allowance(&line.price_tolerance, ordered);
-    let at = |price: Decimal| {
-        line.billed_quantity
-            .saturating_mul(price)
-            .round_dp_with_strategy(
-                u32::from(units.get()),
-                RoundingStrategy::MidpointAwayFromZero,
-            )
-    };
+    let at = |price: Decimal| amount_at(line.billed_quantity, price, units);
     if billed < at(ordered - allowance) || billed > at(ordered + allowance) {
         let detail = format!(
             "{} billed for {} against {} at the ordered price of {}{}",
@@ -209,6 +203,13 @@ fn check_price(
         );
         exception(line, "price_differs", detail);
     }
+}
+/// What `quantity` comes to at `price`, rounded to the currency's decimals.
+pub(crate) fn amount_at(quantity: Decimal, price: Decimal, units: MinorUnits) -> Decimal {
+    quantity.saturating_mul(price).round_dp_with_strategy(
+        u32::from(units.get()),
+        RoundingStrategy::MidpointAwayFromZero,
+    )
 }
 /// A tolerance is a percentage of the ordered figure or an amount in its
 /// unit; none means an exact match.

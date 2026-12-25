@@ -94,13 +94,14 @@ impl Walkthrough<'_> {
             .payables
             .evidence_page(self.db, self.manager, COMPANY, "order_line", None, None)
             .await?;
-        assert_eq!(evidence.fields.last(), Some(&"already_billed_quantity"));
+        assert_eq!(evidence.fields.last(), Some(&"supplier_id"));
         let exported = evidence
             .rows
             .iter()
             .find(|r| r["order_line_id"] == json!(LINE))
             .unwrap();
         assert_eq!(exported["already_billed_quantity"], json!("3.1251"));
+        assert_eq!(exported["supplier_id"], json!(supplier));
 
         self.snapshot(supplier, 5, "3", Some("0")).await?;
         self.assert_match(remainder.id, "matched").await?;

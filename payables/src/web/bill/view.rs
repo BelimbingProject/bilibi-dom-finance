@@ -227,7 +227,7 @@ impl Bill {
                 if can.approve {
                     primary = Some(event("payables-bill-approve", "approve", "Approve")?);
                 }
-                if can.create && can.approve && bill && super::super::bill_form::corrigible(d) {
+                if can.create && can.approve && bill {
                     items.push(RecordAction::local(
                         "pencil-square",
                         "Correct draft",
@@ -421,7 +421,7 @@ impl Bill {
                         "order_line",
                         Cell::text(l.order_line_id.map_or_else(
                             || f::optional(&l.external_order_line_id).to_owned(),
-                            |id| format!("#{id}"),
+                            |id| self.order_line(id),
                         )),
                     )
                     .cell("quantity", Cell::text(f::decimal(l.quantity)))
@@ -434,7 +434,11 @@ impl Bill {
             class: "p-5 pb-0",
             ..SectionHeading::default()
         })?;
-        b.push(&table(&self.lines, "lines_grid", "Lines", rows)?);
+        // On a phone the order a line bills says more than its account.
+        let ordered = d.lines.iter().any(|l| l.order_line_id.is_some());
+        let second = if ordered { "order_line" } else { "account" };
+        let phone = ["description", second, "quantity", "amount"];
+        b.push(&table(&self.lines, "lines_grid", "Lines", &phone, rows)?);
         let mut totals = vec![
             ("Net", d.total_net.display(units)),
             ("Tax", d.total_tax.display(units)),
@@ -458,6 +462,13 @@ impl Bill {
             body: b,
             ..Card::default()
         })
+    }
+
+    /// "PO #7 line 2", as the order's own page names it.
+    fn order_line(&self, id: i64) -> String {
+        self.orders
+            .get(&id)
+            .map_or_else(|| "Not available".into(), |line| line.reference())
     }
 
     pub(super) fn account(&self, id: i64) -> String {
@@ -487,14 +498,7 @@ impl Bill {
             };
             rows.push(
                 row.cell("number", Cell::text(l.line_number.to_string()))
-                    .cell(
-                        "order",
-                        Cell::text(format!(
-                            "{} line #{}",
-                            f::number(l.order_number),
-                            l.order_line_id
-                        )),
-                    )
+                    .cell("order", Cell::text(self.order_line(l.order_line_id)))
                     .cell(
                         "billed",
                         Cell::text(format!(
@@ -537,7 +541,14 @@ impl Bill {
             description: "Billed against ordered and received, within the tolerances in force.",
             ..SectionHeading::default()
         })?;
-        b.push(&table(&self.matches, "matches_grid", "Match lines", rows)?);
+        let phone = ["order", "billed", "ordered", "received", "result"];
+        b.push(&table(
+            &self.matches,
+            "matches_grid",
+            "Match lines",
+            &phone,
+            rows,
+        )?);
         Ok(Some(render(Card {
             id: "payables-bill-match",
             role: "region",
