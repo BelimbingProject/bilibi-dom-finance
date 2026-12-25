@@ -52,7 +52,7 @@ pub(super) async fn conversion(
     }])
 }
 
-pub(super) async fn orders_for_quote(
+async fn orders_for_quote(
     client: &dyn OperationClient,
     tenant: i64,
     company: i64,
@@ -60,14 +60,63 @@ pub(super) async fn orders_for_quote(
 ) -> bilibi_database::Result<Vec<i64>> {
     Ok(client
         .query(
-            "SELECT order_id FROM finance_receivables_conversions
-        WHERE tenant_id=$1 AND company_id=$2 AND quotation_id=$3 ORDER BY order_id",
+            "SELECT order_id FROM finance_receivables_quotation_orders
+        WHERE tenant_id=$1 AND company_id=$2 AND quotation_id=$3 AND NOT cancelled ORDER BY order_id",
             &[&tenant, &company, &quote],
         )
         .await?
         .iter()
         .map(|r| r.get(0))
         .collect())
+}
+
+/// Keep an issued invoice's original source intact. A fresh draft for a
+/// released quotation belongs to its replacement order, never the cancelled
+/// order. Do not guess when several orders could be the replacement.
+pub(super) async fn prepare_source(
+    client: &dyn OperationClient,
+    tenant: i64,
+    company: i64,
+    data: &mut Value,
+) -> Result<()> {
+    let id = data["source_id"]
+        .as_i64()
+        .filter(|id| *id > 0)
+        .ok_or_else(|| invalid("source_id", "is invalid"))?;
+    let orders = if data["source_kind"] == "commerce/quotation" {
+        let orders = orders_for_quote(client, tenant, company, id).await?;
+        if let Some(row) = client
+            .query_opt(
+                "SELECT released FROM finance_receivables_quotation_invoices
+             WHERE tenant_id=$1 AND company_id=$2 AND quotation_id=$3",
+                &[&tenant, &company, &id],
+            )
+            .await?
+        {
+            if !row.get::<_, bool>(0) {
+                return Err(invalid("source_id", "has already been taken"));
+            }
+            let [replacement] = orders.as_slice() else {
+                return Err(invalid(
+                    "source_id",
+                    "Create the invoice from the replacement sales order.",
+                ));
+            };
+            data["source_kind"] = json!("commerce/sales_order");
+            data["source_id"] = json!(replacement);
+        }
+        orders
+    } else {
+        vec![id]
+    };
+    for order in orders {
+        if crate::orders::order_invoiced_on(client, tenant, company, order).await?
+            || crate::orders::order_delivery_invoiced_on(client, tenant, company, order).await?
+        {
+            return Err(invalid("source_id", "has already been taken"));
+        }
+    }
+    Ok(())
 }
 
 pub(super) async fn check_issue(
@@ -107,9 +156,9 @@ pub(super) async fn existing(
     let orders = if kind == "commerce/quotation" {
         if let Some(row) = client
             .query_opt(
-                "SELECT id FROM finance_receivables_documents WHERE tenant_id=$1 AND company_id=$2
-             AND source_kind=$3 AND source_id=$4 AND status<>'discarded'",
-                &[&tenant, &company, &kind, &id],
+                "SELECT document_id FROM finance_receivables_quotation_invoices
+                 WHERE tenant_id=$1 AND company_id=$2 AND quotation_id=$3 AND NOT released",
+                &[&tenant, &company, &id],
             )
             .await?
         {

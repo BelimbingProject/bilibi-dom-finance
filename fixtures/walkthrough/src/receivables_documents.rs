@@ -1538,7 +1538,7 @@ pub async fn run(
         "boundaries: due-today bucket zero; tax entry pins; competing settlements/reversals serialize; received-tax shares are in the book's decimals"
     );
     let datasets = Receivables::evidence_datasets();
-    assert_eq!(datasets.len(), 34);
+    assert_eq!(datasets.len(), 36);
     for dataset in datasets {
         let mut after = None;
         let mut count = 0;
@@ -1582,6 +1582,8 @@ pub async fn run(
                         | "opening_decision"
                         | "opening_batch"
                         | "opening_item"
+                        | "conversion"
+                        | "counter_sale"
                         | "sales_order"
                         | "sales_order_part"
                         | "sales_delivery"

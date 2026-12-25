@@ -299,42 +299,7 @@ impl Receivables {
                 }
                 Some("commerce/quotation" | "commerce/sales_order") => {
                     v::integer(&mut data, "source_id", true)?;
-                    let source_id = data["source_id"].as_i64();
-                    if source_id.is_none_or(|id| id <= 0) {
-                        return Err(invalid("source_id", "is invalid"));
-                    }
-                    let source_kind = data["source_kind"].as_str().unwrap_or("").to_owned();
-                    let existing = client
-                        .query_opt(
-                            "SELECT id FROM finance_receivables_documents WHERE tenant_id=$1 AND company_id=$2 AND source_kind=$3 AND source_id=$4 AND status <> 'discarded'",
-                            &[&tenant, &company, &source_kind, &source_id],
-                        )
-                        .await?;
-                    if existing.is_some() {
-                        return Err(invalid("source_id", "has already been taken"));
-                    }
-                    let orders = if source_kind == "commerce/quotation" {
-                        crate::billing::orders_for_quote(
-                            client,
-                            tenant,
-                            company,
-                            source_id.ok_or(Error::Invalid)?,
-                        )
-                        .await?
-                    } else {
-                        source_id.into_iter().collect()
-                    };
-                    for source_id in orders {
-                        if crate::orders::order_invoiced_on(client, tenant, company, source_id)
-                            .await?
-                            || crate::orders::order_delivery_invoiced_on(
-                                client, tenant, company, source_id,
-                            )
-                            .await?
-                        {
-                            return Err(invalid("source_id", "has already been taken"));
-                        }
-                    }
+                    crate::billing::prepare_source(client, tenant, company, &mut data).await?;
                 }
                 Some(_) => return Err(invalid("source_kind", "is invalid")),
             }

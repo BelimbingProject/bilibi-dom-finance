@@ -225,6 +225,122 @@ pub(super) async fn run(
         .await?;
         assert_eq!(linked["invoice"]["document_id"], doc.id);
         println!("PASS one invoice for quotation and delivery, quote first {first}");
+        if first {
+            // Current Commerce refuses a second conversion. Simulate an older
+            // cancelled order copied before the live order for this quotation.
+            let client = db.get().await?;
+            client.execute(
+                "WITH prior AS (
+                   INSERT INTO finance_receivables_sales_orders
+                     (tenant_id, company_id, order_id, order_number, revision, status, part_count, facts, issue_date)
+                   SELECT tenant_id, company_id, 90001, 'old', 2, 'cancelled', part_count, facts, issue_date
+                   FROM finance_receivables_sales_orders WHERE tenant_id=1 AND company_id=1 AND order_id=$1
+                   RETURNING tenant_id,company_id,order_id
+                 ) INSERT INTO finance_receivables_conversions(tenant_id,company_id,order_id,quotation_id)
+                   SELECT tenant_id,company_id,order_id,$2 FROM prior", &[&id,&q],
+            ).await?;
+            let delivery: i64 = client
+                .query_one(
+                    "SELECT id FROM finance_receivables_sales_deliveries
+                 WHERE tenant_id=1 AND company_id=1 AND order_id=$1",
+                    &[&id],
+                )
+                .await?
+                .get(0);
+            let credit = ar.create_draft(db,manager,1,&json!({
+                "kind":"credit_note","customer_id":doc.customer_id,"credited_document_id":doc.id,
+                "issue_date":doc.issue_date,"description":"Cancelled sale",
+                "lines":[{"description":"Counter item","quantity":"1","unit_price":"100.00",
+                          "tax_code_id":doc.lines[0].tax_code_id}]
+            })).await?;
+            assert!(ar
+                .invoice_sales_delivery(db, manager, 1, delivery, None)
+                .await
+                .is_err());
+            ar.issue_document(db, manager, 1, credit.id).await?;
+            let request = json!({
+                "kind":"invoice", "customer_id":doc.customer_id,
+                "source_kind":"commerce/quotation", "source_id":q,
+                "lines":[{"description":"Counter item","quantity":"1","unit_price":"100.00",
+                          "tax_code_id":doc.lines[0].tax_code_id}]
+            });
+            let draft = ar.create_draft(db, manager, 1, &request).await?;
+            assert_eq!(draft.source_kind.as_deref(), Some("commerce/sales_order"));
+            assert_eq!(draft.source_id, Some(id));
+            assert!(ar
+                .invoice_sales_delivery(db, manager, 1, delivery, None)
+                .await
+                .is_err());
+            ar.discard_draft(db, manager, 1, draft.id).await?;
+            let replacement = ar
+                .invoice_sales_delivery(db, manager, 1, delivery, None)
+                .await?;
+            assert_ne!(replacement.id, doc.id);
+            assert_eq!(replacement.status, "issued");
+            assert_eq!(replacement.total, doc.total);
+            assert_eq!(replacement.tax_total, doc.tax_total);
+            assert_eq!(
+                ar.invoice_sales_delivery(db, manager, 1, delivery, None)
+                    .await?
+                    .id,
+                replacement.id
+            );
+            assert!(ar.create_draft(db, manager, 1, &request).await.is_err());
+            let history = ar.sales_orders(db, manager, 1, 0, 100).await?;
+            for (order, invoice) in [(90001, doc.id), (id, replacement.id)] {
+                assert_eq!(
+                    history
+                        .iter()
+                        .find(|s| s.order_id == order)
+                        .unwrap()
+                        .invoice_ids,
+                    vec![invoice]
+                );
+            }
+            println!("PASS full issued credit releases the replacement delivery exactly once");
+        }
     }
+
+    let history = ar.sales_orders(db, manager, 1, 0, 100).await?;
+    let datasets = Receivables::evidence_datasets();
+    assert_eq!(datasets.len(), 36);
+    for (name, count) in [("setup", 1), ("conversion", 3), ("counter_sale", 2)] {
+        assert!(datasets.contains(&name));
+        let page = ar.evidence_page(db, manager, 1, name, None, None).await?;
+        assert_eq!(page.rows.len(), count);
+        for row in page.rows {
+            let field = |key: &str| &row[page.fields.iter().position(|&f| f == key).unwrap()];
+            assert_eq!(field("tenant_id"), 1);
+            assert_eq!(field("company_id"), 1);
+            match name {
+                "setup" => {
+                    assert_eq!(field("counter_cash_account_id"), cash);
+                    assert_eq!(field("counter_card_account_id"), bank);
+                    assert!(field("counter_qr_account_id").is_null());
+                }
+                "conversion" => {
+                    assert!(field("order_id").is_number());
+                    let order = history
+                        .iter()
+                        .find(|s| field("order_id") == s.order_id)
+                        .unwrap();
+                    assert_eq!(field("quotation_id"), order.quotation_id.unwrap());
+                }
+                _ => {
+                    let sale = history
+                        .iter()
+                        .find(|s| field("order_id") == s.order_id)
+                        .unwrap();
+                    let settlement = sale.counter_settlement.as_ref().unwrap();
+                    for key in ["payment_ids", "invoice_id", "credit_id"] {
+                        assert_eq!(field(key), &settlement[key]);
+                    }
+                }
+            }
+        }
+    }
+    println!(
+        "PASS auditor evidence includes converted orders, posting accounts and settlement links"
+    );
     Ok(())
 }

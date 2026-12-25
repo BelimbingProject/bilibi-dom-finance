@@ -268,7 +268,16 @@ impl Receivables {
             .save_draft_on(tx, scope, company, None, &filled)
             .await?;
         verify_requested_totals(args, &document)?;
-        self.publish_invoice_draft(tx, company, &document).await
+        // A replacement draft can belong to the new order. Reply to the
+        // original request even when its source was the quotation.
+        self.publish_source_invoice(
+            tx,
+            company,
+            filled["source_kind"].as_str().ok_or(Error::Invalid)?,
+            filled["source_id"].as_i64().ok_or(Error::Invalid)?,
+            document.id,
+        )
+        .await
     }
 
     pub(crate) async fn publish_invoice_draft(

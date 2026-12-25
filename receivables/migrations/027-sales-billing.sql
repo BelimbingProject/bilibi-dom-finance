@@ -14,6 +14,31 @@ INSERT INTO finance_receivables_conversions (tenant_id, company_id, order_id, qu
 SELECT tenant_id, company_id, order_id, (facts->>'quotation_id')::bigint
 FROM finance_receivables_sales_orders WHERE jsonb_typeof(facts->'quotation_id')='number';
 
+-- A request may already have reserved an order whose confirmation has not
+-- arrived yet. Only a recorded cancellation removes it from quote lookup.
+CREATE VIEW finance_receivables_quotation_orders AS
+SELECT c.tenant_id,c.company_id,c.quotation_id,c.order_id,
+       COALESCE(o.status='cancelled',false) AS cancelled
+FROM finance_receivables_conversions c
+LEFT JOIN finance_receivables_sales_orders o USING (tenant_id,company_id,order_id);
+
+-- A zero balance could mean payment. Only issued credit notes for the
+-- entire invoice release a cancelled sale for replacement billing.
+CREATE VIEW finance_receivables_quotation_invoices AS
+SELECT d.tenant_id,d.company_id,d.source_id AS quotation_id,d.id AS document_id,d.status,
+       (d.status='issued' AND EXISTS (
+          SELECT 1 FROM finance_receivables_quotation_orders o
+          WHERE o.tenant_id=d.tenant_id AND o.company_id=d.company_id
+            AND o.quotation_id=d.source_id AND o.cancelled
+        ) AND EXISTS (
+          SELECT 1 FROM finance_receivables_documents n
+          WHERE n.tenant_id=d.tenant_id AND n.company_id=d.company_id
+            AND n.credited_document_id=d.id AND n.status='issued'
+          HAVING sum(n.total)=d.total
+        )) AS released
+FROM finance_receivables_documents d
+WHERE d.source_kind='commerce/quotation' AND d.status<>'discarded';
+
 -- Whole invoices exclude all delivery invoices. Two partial deliveries do not
 -- exclude each other. Retain conflicting history for reconciliation.
 CREATE VIEW finance_receivables_sale_invoices AS
@@ -22,10 +47,10 @@ SELECT d.tenant_id,d.company_id,d.id AS document_id,d.status,
 FROM finance_receivables_documents d
 WHERE d.source_kind='commerce/sales_order' AND d.status<>'discarded'
 UNION ALL
-SELECT d.tenant_id,d.company_id,d.id,d.status,c.order_id,false
-FROM finance_receivables_conversions c
-JOIN finance_receivables_documents d USING (tenant_id,company_id)
-WHERE d.source_kind='commerce/quotation' AND d.source_id=c.quotation_id AND d.status<>'discarded'
+SELECT d.tenant_id,d.company_id,d.document_id,d.status,c.order_id,false
+FROM finance_receivables_quotation_orders c
+JOIN finance_receivables_quotation_invoices d USING (tenant_id,company_id,quotation_id)
+WHERE c.cancelled OR NOT d.released
 UNION ALL
 SELECT d.tenant_id,d.company_id,d.id,d.status,o.order_id,false
 FROM finance_receivables_sales_orders o
