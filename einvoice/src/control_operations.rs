@@ -6,7 +6,7 @@ use crate::agent_operations::{
 use crate::{
     authorize, company_write,
     consolidation::ConsolidationRequest,
-    posting::{utc_date, Bridge, RetryOutcome},
+    posting::{Bridge, RetryOutcome},
     refusal, EinvoiceError, PostingAccount, WriteError, ISSUE, MODULE, SETTINGS, SUBMIT, VIEW,
 };
 use bilibi_agent_api::{
@@ -402,15 +402,7 @@ impl WriteHandler for RetryPosting {
                 Err(error) => return Err(retry_failure(error)),
             };
             let prepared = service
-                .prepare_retry_on(
-                    tx_sql,
-                    scope,
-                    company,
-                    document_id,
-                    self.bridge(),
-                    utc_date(Timestamp::now()),
-                    can_read,
-                )
+                .prepare_retry_on(tx_sql, scope, company, document_id, self.bridge(), can_read)
                 .await
                 .map_err(retry_failure)?;
             let review = match prepared {
@@ -466,7 +458,6 @@ impl WriteHandler for RetryPosting {
                 Err(EinvoiceError::Unauthorized) => false,
                 Err(error) => return Err(retry_failure(error)),
             };
-            let on = utc_date(Timestamp::now());
             let prepared = service
                 .prepare_retry_on(
                     tx.sql(),
@@ -474,7 +465,6 @@ impl WriteHandler for RetryPosting {
                     company,
                     document_id,
                     self.bridge(),
-                    on,
                     can_read,
                 )
                 .await
@@ -502,7 +492,7 @@ impl WriteHandler for RetryPosting {
             };
             fence(tx.sql(), self.key(), input, &review, true).await?;
             let outcome = service
-                .retry_on(tx, scope, company, document_id, self.bridge(), on, can_read)
+                .retry_on(tx, scope, company, document_id, self.bridge(), can_read)
                 .await
                 .map_err(retry_failure)?;
             let record = match outcome {

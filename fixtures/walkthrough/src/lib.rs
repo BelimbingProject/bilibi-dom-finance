@@ -827,3 +827,12 @@ pub mod opening_page;
 
 // #111: real OAuth provisioning for the prospective asset continuation proof.
 pub mod assets_lifecycle;
+
+/// The zone the proof's tenants are in: `WALKTHROUGH_ZONE`, else UTC. A proof
+/// dates its records there, as the product does.
+pub fn zone() -> jiff::tz::TimeZone {
+    std::env::var("WALKTHROUGH_ZONE")
+        .ok()
+        .and_then(|zone| jiff::tz::TimeZone::get(&zone).ok())
+        .unwrap_or(jiff::tz::TimeZone::UTC)
+}

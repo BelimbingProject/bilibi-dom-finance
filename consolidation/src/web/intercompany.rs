@@ -47,12 +47,14 @@ impl bilibi_ui::download::Download<Scope, Error> for Downloads {
                 .and_then(|id| id.parse::<i64>().ok())
                 .filter(|id| *id > 0)
                 .ok_or(Error::NotFound)?;
-            let period = request
+            let period = match request
                 .query
                 .get("period")
                 .filter(|period| crate::elimination_types::parse_period(period).is_some())
-                .cloned()
-                .unwrap_or_else(current_period);
+            {
+                Some(period) => period.clone(),
+                None => current_period(request.db, request.scope).await?,
+            };
             let result = self
                 .contracts
                 .read(
@@ -81,9 +83,11 @@ impl bilibi_ui::download::Download<Scope, Error> for Downloads {
     }
 }
 
-fn current_period() -> String {
-    let today = jiff::Zoned::now().date();
-    format!("{:04}-{:02}", today.year(), today.month())
+/// This month where the person's company is.
+async fn current_period(db: &Db, scope: &Scope) -> Result<String, Error> {
+    let client = db.get().await?;
+    let today = bilibi_datetime::company_today(&**client, scope, scope.current_company()).await?;
+    Ok(format!("{:04}-{:02}", today.year(), today.month()))
 }
 
 fn text_of(value: &Value, key: &str) -> String {
@@ -172,6 +176,7 @@ fn csv(check: &Value) -> String {
 pub(crate) struct Screen {
     pages: Pages,
     group_id: i64,
+    /// `YYYY-MM`; empty until the first load picks this month.
     period: String,
     check: Option<Value>,
     can_manage: bool,
@@ -185,7 +190,7 @@ impl Screen {
             group_id,
             period: period
                 .filter(|period| crate::elimination_types::parse_period(period).is_some())
-                .unwrap_or_else(current_period),
+                .unwrap_or_default(),
             check: None,
             can_manage: false,
             alert: String::new(),
@@ -193,6 +198,9 @@ impl Screen {
     }
 
     async fn load(&mut self, db: &mut Db, scope: &Scope) -> Result<(), ConsolidationError> {
+        if self.period.is_empty() {
+            self.period = current_period(db, scope).await?;
+        }
         self.check = match self
             .pages
             .read(
@@ -233,7 +241,7 @@ impl Screen {
                     }
                 }
             }
-            Some("clear_filter") => self.period = current_period(),
+            Some("clear_filter") => self.period.clear(),
             _ => {}
         }
     }

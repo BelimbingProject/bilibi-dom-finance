@@ -239,6 +239,12 @@ impl Pages {
         Ok(Clock::resolve(&display, None, jiff::Timestamp::now()))
     }
 
+    /// Today where the company is, the day a due date is counted from.
+    async fn today(&self, db: &Db, scope: &Scope) -> Result<jiff::civil::Date> {
+        let client = db.get().await?;
+        bilibi_datetime::company_today(&**client, scope, scope.current_company()).await
+    }
+
     async fn display(&self, db: &Db, scope: &Scope) -> Result<DisplayContext> {
         let c = db.get().await?;
         let locale = self.locales.resolve(&**c, scope, None).await?.locale;

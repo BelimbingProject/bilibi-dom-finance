@@ -222,7 +222,7 @@ impl Subscribe for Returns {
                         "status": s.status,
                         "part_count": s.part_count,
                         "facts": facts,
-                        "issue_date": event.recorded_at.get(..10).ok_or(Error::Invalid)?,
+                        "issue_date": crate::orders::event_day(tx, tenant, s.company_id, event).await?,
                         "document_id": null,
                         "job_id": null,
                         "waiting_reason": "Waiting for all return lines.",

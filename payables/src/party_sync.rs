@@ -62,8 +62,8 @@ pub(crate) async fn shared(
                ON c.tenant_id = r.tenant_id AND c.id = r.target_organisation_id AND c.deleted_at IS NULL \
              WHERE r.tenant_id = $1 AND r.source_organisation_id = $2 AND r.unlinked_at IS NULL \
                AND r.target_organisation_id IS NOT NULL \
-               AND (r.effective_from IS NULL OR r.effective_from <= CURRENT_DATE) \
-               AND (r.effective_to IS NULL OR r.effective_to >= CURRENT_DATE) \
+               AND (r.effective_from IS NULL OR r.effective_from <= (SELECT base_company_today($1,$2))) \
+               AND (r.effective_to IS NULL OR r.effective_to >= (SELECT base_company_today($1,$2))) \
                AND NOT EXISTS ( \
                  SELECT 1 FROM finance_payables_vendors v \
                  WHERE v.tenant_id = r.tenant_id AND v.company_id = r.source_organisation_id \
@@ -77,8 +77,8 @@ pub(crate) async fn shared(
                ON p.tenant_id = r.tenant_id AND p.id = r.target_person_id AND p.retired_at IS NULL \
              WHERE r.tenant_id = $1 AND r.source_organisation_id = $2 AND r.unlinked_at IS NULL \
                AND r.target_person_id IS NOT NULL \
-               AND (r.effective_from IS NULL OR r.effective_from <= CURRENT_DATE) \
-               AND (r.effective_to IS NULL OR r.effective_to >= CURRENT_DATE) \
+               AND (r.effective_from IS NULL OR r.effective_from <= (SELECT base_company_today($1,$2))) \
+               AND (r.effective_to IS NULL OR r.effective_to >= (SELECT base_company_today($1,$2))) \
                AND NOT EXISTS ( \
                  SELECT 1 FROM finance_payables_vendors v \
                  WHERE v.tenant_id = r.tenant_id AND v.company_id = r.source_organisation_id \

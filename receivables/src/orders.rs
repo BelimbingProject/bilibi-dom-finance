@@ -324,6 +324,22 @@ pub(super) fn header(payload: &Value) -> Value {
     }
     facts
 }
+/// The day a sales event was recorded where the selling company is: the date
+/// its invoice or credit note takes.
+pub(crate) async fn event_day(
+    tx: &Transaction<'_>,
+    tenant: i64,
+    company: i64,
+    event: &Event,
+) -> bilibi_database::Result<String> {
+    Ok(tx
+        .query_one(
+            "SELECT ($3::text::timestamptz AT TIME ZONE base_company_zone($1,$2))::date::text",
+            &[&tenant, &company, &event.recorded_at],
+        )
+        .await?
+        .get(0))
+}
 inventory::submit! { Contribution::new(SUBSCRIBERS, "finance/receivables.sales_orders", provenance!(), &Subscriber {
     events: &[On { event: CONFIRMED, versions: &[1] }, On { event: STATUS, versions: &[1] }], handler: &Orders,
 }) }
@@ -364,7 +380,7 @@ impl Subscribe for Orders {
                 }
                 old
             } else {
-                store::save(tx,ORDERS,tenant,s.company_id,None,json!({"order_id":s.order_id,"order_number":s.order_number,"revision":s.revision,"status":s.order_status,"part_count":s.part_count,"facts":facts,"issue_date":event.recorded_at.get(..10).ok_or(Error::Invalid)?,"document_id":null,"job_id":null,"waiting_reason":"Waiting for all order lines.","attempted_at":null}),&mut changes).await?
+                store::save(tx,ORDERS,tenant,s.company_id,None,json!({"order_id":s.order_id,"order_number":s.order_number,"revision":s.revision,"status":s.order_status,"part_count":s.part_count,"facts":facts,"issue_date":crate::orders::event_day(tx, tenant, s.company_id, event).await?,"document_id":null,"job_id":null,"waiting_reason":"Waiting for all order lines.","attempted_at":null}),&mut changes).await?
             };
             if s.revision > order["revision"].as_i64().ok_or(Error::Internal)? {
                 let old = order.clone();

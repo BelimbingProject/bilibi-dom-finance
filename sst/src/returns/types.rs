@@ -239,7 +239,7 @@ impl Loaded {
             ReturnStatus::Discarded => Err(SstError::ReturnDiscarded),
         }
     }
-    pub(super) fn period_ended(&self) -> bool {
-        today() > self.tax_return.period_end
+    pub(super) fn period_ended(&self, today: Date) -> bool {
+        today > self.tax_return.period_end
     }
 }

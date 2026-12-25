@@ -56,8 +56,8 @@ async fn read(
         .await
         .map_err(refusal)?;
     // SourceDocument requires a Date unlike Bilimbi's nullable date. For an
-    // undated draft (or discarded undated document), use the stable inserted_at
-    // UTC date, never today's date. Issuing refreshes retention to issue_date.
+    // undated draft (or discarded undated document), use the company's day of the
+    // stable inserted_at, never today's date. Issuing refreshes retention to issue_date.
     let sql = match kind {
         Kind::Payment => {
             "SELECT 'Payment ' || payment_number::text, to_char(payment_date,'YYYY-MM-DD'), true FROM finance_receivables_payments WHERE tenant_id=$1 AND company_id=$2 AND id=$3"
@@ -66,7 +66,7 @@ async fn read(
             "SELECT 'Deposit ' || prepayment_reference, to_char(deposit_date,'YYYY-MM-DD'), true FROM finance_receivables_prepayments WHERE tenant_id=$1 AND company_id=$2 AND id=$3"
         }
         Kind::Document => {
-            "SELECT CASE kind WHEN 'invoice' THEN 'Invoice' WHEN 'opening_credit' THEN 'Customer credit' ELSE 'Credit note' END || ' ' || COALESCE(document_number::text,'(draft ' || id::text || ')'), to_char(COALESCE(issue_date,inserted_at::date),'YYYY-MM-DD'), status <> 'draft' FROM finance_receivables_documents WHERE tenant_id=$1 AND company_id=$2 AND id=$3"
+            "SELECT CASE kind WHEN 'invoice' THEN 'Invoice' WHEN 'opening_credit' THEN 'Customer credit' ELSE 'Credit note' END || ' ' || COALESCE(document_number::text,'(draft ' || id::text || ')'), to_char(COALESCE(issue_date,(inserted_at AT TIME ZONE 'UTC' AT TIME ZONE base_company_zone($1,$2))::date),'YYYY-MM-DD'), status <> 'draft' FROM finance_receivables_documents WHERE tenant_id=$1 AND company_id=$2 AND id=$3"
         }
     };
     let row = client

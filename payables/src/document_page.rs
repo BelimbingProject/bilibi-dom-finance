@@ -18,12 +18,6 @@ const MATCH: &str = "CASE WHEN d.document_type<>'bill' OR d.status='voided' OR N
 /// The statuses that say where a posted bill's money is.
 const MONEY: [&str; 3] = ["unpaid", "overdue", "paid"];
 
-pub(crate) fn today() -> Date {
-    jiff::Timestamp::now()
-        .to_zoned(jiff::tz::TimeZone::UTC)
-        .date()
-}
-
 fn order_by(sort_by: DocumentSort, sort_dir: SortDirection) -> &'static str {
     match (sort_by, sort_dir) {
         (DocumentSort::DocumentDate, SortDirection::Asc) => "d.document_date ASC, d.id ASC",
@@ -94,7 +88,7 @@ pub(crate) fn page_schema_props() -> serde_json::Value {
     serde_json::json!({
         "source":{"type":"string","enum":["ordinary","opening"]},
         "status":{"type":"string","enum":["draft","approved","held","posted","unpaid","overdue","paid","voided"],"description":"unpaid: posted bills still owed, overdue ones included. overdue: unpaid and due before as_of. paid: posted bills with nothing owed."},
-        "as_of":{"type":"string","format":"date","description":"The day overdue is counted against: today where the company is. Defaults to today in UTC."},
+        "as_of":{"type":"string","format":"date","description":"The day overdue is counted against: today where the company is. Defaults to that day."},
         "document_type":{"type":"string","enum":["bill","debit_note","opening_credit"]},
         "search":{"type":"string","maxLength":255},
         "page":{"type":"integer","minimum":1},
@@ -142,7 +136,14 @@ impl Payables {
             return Err(PayablesError::InvalidOption);
         }
         let search = q.search.trim();
-        let as_of = q.as_of.unwrap_or_else(today);
+        let as_of = match q.as_of {
+            Some(day) => day,
+            None => {
+                let company =
+                    bilibi_party_ids::OrganisationId::new(company).map_err(|_| Error::Invalid)?;
+                bilibi_datetime::company_today(c, s, Some(company)).await?
+            }
+        };
         let day = as_of.to_string();
         // Bilimbi page_documents: literal substring search in the party's
         // snapshot and own number, then clamp before reading the last page.
@@ -241,7 +242,17 @@ impl Payables {
         as_of: Option<Date>,
     ) -> Result<OwedSummary> {
         crate::agent_operations::authorize_on(c, s, company, VIEW).await?;
-        let day = as_of.unwrap_or_else(today).to_string();
+        let day = match as_of {
+            Some(day) => day.to_string(),
+            None => c
+                .query_opt(
+                    "SELECT base_company_today($1,$2)::text",
+                    &[&s.tenant(), &company],
+                )
+                .await?
+                .ok_or(Error::Internal)?
+                .get(0),
+        };
         let row = c
             .query_opt(
                 &format!("SELECT count(*) FILTER (WHERE t.status<>'posted'),COALESCE(sum(t.functional_total) FILTER (WHERE t.status<>'posted'),0),count(*) FILTER (WHERE t.owed>0),COALESCE(sum(t.func_owed) FILTER (WHERE t.owed>0),0),count(*) FILTER (WHERE t.owed>0 AND t.due_date<$3::text::date),COALESCE(sum(t.func_owed) FILTER (WHERE t.owed>0 AND t.due_date<$3::text::date),0),max($3::text::date-t.due_date) FILTER (WHERE t.owed>0 AND t.due_date<$3::text::date) FROM (SELECT d.status,d.functional_total,d.due_date,CASE WHEN d.status='posted' AND NOT {REPLACED} THEN {OWED} ELSE 0 END AS owed,CASE WHEN d.status='posted' AND NOT {REPLACED} THEN {FUNC_OWED} ELSE 0 END AS func_owed FROM finance_payables_documents d WHERE d.tenant_id=$1 AND d.company_id=$2 AND d.document_type='bill' AND d.status IN ('draft','approved','held','posted')) t"),

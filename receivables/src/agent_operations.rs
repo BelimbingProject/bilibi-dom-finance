@@ -708,7 +708,7 @@ impl ReadHandler for Read {
                         value
                     }
                     Self::DocumentPage => crate::document_page::page(client, service, scope, company, input).await?,
-                    Self::DocumentSummary => crate::document_page::summary(client, tenant, company, input).await?,
+                    Self::DocumentSummary => crate::document_page::summary(client, scope, company, input).await?,
                     Self::Payment => {
                         let mut payment = posting::read_payment(client,tenant,company,id(input,"payment_id")?).await?;
                         service.payment_fiscal_on(client, scope, company, &mut payment).await?;

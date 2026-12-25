@@ -30,7 +30,7 @@ use crate::document::{Details, PartySnapshot};
 use crate::documents::{self, Attempt, DocumentView, NewEvent, Recorded, SourceLink, RELEASING};
 use crate::draft::Draft;
 use crate::myinvois::signer::SigningKey;
-use crate::posting::{utc_date, Bridge};
+use crate::posting::Bridge;
 use crate::{
     authorize, configuration, refusal, supplier_profile, text, Certificate, DraftSource, Einvoice,
     EinvoiceError, FieldError, PrivateKey, Result, CANCEL, ISSUE, SUBMIT,
@@ -1456,16 +1456,8 @@ impl Einvoice {
             FollowUp::Post => Bridge::Post,
             FollowUp::Reverse => Bridge::Reverse,
         };
-        self.bridge(
-            db,
-            scope,
-            company_id,
-            document_id,
-            bridge,
-            utc_date(Timestamp::now()),
-            writer,
-        )
-        .await;
+        self.bridge(db, scope, company_id, document_id, bridge, writer)
+            .await;
     }
 
     /// The source a draft names, held to the ledger: the entry exists, that

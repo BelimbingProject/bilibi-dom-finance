@@ -66,7 +66,6 @@ pub(super) struct Screen {
     query: HashMap<String, String>,
     years: Vec<Value>,
     year_id: Option<i64>,
-    today: jiff::civil::Date,
     book: Option<Value>,
     accounts: Vec<Value>,
     can_manage: bool,
@@ -86,9 +85,6 @@ impl Screen {
             query: HashMap::new(),
             years: Vec::new(),
             year_id: None,
-            today: jiff::Timestamp::now()
-                .to_zoned(jiff::tz::TimeZone::UTC)
-                .date(),
             book: None,
             accounts: Vec::new(),
             can_manage: false,
@@ -229,8 +225,11 @@ impl Screen {
 
     async fn load(&mut self, db: &mut Db, scope: &Scope) -> Result<(), Error> {
         let company = company(scope)?;
+        let today;
         self.can_manage = {
             let client = db.get().await?;
+            today =
+                bilibi_datetime::company_today(&**client, scope, scope.current_company()).await?;
             bilibi_company::authorize_work_target(&**client, scope, company, MANAGE_ACCOUNTS)
                 .await
                 .is_ok()
@@ -264,7 +263,7 @@ impl Screen {
                     let end = year["end_date"]
                         .as_str()
                         .and_then(|t| t.parse::<jiff::civil::Date>().ok());
-                    matches!((start, end), (Some(start), Some(end)) if start <= self.today && self.today <= end)
+                    matches!((start, end), (Some(start), Some(end)) if start <= today && today <= end)
                 })
                 .or_else(|| self.years.last())
                 .and_then(|year| year["id"].as_i64());

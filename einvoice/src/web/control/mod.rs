@@ -410,6 +410,7 @@ fn month(value: Option<&str>) -> Date {
         return date;
     }
     let now = Timestamp::now();
+    // company-day: the authority's window decides the month, whichever day it is here.
     let this = now
         .to_zoned(jiff::tz::TimeZone::UTC)
         .date()

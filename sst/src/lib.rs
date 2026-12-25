@@ -302,7 +302,7 @@ impl Sst {
 
     /// Up to `count` (1 to 24, default 6) taxable periods of the current
     /// registration's cycle, newest first, ending with the one that contains
-    /// `date` (default today, UTC). Empty before any registration.
+    /// `date` (default today where the company is). Empty before any registration.
     pub async fn taxable_periods(
         &self,
         db: &Db,
@@ -328,7 +328,10 @@ impl Sst {
         if !(1..=24).contains(&count) {
             return Err(SstError::InvalidOption);
         }
-        let date = date.unwrap_or_else(today);
+        let date = match date {
+            Some(date) => date,
+            None => today(c, s.tenant(), company).await?,
+        };
         let Some(registration) = registrations::latest(c, s.tenant(), company).await? else {
             return Ok(Vec::new());
         };
@@ -404,11 +407,20 @@ impl Sst {
     }
 }
 
-/// Today in UTC, as Bilimbi's `Date.utc_today/0`.
-fn today() -> Date {
-    jiff::Timestamp::now()
-        .to_zoned(jiff::tz::TimeZone::UTC)
-        .date()
+/// Today where the company is.
+async fn today(
+    c: &(impl GenericClient + Sync),
+    tenant: i64,
+    company: i64,
+) -> bilibi_database::Result<Date> {
+    let day: String = c
+        .query_one(
+            "SELECT base_company_today($1,$2)::text",
+            &[&tenant, &company],
+        )
+        .await?
+        .get(0);
+    day.parse().map_err(|_| Error::Internal)
 }
 
 async fn authorize(

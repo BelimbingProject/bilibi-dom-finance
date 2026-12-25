@@ -107,7 +107,9 @@ async fn main() -> Outcome<()> {
         println!("NT3: empty reference state installed for browser capture");
         return Ok(());
     }
-    let today = Timestamp::now().to_zoned(jiff::tz::TimeZone::UTC).date();
+    let today = Timestamp::now()
+        .to_zoned(bilibi_finance_walkthrough_fixture::zone())
+        .date();
     let late_date = today.checked_sub(120.days())?;
     let manager = sign_in(db, &services, 1, 1).await?;
     let authority = sign_in(db, &services, 1, 4).await?;

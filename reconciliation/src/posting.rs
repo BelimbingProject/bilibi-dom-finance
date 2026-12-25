@@ -14,7 +14,7 @@ use bilibi_finance_ledger::{
     EntryOwner, Ledger, LedgerError, NewEntry, NewLine, PostOptions, Reversal,
 };
 use bilibi_tenancy::Scope;
-use jiff::{civil::Date, tz::TimeZone, Timestamp};
+use jiff::civil::Date;
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
 
@@ -261,7 +261,7 @@ pub(crate) async fn post(
 /// Reverses the entry `line` posted, on `tx`: `line` must stand matched,
 /// alone, to that entry. The match is unmatched with `reason` (so never once
 /// a finalised reconciliation counted it) and the entry reversed as its
-/// owner, dated `entry_date` (today, UTC, when absent).
+/// owner, dated `entry_date` (today where the company is, when absent).
 pub(crate) async fn reverse(
     tx: &mut MutationTransaction<'_>,
     ledger: &Ledger,
@@ -291,6 +291,14 @@ pub(crate) async fn reverse(
         reason,
     )
     .await?;
+    let entry_date = match entry_date {
+        Some(date) => date,
+        None => {
+            let company = bilibi_party_ids::OrganisationId::new(company_id)
+                .map_err(|_| bilibi_database::Error::Invalid)?;
+            bilibi_datetime::company_today(tx.sql(), scope, Some(company)).await?
+        }
+    };
     let reversal = ledger
         .reverse_owned_entry(
             tx,
@@ -299,8 +307,7 @@ pub(crate) async fn reverse(
             entry.id,
             &owner(line),
             &Reversal {
-                entry_date: entry_date
-                    .unwrap_or_else(|| Timestamp::now().to_zoned(TimeZone::UTC).date()),
+                entry_date,
                 description: format!("Reversal of {}", entry.description)
                     .chars()
                     .take(TEXT_LIMIT)

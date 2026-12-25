@@ -501,28 +501,15 @@ impl Receivables {
         })
     }
 
-    /// Today's date where the company is, from its time zone setting.
+    /// Today where the company is.
     pub(super) async fn today(
         &self,
         client: &dyn OperationClient,
         scope: &Scope,
         company: i64,
     ) -> Result<Date> {
-        let zone = self
-            .settings
-            .get(
-                client,
-                scope,
-                bilibi_settings::Target::Company(company.try_into().map_err(|_| Error::Invalid)?),
-                bilibi_datetime::TIMEZONE_KEY,
-            )
-            .await?;
-        let zone = zone
-            .value
-            .as_str()
-            .and_then(|name| jiff::tz::TimeZone::get(name).ok())
-            .unwrap_or(jiff::tz::TimeZone::UTC);
-        Ok(jiff::Timestamp::now().to_zoned(zone).date())
+        let company = bilibi_party_ids::OrganisationId::new(company).map_err(|_| Error::Invalid)?;
+        Ok(bilibi_datetime::company_today(client, scope, Some(company)).await?)
     }
 
     pub(super) async fn issue_document_on(

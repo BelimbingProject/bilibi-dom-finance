@@ -58,6 +58,7 @@ impl Sst {
         let tenant = s.tenant();
         let registration =
             registrations::get(&**c, tenant, company, loaded.tax_return.registration_id).await?;
+        let period_ended = loaded.period_ended(crate::today(&**c, tenant, company).await?);
         let stored = if loaded.status() == ReturnStatus::Finalised {
             Some(snapshot(&**c, tenant, company, &loaded, registration.as_ref()).await?)
         } else {
@@ -120,7 +121,7 @@ impl Sst {
                 .map(str::to_owned),
             registration,
             adjustments: adjustment_views(&loaded.adjustments),
-            period_ended: loaded.period_ended(),
+            period_ended,
             figures,
             posted_since,
             amends,

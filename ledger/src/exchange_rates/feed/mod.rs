@@ -165,6 +165,7 @@ pub(crate) fn bound() -> Result<&'static Bound> {
 }
 
 pub(crate) fn today_utc() -> Date {
+    // company-day: the feed's own bound, with a day added for every zone ahead of UTC.
     Timestamp::now().to_zoned(TimeZone::UTC).date()
 }
 
