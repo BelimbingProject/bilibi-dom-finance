@@ -39,6 +39,39 @@ pub(crate) fn account(
     }
     Ok(())
 }
+
+/// Whether a bill line may use `a`: an asset or expense account, or one the
+/// ledger maps as goods received not invoiced (`received`). A receipt of stock
+/// credits that account, so its bill debits it; a purchases account would
+/// count the cost a second time.
+pub(crate) fn bill_line_account(a: &Account, received: &[i64]) -> bool {
+    matches!(a.account_type, AccountType::Asset | AccountType::Expense)
+        || received.contains(&a.id)
+}
+
+/// Checks a bill line's account.
+pub(crate) fn line_account(
+    accounts: &[Account],
+    id: i64,
+    field: &'static str,
+    received: &[i64],
+) -> Result<()> {
+    account(accounts, id, field, &[])?;
+    if accounts
+        .iter()
+        .any(|a| a.id == id && bill_line_account(a, received))
+    {
+        return Ok(());
+    }
+    Err(invalid(
+        field,
+        if received.is_empty() {
+            "must be an account of type asset or expense"
+        } else {
+            "must be an asset or expense account, or the goods received not invoiced account"
+        },
+    ))
+}
 pub(crate) fn string(
     value: &str,
     field: &'static str,

@@ -77,6 +77,24 @@ pub(crate) async fn list(
     rows.iter().map(mapping_from_row).collect()
 }
 
+/// The accounts mapped as a goods-received-not-invoiced counterpart.
+pub(crate) async fn goods_received_accounts(
+    client: &dyn OperationClient,
+    tenant: i64,
+    company_id: i64,
+) -> Result<Vec<i64>> {
+    let rows = client
+        .query(
+            "SELECT DISTINCT counterpart_account_id FROM finance_ledger_inventory_mappings
+             WHERE tenant_id = $1 AND company_id = $2
+               AND counterpart_role = 'goods_received_not_invoiced'
+             ORDER BY counterpart_account_id",
+            &[&tenant, &company_id],
+        )
+        .await?;
+    Ok(rows.iter().map(|row| row.get(0)).collect())
+}
+
 pub(crate) async fn find_pair(
     client: &dyn OperationClient,
     tenant: i64,

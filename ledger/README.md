@@ -587,6 +587,8 @@ Set-based SQL (`ledger/src/inventory/classify.rs` & `posting.rs`) classifies pen
 
 Daily posting runs automatically under `finance-ledger-inventory` (`finance/ledger/inventory-posting` via `base/schedule` + `base/queue`), on demand via `finance.ledger.inventory.post` or **Post inventory journals**, and at period or fiscal-year close (`close_period` / `close_fiscal_year` post all mapped events in the closing period first, then refuse with the held count and link if any unposted events remain). `Ledger::evidence_datasets()` exports `inventory_mapping`, `inventory_mapping_change`, `inventory_batch`, `inventory_batch_line` and `inventory_event`.
 
+A receipt credits the account mapped as the `goods_received_not_invoiced` counterpart. `Ledger::goods_received_accounts` (and `_on`, `finance.ledger.view`) answers those accounts, so Payables lets a supplier bill line debit one and the receipt clears when the bill posts (`payables/README.md`, "Bills for received stock").
+
 Run the disposable proof on a fresh database with `cargo run -p bilibi-finance-walkthrough-fixture --bin inventory-accounting` (or `-- --serve` with `APP_ORIGIN` and `BIND_ADDR` for browser inspection).
 
 ## Contra settlements

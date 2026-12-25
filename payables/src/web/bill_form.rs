@@ -12,7 +12,7 @@ use crate::{
 };
 use askama::Template;
 use bilibi_database::{Error, Result};
-use bilibi_finance_ledger::{Account, AccountType, MinorUnits, Money};
+use bilibi_finance_ledger::{Account, MinorUnits, Money};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     error_sentence, params, AddMore, Alert, Button, ButtonVariant, Choice, Combobox, EmptyState,
@@ -220,6 +220,12 @@ impl BillForm {
                 }),
             )
             .await;
+        let received = self
+            .pages
+            .ledger
+            .goods_received_accounts(db, scope, company)
+            .await
+            .unwrap_or_default();
         self.accounts = self
             .pages
             .ledger
@@ -227,9 +233,7 @@ impl BillForm {
             .await
             .unwrap_or_default()
             .into_iter()
-            .filter(|a| {
-                a.postable() && matches!(a.account_type, AccountType::Asset | AccountType::Expense)
-            })
+            .filter(|a| a.postable() && crate::settings::bill_line_account(a, &received))
             .collect();
         self.dimensions = dimension_offers(&self.pages, db, scope).await;
         self.taxes = self

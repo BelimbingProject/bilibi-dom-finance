@@ -2,12 +2,12 @@
 use crate::*;
 use crate::{
     document_tax,
-    settings::{account, optional, string},
+    settings::{line_account, optional, string},
     store::Table,
 };
 use bilibi_database::Db;
 use bilibi_finance_ledger::{
-    AccountType, Approval, EntryOwner, MinorUnits, NewEntry, PostOptions, Preparer,
+    Approval, EntryOwner, MinorUnits, NewEntry, PostOptions, Preparer,
 };
 use serde_json::json;
 
@@ -321,6 +321,7 @@ impl Payables {
         };
         let txn_units = currency_spec.minor_units;
         let accounts = self.ledger.list_accounts_on(c, s, company).await?;
+        let received = self.ledger.goods_received_accounts_on(c, s, company).await?;
         let codes = store::taxes(c, tenant, company).await?;
         if input.lines.is_empty() {
             return Err(invalid("lines", "needs at least one line"));
@@ -339,12 +340,7 @@ impl Payables {
             let validation = (|| -> Result<(String, Money, Money, Option<String>, String)> {
                 let description = string(&line.description, "description", 500, true)?
                     .ok_or(PayablesError::InvalidOption)?;
-                account(
-                    &accounts,
-                    line.account_id,
-                    "account_id",
-                    &[AccountType::Asset, AccountType::Expense],
-                )?;
+                line_account(&accounts, line.account_id, "account_id", &received)?;
                 let amount = checked(line.amount, txn_units, "amount", true)?;
                 let functional_amount = if currency_spec.is_foreign {
                     let converted = currency::convert_to_functional(

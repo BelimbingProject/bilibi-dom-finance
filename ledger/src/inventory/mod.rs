@@ -375,6 +375,33 @@ impl Ledger {
         mappings::list(&**client, scope.tenant(), company_id).await
     }
 
+    /// The accounts the company maps as goods received not invoiced
+    /// (`finance.ledger.view`). A receipt credits one, so a supplier bill for
+    /// stock debits it instead of a purchases account, or the cost is counted
+    /// twice.
+    pub async fn goods_received_accounts(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+    ) -> Result<Vec<i64>> {
+        let client = db.get().await.map_err(Error::from)?;
+        self.goods_received_accounts_on(&**client, scope, company_id)
+            .await
+    }
+
+    /// The same read on the caller's connection, for a record owner checking
+    /// a line's account under its company write lock.
+    pub async fn goods_received_accounts_on(
+        &self,
+        client: &dyn bilibi_agent_api::OperationClient,
+        scope: &Scope,
+        company_id: i64,
+    ) -> Result<Vec<i64>> {
+        crate::agent_operations::authorize_on(client, scope, company_id, VIEW).await?;
+        mappings::goods_received_accounts(client, scope.tenant(), company_id).await
+    }
+
     /// Creates or updates an `(account_role, counterpart_role)` mapping
     /// (`finance.ledger.accounts.manage`).
     pub async fn set_inventory_mapping(
