@@ -22,8 +22,9 @@ use std::collections::HashMap;
 pub(crate) struct Supplier {
     pub vendor: Option<Vendor>,
     pub linked_party: Option<LinkedParty>,
-    /// The billing address as of the day asked, one line per entry; `None`
-    /// when the reader may not see addresses.
+    /// The vendor's billing address as of the day asked, one line per entry;
+    /// `None` when the reader may not see addresses, and always `None` for a
+    /// `linked_party`, whose address is not read.
     pub billing_address: Option<Vec<String>>,
     /// Whether Companies records the party as this company's supplier;
     /// `None` when the reader may not see company relationships.
