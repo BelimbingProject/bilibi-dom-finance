@@ -38,6 +38,8 @@ pub(super) struct Bill {
     units: Option<MinorUnits>,
     doc_units: Option<MinorUnits>,
     accounts: Vec<(i64, String, String)>,
+    /// The purchase order lines the bill names.
+    orders: HashMap<i64, crate::order_lines::BillableLine>,
     dialog: Option<Dialog>,
     /// The Record debit note modal while it is open directly on this bill.
     debit_note: Option<Box<BillForm>>,
@@ -69,6 +71,7 @@ impl Bill {
             units: None,
             doc_units: None,
             accounts: vec![],
+            orders: HashMap::new(),
             dialog: None,
             debit_note: None,
             credit_actions: super::credits::Credits::new()?,
@@ -159,6 +162,12 @@ impl Bill {
             };
         }
 
+        let named: Vec<i64> = self
+            .document
+            .iter()
+            .flat_map(|d| d.lines.iter().filter_map(|l| l.order_line_id))
+            .collect();
+        self.orders = self.pages.named_order_lines(db, scope, &named, None).await;
         if let Some(d) = &self.document {
             let book = self.pages.book_currency(db, scope).await;
             let units_map = self.pages.units_map(db, scope, book.as_ref()).await;
@@ -655,18 +664,17 @@ fn columns(id: &str, cols: &[(&str, &str)], right: &[&str]) -> Result<ListColumn
     )
     .map_err(|_| Error::Internal)
 }
-fn table(columns: &ListColumns, event: &str, caption: &str, rows: Vec<FlexRow>) -> Result<Html> {
-    let mut table = FlexTable::new(&columns.id, columns.flex_columns(), rows);
-    if columns.id == "payables-bill-lines-table" {
-        table =
-            table
-                .phone_table()
-                .phone_columns(&["description", "account", "quantity", "amount"]);
-    } else if columns.id == "payables-bill-match-table" {
-        table = table
-            .phone_table()
-            .phone_columns(&["order", "billed", "ordered", "received", "result"]);
-    }
+/// `phone` names the columns a phone keeps.
+fn table(
+    columns: &ListColumns,
+    event: &str,
+    caption: &str,
+    phone: &[&str],
+    rows: Vec<FlexRow>,
+) -> Result<Html> {
+    let mut table = FlexTable::new(&columns.id, columns.flex_columns(), rows)
+        .phone_table()
+        .phone_columns(phone);
     table.event = event;
     table.caption = caption;
     table.framed = false;

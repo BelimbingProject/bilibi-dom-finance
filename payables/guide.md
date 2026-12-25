@@ -16,7 +16,7 @@ Read records back with their `get` operations. Lists order by ID, oldest first, 
 
 Unbounded `document.get` includes all events. To reproduce a dated record, supply `as_of` with all three `through_entry_number`, `through_opening_batch_id` and `through_settlement_number` fields, or none. `aging.get` and `control.tie_out` take `as_of` and the same all-or-none pin tuple, need payables and ledger view, and return the complete pins used.
 
-Previews show normalized values, tax, posting lines, approval exceptions and facts. Generated IDs, numbers and timestamps exist only after commit; payment preview reserves no ID. A changed review needs a fresh plan. The host previews all steps before running any; an execution fence rolls back if an earlier step alters a later review. Use separate plans for dependent steps (settings before posting, create then approve, competing allocations). Reviews include only referenced accounts and the fiscal period, so unrelated account additions in one plan succeed.
+Previews show normalized values, tax, posting lines, approval exceptions and facts. Generated IDs, numbers and timestamps exist only after commit; payment preview reserves no ID. A changed review needs a fresh plan. The host previews all steps before running any; an execution fence rolls back if an earlier step alters a later review. Use separate plans for dependent steps (settings before posting, create then approve, competing allocations). Reviews include only referenced accounts and the fiscal period.
 
 ## Supplier prepayment advances
 
@@ -26,4 +26,4 @@ Use `prepayment.record` (`vendor_id`, `payment_date`, `amount`, `paid_from_accou
 
 Use `opening.context`, `opening.stage` and `opening.import` ([opening-guide.md](opening-guide.md)). Use `credit.context`, `credit.apply`, `credit.refund` and `settlement.reverse` for opening credits (same-control application posts no entry; cross-control, refund or entry-backed reversal posts).
 
-Order-line matching uses Payables' event projection; when unmounted, `order_line_id` is refused. Reviews expose bounded `match_context` (at most 2 events) and `match_reviews` (`match_status: review_needed` when returns or pre-entry billing leave billed above net received; pinned `document.get` omits live match state). `external_order_line_id` is opaque.
+To bill a purchase order, take `order_line_id` and `quantity` from `order_line.list` (`quantity_without_hold`: most that posts unheld). With `available: false`, `order_line_id` is refused. Reviews expose bounded `match_context` (at most 2 events) and `match_reviews` (`match_status: review_needed` when returns or pre-entry billing leave billed above net received; pinned `document.get` omits it). `external_order_line_id` is opaque.

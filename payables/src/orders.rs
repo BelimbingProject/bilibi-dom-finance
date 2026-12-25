@@ -56,6 +56,8 @@ struct OrderSnapshot {
     company_id: i64,
     order_id: i64,
     order_number: i64,
+    #[serde(default)]
+    supplier_id: Option<i64>,
     lines: Vec<OrderLineFacts>,
 }
 #[derive(Deserialize)]
@@ -114,7 +116,7 @@ impl Subscribe for PurchaseOrders {
                     "quantity": ordered, "unit_price": quantity(&line.unit_price)?,
                     "currency_code": line.currency_code, "order_status": line.order_status,
                     "superseded_by_amendment_id": line.superseded_by_amendment_id,
-                    "unit": line.unit, "order_event_key": event.key});
+                    "unit": line.unit, "order_event_key": event.key, "supplier_id": order.supplier_id});
                 if let Some(received) = received {
                     facts["received_quantity"] = json!(received);
                 }
@@ -184,7 +186,7 @@ async fn keep_order_facts(
         existing.get(3),
     );
     let after: Value = tx.query_one(
-        "UPDATE finance_payables_order_lines SET order_number=($4::jsonb->>'order_number')::bigint, quantity=($4::jsonb->>'quantity')::numeric, unit_price=($4::jsonb->>'unit_price')::numeric, currency_code=$4::jsonb->>'currency_code', order_status=$4::jsonb->>'order_status', superseded_by_amendment_id=($4::jsonb->>'superseded_by_amendment_id')::bigint, unit=COALESCE(unit,$4::jsonb->>'unit'), received_quantity=COALESCE(($4::jsonb->>'received_quantity')::numeric,received_quantity), already_billed_quantity=COALESCE(($4::jsonb->>'already_billed_quantity')::numeric,already_billed_quantity), order_event_key=$4::jsonb->>'order_event_key', updated_at=timezone('UTC',clock_timestamp()) WHERE tenant_id=$1 AND company_id=$2 AND id=$3 AND order_id=($4::jsonb->>'order_id')::bigint RETURNING to_jsonb(finance_payables_order_lines)",
+        "UPDATE finance_payables_order_lines SET order_number=($4::jsonb->>'order_number')::bigint, quantity=($4::jsonb->>'quantity')::numeric, unit_price=($4::jsonb->>'unit_price')::numeric, currency_code=$4::jsonb->>'currency_code', order_status=$4::jsonb->>'order_status', superseded_by_amendment_id=($4::jsonb->>'superseded_by_amendment_id')::bigint, unit=COALESCE(unit,$4::jsonb->>'unit'), received_quantity=COALESCE(($4::jsonb->>'received_quantity')::numeric,received_quantity), already_billed_quantity=COALESCE(($4::jsonb->>'already_billed_quantity')::numeric,already_billed_quantity), order_event_key=$4::jsonb->>'order_event_key', supplier_id=COALESCE(($4::jsonb->>'supplier_id')::bigint,supplier_id), updated_at=timezone('UTC',clock_timestamp()) WHERE tenant_id=$1 AND company_id=$2 AND id=$3 AND order_id=($4::jsonb->>'order_id')::bigint RETURNING to_jsonb(finance_payables_order_lines)",
         &[&tenant, &company, &id, &facts],
     ).await?.get(0);
     changes.push(store::update_change(Table::OrderLines, id, before, after));

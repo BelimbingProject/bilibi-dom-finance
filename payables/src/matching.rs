@@ -4,6 +4,7 @@
 //! against that line, within the company's tolerances. The result is the
 //! figures compared and the exceptions found, which the facade records as a
 //! match event. Callers authorize first.
+use crate::order_lines::Billing;
 use crate::*;
 use bilibi_finance_ledger::MinorUnits;
 use rust_decimal::RoundingStrategy;
@@ -35,7 +36,8 @@ pub const MATCH_STATUSES: [&str; 6] = [
 ];
 /// The order statuses a bill is matched against; any other order is not open
 /// to billing.
-const OPEN_ORDER_STATUSES: [&str; 4] = ["approved", "sent", "partially_received", "closed"];
+pub(crate) const OPEN_ORDER_STATUSES: [&str; 4] =
+    ["approved", "sent", "partially_received", "closed"];
 
 /// Matches the bill's order lines: one result per bill line naming an order
 /// line, each with the figures compared and its exceptions, empty when the
@@ -132,18 +134,25 @@ fn number(order: &orders::OrderLine) -> String {
         .map(|n| n.to_string())
         .unwrap_or_default()
 }
+pub(crate) fn closed_to_billing(superseded: bool, status: &str) -> Option<Billing> {
+    if superseded {
+        Some(Billing::Superseded)
+    } else {
+        (!OPEN_ORDER_STATUSES.contains(&status)).then_some(Billing::OrderNotOpen)
+    }
+}
 fn check_order(line: &mut MatchLine, order: &orders::OrderLine) {
-    if order.superseded_by_amendment_id.is_some() {
-        exception(
+    let superseded = order.superseded_by_amendment_id.is_some();
+    match closed_to_billing(superseded, &order.order_status) {
+        Some(Billing::Superseded) => exception(
             line,
             "order_line_superseded",
             format!(
                 "the order line was replaced by an amendment of order {}",
                 number(order)
             ),
-        );
-    } else if !OPEN_ORDER_STATUSES.contains(&order.order_status.as_str()) {
-        exception(
+        ),
+        Some(_) => exception(
             line,
             "order_not_open",
             format!(
@@ -151,7 +160,8 @@ fn check_order(line: &mut MatchLine, order: &orders::OrderLine) {
                 number(order),
                 order.order_status
             ),
-        );
+        ),
+        None => {}
     }
 }
 fn check_quantities(line: &mut MatchLine, order: &orders::OrderLine) {
@@ -190,14 +200,7 @@ fn check_price(
 ) {
     let ordered = order.unit_price;
     let allowance = allowance(&line.price_tolerance, ordered);
-    let at = |price: Decimal| {
-        line.billed_quantity
-            .saturating_mul(price)
-            .round_dp_with_strategy(
-                u32::from(units.get()),
-                RoundingStrategy::MidpointAwayFromZero,
-            )
-    };
+    let at = |price: Decimal| amount_at(line.billed_quantity, price, units);
     if billed < at(ordered - allowance) || billed > at(ordered + allowance) {
         let detail = format!(
             "{} billed for {} against {} at the ordered price of {}{}",
@@ -209,6 +212,13 @@ fn check_price(
         );
         exception(line, "price_differs", detail);
     }
+}
+/// What `quantity` comes to at `price`, rounded to the currency's decimals.
+pub(crate) fn amount_at(quantity: Decimal, price: Decimal, units: MinorUnits) -> Decimal {
+    quantity.saturating_mul(price).round_dp_with_strategy(
+        u32::from(units.get()),
+        RoundingStrategy::MidpointAwayFromZero,
+    )
 }
 /// A tolerance is a percentage of the ordered figure or an amount in its
 /// unit; none means an exact match.
