@@ -5,14 +5,14 @@
 //! draft through the `finance.payables.bill.create`, `.bill.replace_draft` and
 //! `.debit_note.create` contracts the agent doors call, and leaves approving
 //! and posting to the bill's own page.
-use super::{company, format as f, record_id, render, Pages, Written, INDEX};
+use super::{bill_accounts, company, format as f, record_id, render, Pages, Written, INDEX};
 use crate::{
     document_tax::{self, BillTax, TaxGroup, TaxedLine},
     Document, TaxCode, Vendor, APPROVE_DOCUMENTS, CREATE_DOCUMENTS,
 };
 use askama::Template;
 use bilibi_database::{Error, Result};
-use bilibi_finance_ledger::{Account, AccountType, MinorUnits, Money};
+use bilibi_finance_ledger::{Account, MinorUnits, Money};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     error_sentence, params, AddMore, Alert, Button, ButtonVariant, Choice, Combobox, EmptyState,
@@ -220,17 +220,17 @@ impl BillForm {
                 }),
             )
             .await;
-        self.accounts = self
-            .pages
-            .ledger
-            .list_accounts(db, scope, company)
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|a| {
-                a.postable() && matches!(a.account_type, AccountType::Asset | AccountType::Expense)
-            })
-            .collect();
+        let wanted = self.for_bill.or(self.correcting);
+        if let (false, Some(id)) = (self.started, wanted) {
+            self.source = self
+                .pages
+                .payables
+                .get_document(db, scope, company, id)
+                .await
+                .ok();
+        }
+        let source = self.source.as_ref();
+        self.accounts = bill_accounts::offered(&self.pages, db, scope, company, source).await;
         self.dimensions = dimension_offers(&self.pages, db, scope).await;
         self.taxes = self
             .pages
@@ -244,18 +244,11 @@ impl BillForm {
         if self.started {
             return Ok(());
         }
-        let wanted = self.for_bill.or(self.correcting);
         if self.note && self.for_bill.is_none() {
             self.unavailable = Some("A debit note is recorded from a posted bill.");
             return Ok(());
         }
-        if let Some(id) = wanted {
-            self.source = self
-                .pages
-                .payables
-                .get_document(db, scope, company, id)
-                .await
-                .ok();
+        if wanted.is_some() {
             let usable = self.source.as_ref().is_some_and(|d| {
                 d.document_type == "bill"
                     && if self.note {

@@ -1,5 +1,5 @@
 //! Bilimbi.Finance.Payables settings and tax codes with append-only history.
-use crate::store::Table;
+use crate::store::{self, Table};
 use crate::*;
 use bilibi_database::Db;
 use bilibi_finance_ledger::{Account, AccountType};
@@ -38,6 +38,68 @@ pub(crate) fn account(
         ));
     }
     Ok(())
+}
+
+/// Whether a bill line may use `a`: an asset or expense account, or one the
+/// ledger maps as goods received not invoiced (`received`). A receipt of stock
+/// credits that account, so its bill debits it; a purchases account would
+/// count the cost a second time.
+pub(crate) fn bill_line_account(id: i64, account_type: AccountType, received: &[i64]) -> bool {
+    matches!(account_type, AccountType::Asset | AccountType::Expense) || received.contains(&id)
+}
+
+impl Payables {
+    /// The `received` accounts of [`line_account`] for a bill being written: the
+    /// mapped goods received not invoiced ones, and those its source bill (a
+    /// debit note's `original`, or the draft it is `replacing`) already uses.
+    pub(crate) async fn line_exceptions_on(
+        &self,
+        c: &dyn bilibi_agent_api::OperationClient,
+        s: &bilibi_tenancy::Scope,
+        company: i64,
+        original: Option<&Document>,
+        replacing: Option<i64>,
+    ) -> Result<Vec<i64>> {
+        let mut received = self
+            .ledger
+            .goods_received_accounts_on(c, s, company)
+            .await?;
+        let replaced = match replacing {
+            Some(id) => store::document_record(c, s.tenant(), company, id).await?,
+            None => None,
+        };
+        received.extend(
+            original
+                .into_iter()
+                .chain(&replaced)
+                .flat_map(|d| d.lines.iter().map(|l| l.account_id)),
+        );
+        Ok(received)
+    }
+}
+
+/// Checks a bill line's account.
+pub(crate) fn line_account(
+    accounts: &[Account],
+    id: i64,
+    field: &'static str,
+    received: &[i64],
+) -> Result<()> {
+    account(accounts, id, field, &[])?;
+    if accounts
+        .iter()
+        .any(|a| a.id == id && bill_line_account(id, a.account_type, received))
+    {
+        return Ok(());
+    }
+    Err(invalid(
+        field,
+        if received.is_empty() {
+            "must be an account of type asset or expense"
+        } else {
+            "must be an asset or expense account, or the goods received not invoiced account"
+        },
+    ))
 }
 pub(crate) fn string(
     value: &str,

@@ -457,7 +457,7 @@ impl Payables {
             .await?;
 
         let draft = self
-            .create_document_on(tx, s, company, None, &prepared.new_document)
+            .create_document_on(tx, s, company, None, &prepared.new_document, None)
             .await?;
         self.ledger
             .check_approval(tx, s, company, &documents::approval(&draft))

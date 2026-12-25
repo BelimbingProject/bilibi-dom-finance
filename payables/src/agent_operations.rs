@@ -1148,17 +1148,11 @@ impl WriteHandler for Write {
                         )
                     }
                     Self::Bill | Self::Note => {
-                        let input = resolve_document_input(
-                            p,
-                            tx.sql(),
-                            s,
-                            company,
-                            v["bill_id"].as_i64(),
-                            v,
-                        )
-                        .await?;
+                        let bill = v["bill_id"].as_i64();
+                        let input =
+                            resolve_document_input(p, tx.sql(), s, company, bill, v).await?;
                         json!(
-                            p.create_document_on(tx, s, company, v["bill_id"].as_i64(), &input)
+                            p.create_document_on(tx, s, company, bill, &input, None)
                                 .await?
                         )
                     }

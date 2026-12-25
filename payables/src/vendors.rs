@@ -170,7 +170,7 @@ impl Payables {
             return Err(invalid("payment_terms_days", "must be between 0 and 3650"));
         }
         let attrs = serde_json::to_value(input).map_err(|_| Error::Internal)?;
-        let (kind, party_id, target) = if let Some(id) = id {
+        let (kind, party_id, target, stored_expense) = if let Some(id) = id {
             let old = self.vendor_read_on(c, s, company, id).await?;
             if input.new_company.is_some()
                 || input.new_person.is_some()
@@ -182,7 +182,12 @@ impl Payables {
             {
                 return Err(invalid("record_id", "the linked Core party cannot change"));
             }
-            (old.record_kind, Some(old.party.id), Value::Null)
+            (
+                old.record_kind,
+                Some(old.party.id),
+                Value::Null,
+                old.expense_account_id,
+            )
         } else {
             let target = PartyLinks::new(&self.parties)
                 .prepare_target(&self.records, c, s, company, &attrs)
@@ -195,7 +200,7 @@ impl Payables {
                 .await?;
             let mut review = json!(target);
             review["relationship"] = relationship;
-            (target.kind, target.id, review)
+            (target.kind, target.id, review, None)
         };
         let accounts = self.ledger.list_accounts_on(c, s, company).await?;
         if let Some(id) = input.payable_account_id {
@@ -207,12 +212,12 @@ impl Payables {
             )?;
         }
         if let Some(id) = input.expense_account_id {
-            account(
-                &accounts,
-                id,
-                "expense_account_id",
-                &[AccountType::Expense, AccountType::Asset],
-            )?;
+            let mut received = self
+                .ledger
+                .goods_received_accounts_on(c, s, company)
+                .await?;
+            received.extend(stored_expense);
+            crate::settings::line_account(&accounts, id, "expense_account_id", &received)?;
         }
         if let Some(id) = input.tax_code_id {
             if !store::taxes(c, s.tenant(), company)

@@ -2,13 +2,11 @@
 use crate::*;
 use crate::{
     document_tax,
-    settings::{account, optional, string},
+    settings::{line_account, optional, string},
     store::Table,
 };
 use bilibi_database::Db;
-use bilibi_finance_ledger::{
-    AccountType, Approval, EntryOwner, MinorUnits, NewEntry, PostOptions, Preparer,
-};
+use bilibi_finance_ledger::{Approval, EntryOwner, MinorUnits, NewEntry, PostOptions, Preparer};
 use serde_json::json;
 
 /// Why a corrected draft's predecessor is voided.
@@ -170,7 +168,7 @@ impl Payables {
             )
             .await?;
         let result = self
-            .create_document_on(&mut tx, s, company, bill, input)
+            .create_document_on(&mut tx, s, company, bill, input, None)
             .await?;
         tx.commit().await?;
         Ok(result)
@@ -321,6 +319,9 @@ impl Payables {
         };
         let txn_units = currency_spec.minor_units;
         let accounts = self.ledger.list_accounts_on(c, s, company).await?;
+        let received = self
+            .line_exceptions_on(c, s, company, original.as_ref(), replacing)
+            .await?;
         let codes = store::taxes(c, tenant, company).await?;
         if input.lines.is_empty() {
             return Err(invalid("lines", "needs at least one line"));
@@ -339,12 +340,7 @@ impl Payables {
             let validation = (|| -> Result<(String, Money, Money, Option<String>, String)> {
                 let description = string(&line.description, "description", 500, true)?
                     .ok_or(PayablesError::InvalidOption)?;
-                account(
-                    &accounts,
-                    line.account_id,
-                    "account_id",
-                    &[AccountType::Asset, AccountType::Expense],
-                )?;
+                line_account(&accounts, line.account_id, "account_id", &received)?;
                 let amount = checked(line.amount, txn_units, "amount", true)?;
                 let functional_amount = if currency_spec.is_foreign {
                     let converted = currency::convert_to_functional(
@@ -540,10 +536,11 @@ impl Payables {
         company: i64,
         bill: Option<i64>,
         input: &NewDocument,
+        replacing: Option<i64>,
     ) -> Result<Document> {
         join(tx, s, company, CREATE_DOCUMENTS).await?;
         let (mut header, lines, taxes, _) = self
-            .prepare_document(tx.sql(), s, company, bill, input, None)
+            .prepare_document(tx.sql(), s, company, bill, input, replacing)
             .await?;
         let doc_ccy = header["currency_code"]
             .as_str()
@@ -647,7 +644,8 @@ impl Payables {
             .await?;
         self.void_document_on(tx, s, company, old.id, REPLACED)
             .await?;
-        self.create_document_on(tx, s, company, None, input).await
+        self.create_document_on(tx, s, company, None, input, Some(old.id))
+            .await
     }
     /// Approves a draft and, in the same write, posts it: one press puts a
     /// bill in the books. It stays `approved`, as [`NotPosted`] says why, when
