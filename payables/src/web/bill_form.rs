@@ -1163,7 +1163,7 @@ impl BillForm {
                         .attr("inputmode", "decimal")
                         .attr("data-debounce", "400")
                         .required()
-                        .hint(l.quantity_note().unwrap_or_default())
+                        .hint(l.quantity_note(&d.lines[..index]).unwrap_or_default())
                 }),
                 amount: line_field("amount", "amount", "Amount", &l.amount)
                     .attr("inputmode", "decimal")

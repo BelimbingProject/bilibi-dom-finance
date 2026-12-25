@@ -108,7 +108,7 @@ impl Line {
         })
     }
     /// Said beside the quantity before saving, when the order cannot take it.
-    pub(super) fn quantity_note(&self) -> Option<String> {
+    pub(super) fn quantity_note(&self, earlier: &[Line]) -> Option<String> {
         let order = self.order.as_ref()?;
         let closed = match order.billing {
             Billing::Superseded => Some("The order line was amended"),
@@ -119,22 +119,27 @@ impl Line {
             return Some(format!("{why}, so this bill will be held."));
         }
         let quantity = self.typed_quantity()?;
-        if quantity > order.quantity_without_hold {
+        let taken: Decimal = earlier
+            .iter()
+            .filter(|line| line.order_line == self.order_line)
+            .filter_map(Line::typed_quantity)
+            .sum();
+        let open = (order.quantity_without_hold - taken).max(Decimal::ZERO);
+        if quantity > open {
             let why = if order.billed_quantity >= order.ordered_quantity {
                 "Already billed in full".to_owned()
             } else if order.received_quantity.is_zero() {
                 "Nothing received yet".to_owned()
             } else if order.quantity_without_hold.is_zero() {
                 "Everything received is already billed".to_owned()
+            } else if open.is_zero() {
+                "Earlier lines take all that can be billed".to_owned()
             } else {
-                format!(
-                    "Only {} can be billed now",
-                    f::quantity(order.quantity_without_hold)
-                )
+                format!("Only {} can be billed now", f::quantity(open))
             };
             return Some(format!("{why}, so this bill will be held."));
         }
-        (quantity + order.waiting_quantity > order.quantity_without_hold).then(|| {
+        (quantity + order.waiting_quantity > open).then(|| {
             format!(
                 "Another bill waiting to post has {} of these.",
                 f::quantity(order.waiting_quantity)
