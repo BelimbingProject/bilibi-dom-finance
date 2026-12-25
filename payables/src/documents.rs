@@ -319,20 +319,9 @@ impl Payables {
         };
         let txn_units = currency_spec.minor_units;
         let accounts = self.ledger.list_accounts_on(c, s, company).await?;
-        let mut received = self
-            .ledger
-            .goods_received_accounts_on(c, s, company)
+        let received = self
+            .line_exceptions_on(c, s, company, original.as_ref(), replacing)
             .await?;
-        let replaced = match replacing {
-            Some(id) => store::document_record(c, tenant, company, id).await?,
-            None => None,
-        };
-        received.extend(
-            original
-                .iter()
-                .chain(&replaced)
-                .flat_map(|d| d.lines.iter().map(|l| l.account_id)),
-        );
         let codes = store::taxes(c, tenant, company).await?;
         if input.lines.is_empty() {
             return Err(invalid("lines", "needs at least one line"));

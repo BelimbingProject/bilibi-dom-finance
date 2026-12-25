@@ -5,7 +5,7 @@
 //! draft through the `finance.payables.bill.create`, `.bill.replace_draft` and
 //! `.debit_note.create` contracts the agent doors call, and leaves approving
 //! and posting to the bill's own page.
-use super::{company, format as f, record_id, render, Pages, Written, INDEX};
+use super::{bill_accounts, company, format as f, record_id, render, Pages, Written, INDEX};
 use crate::{
     document_tax::{self, BillTax, TaxGroup, TaxedLine},
     Document, TaxCode, Vendor, APPROVE_DOCUMENTS, CREATE_DOCUMENTS,
@@ -229,28 +229,8 @@ impl BillForm {
                 .await
                 .ok();
         }
-        let mut received = self
-            .pages
-            .ledger
-            .goods_received_accounts(db, scope, company)
-            .await
-            .unwrap_or_default();
-        received.extend(
-            self.source
-                .iter()
-                .flat_map(|d| d.lines.iter().map(|l| l.account_id)),
-        );
-        self.accounts = self
-            .pages
-            .ledger
-            .list_accounts(db, scope, company)
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|a| {
-                a.postable() && crate::settings::bill_line_account(a.id, a.account_type, &received)
-            })
-            .collect();
+        let source = self.source.as_ref();
+        self.accounts = bill_accounts::offered(&self.pages, db, scope, company, source).await;
         self.dimensions = dimension_offers(&self.pages, db, scope).await;
         self.taxes = self
             .pages

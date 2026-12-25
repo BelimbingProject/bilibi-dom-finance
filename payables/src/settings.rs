@@ -1,5 +1,5 @@
 //! Bilimbi.Finance.Payables settings and tax codes with append-only history.
-use crate::store::Table;
+use crate::store::{self, Table};
 use crate::*;
 use bilibi_database::Db;
 use bilibi_finance_ledger::{Account, AccountType};
@@ -46,6 +46,36 @@ pub(crate) fn account(
 /// count the cost a second time.
 pub(crate) fn bill_line_account(id: i64, account_type: AccountType, received: &[i64]) -> bool {
     matches!(account_type, AccountType::Asset | AccountType::Expense) || received.contains(&id)
+}
+
+impl Payables {
+    /// The `received` accounts of [`line_account`] for a bill being written: the
+    /// mapped goods received not invoiced ones, and those its source bill (a
+    /// debit note's `original`, or the draft it is `replacing`) already uses.
+    pub(crate) async fn line_exceptions_on(
+        &self,
+        c: &dyn bilibi_agent_api::OperationClient,
+        s: &bilibi_tenancy::Scope,
+        company: i64,
+        original: Option<&Document>,
+        replacing: Option<i64>,
+    ) -> Result<Vec<i64>> {
+        let mut received = self
+            .ledger
+            .goods_received_accounts_on(c, s, company)
+            .await?;
+        let replaced = match replacing {
+            Some(id) => store::document_record(c, s.tenant(), company, id).await?,
+            None => None,
+        };
+        received.extend(
+            original
+                .into_iter()
+                .chain(&replaced)
+                .flat_map(|d| d.lines.iter().map(|l| l.account_id)),
+        );
+        Ok(received)
+    }
 }
 
 /// Checks a bill line's account.

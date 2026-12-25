@@ -5,6 +5,7 @@ mod advances;
 mod aged;
 mod batch_form;
 mod bill;
+mod bill_accounts;
 mod bill_form;
 mod bills;
 mod credits;
