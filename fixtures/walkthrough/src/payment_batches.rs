@@ -276,6 +276,7 @@ pub async fn submit_and_approve_payment(
                     document_id: bill_id,
                     amount: amt,
                 }],
+                already_paid: false,
             },
         )
         .await?;

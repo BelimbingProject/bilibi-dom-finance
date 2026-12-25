@@ -275,6 +275,32 @@ async fn verify_undo(db: &mut Db, ctx: &RejectionContext<'_, '_>) -> Outcome<()>
     .contains("has been reversed"));
     println!("PASS: undo reopens a hand rejection, and is refused for a file's, a newer batch's and a reversed payment's");
 
+    // Paid by cheque after the bank rejected it: the undo would put it back
+    // into the file, so it is refused, by PostgreSQL too.
+    let (bounced, paid) = exported(db, ctx, "UNDO-PAID", 1).await?;
+    let marked = payables
+        .reject_batch_payment(db, ctx.admin, COMPANY, bounced.id, paid[0].id, "Closed")
+        .await?;
+    let item = &marked.items[0];
+    payables
+        .set_payment_already_paid(db, ctx.admin, COMPANY, item.request_id, true)
+        .await?;
+    assert!(why(payables
+        .undo_batch_rejection(db, ctx.admin, COMPANY, bounced.id, paid[0].id)
+        .await)?
+    .contains("already paid outside a payment file"));
+    raw_refusal(
+        db.get().await?,
+        "undo an already paid line",
+        &format!(
+            "BEGIN; UPDATE finance_payables_payment_batch_items SET status='exported' WHERE id={}; COMMIT;",
+            item.id
+        ),
+        "already paid outside a payment file",
+    )
+    .await?;
+    println!("PASS: a rejected payment since paid outside the file cannot be undone into it");
+
     // Undo and a new batch for the same payment at once: one of them wins.
     let (race, racing) = exported(db, ctx, "UNDO-RACE", RACES).await?;
     for payment in &racing {

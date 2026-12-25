@@ -480,6 +480,7 @@ impl Payables {
                 document_id: posted_bill.id,
                 amount: posted_bill.total,
             }],
+            already_paid: true,
         };
         let submitted = self.submit_payment_on(tx, s, company, &new_payment).await?;
         let payment = self

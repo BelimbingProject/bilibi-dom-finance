@@ -55,6 +55,19 @@ pub(crate) async fn rejection_undo_blocker(
                 .into(),
         ));
     }
+    let paid = c
+        .query_opt(
+            "SELECT 1 FROM finance_payables_payment_requests \
+             WHERE tenant_id=$1 AND company_id=$2 AND id=$3 AND already_paid",
+            &[&tenant, &company, &item.request_id],
+        )
+        .await?;
+    if paid.is_some() {
+        return Ok(Some(
+            "This payment is marked as already paid outside a payment file, so the rejection cannot be undone. If that is wrong, turn off Already paid on its payment request first"
+                .into(),
+        ));
+    }
     let newer = c
         .query_opt(
             "SELECT b.batch_number, b.status \
@@ -172,6 +185,7 @@ pub(crate) async fn candidates(
                ON r.id=e.request_id AND r.tenant_id=p.tenant_id AND r.company_id=p.company_id \
              WHERE p.tenant_id=$1 AND p.company_id=$2 \
                AND p.reverses_payment_id IS NULL \
+               AND NOT r.already_paid \
                AND ($3::bigint IS NULL OR p.paid_from_account_id=$3) \
                AND NOT EXISTS ( \
                  SELECT 1 FROM finance_payables_payments rev \

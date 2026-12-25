@@ -323,6 +323,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     document_id: bill.id,
                     amount: money("10"),
                 }],
+                already_paid: false,
             },
         )
         .await?;
@@ -404,6 +405,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     document_id: bill.id,
                     amount: money("1"),
                 }],
+                already_paid: false,
             },
         )
         .await,

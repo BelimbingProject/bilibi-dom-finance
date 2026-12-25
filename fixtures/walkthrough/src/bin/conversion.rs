@@ -1252,6 +1252,7 @@ async fn prove(pool: &bilibi_database_pool::Pool, db: &mut Db, services: &Servic
                     document_id: bill,
                     amount,
                 }],
+                already_paid: false,
             },
         )
         .await?;
@@ -1539,6 +1540,7 @@ async fn prove_historical_controls(db: &mut Db, services: &Services) -> Outcome<
                     document_id: bill.id,
                     amount: Money::parse("100", trial.minor_units)?,
                 }],
+                already_paid: false,
             },
         )
         .await?;

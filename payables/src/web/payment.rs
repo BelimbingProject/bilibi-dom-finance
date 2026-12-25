@@ -28,6 +28,7 @@ pub(super) struct Request {
     request: Option<PaymentRequest>,
     payment: Option<Payment>,
     reversal: Option<Payment>,
+    batch_link: Option<crate::PaymentBatchLink>,
     bills: HashMap<i64, Document>,
     accounts: Vec<Account>,
     units: Option<MinorUnits>,
@@ -62,6 +63,7 @@ impl Request {
             request: None,
             payment: None,
             reversal: None,
+            batch_link: None,
             bills: HashMap::new(),
             accounts: vec![],
             units: None,
@@ -109,6 +111,7 @@ impl Request {
         self.request = None;
         self.payment = None;
         self.reversal = None;
+        self.batch_link = None;
         self.bills.clear();
         self.panels.clear();
         self.awaits_someone_else = false;
@@ -151,6 +154,13 @@ impl Request {
                 .await
                 .ok();
         }
+        self.batch_link = self
+            .pages
+            .payables
+            .batch_links_for_requests(db, scope, company, &[request.id])
+            .await
+            .ok()
+            .and_then(|mut links| links.remove(&request.id));
         for a in &request.allocations {
             if let Ok(d) = self
                 .pages
@@ -291,6 +301,37 @@ impl Request {
             },
             f::fact("Amount", &amount),
         ];
+        let in_active_batch = self
+            .batch_link
+            .as_ref()
+            .is_some_and(|l| matches!(l.item_status.as_str(), "pending" | "exported" | "accepted"));
+        let can_toggle_already_paid = self.can_decide
+            && !in_active_batch
+            && (r.status == "submitted"
+                || (r.status == "posted"
+                    && self.payment.as_ref().is_some_and(|p| {
+                        p.reversed_by_payment_id.is_none() && p.reverses_payment_id.is_none()
+                    })));
+        if can_toggle_already_paid {
+            let toggle = render(bilibi_ui::Toggle {
+                on: r.already_paid,
+                label: "Already paid outside this file",
+                id: "payables-payment-already-paid",
+                event: "toggle_already_paid",
+                name: "already_paid",
+                value: if r.already_paid { "false" } else { "true" },
+                ..bilibi_ui::Toggle::default()
+            })?;
+            fact_items.push(bilibi_ui::Fact {
+                title: "Already paid",
+                value: toggle,
+                ..bilibi_ui::Fact::default()
+            });
+        } else if r.already_paid {
+            fact_items.push(f::fact("Already paid", "Yes, outside a payment file"));
+        } else if in_active_batch {
+            fact_items.push(f::fact("Already paid", "No (in a payment batch)"));
+        }
         if is_foreign {
             fact_items.push(f::fact(
                 "Exchange rate",
@@ -641,13 +682,25 @@ impl Request {
                 };
                 return Ok(false);
             }
-            "approve_payment" | "reject_payment" | "reverse_payment" => {}
+            "approve_payment" | "reject_payment" | "reverse_payment" | "toggle_already_paid" => {}
             _ => return Err(Error::Invalid),
         }
         let Some(company) = company(scope) else {
             return Ok(false);
         };
         let (contract, input, doing) = match event {
+            "toggle_already_paid" => {
+                let target = match v["already_paid"].as_str() {
+                    Some("true") => true,
+                    Some("false") => false,
+                    _ => return Err(Error::Invalid),
+                };
+                (
+                    "finance.payables.payment.set_already_paid",
+                    json!({"company_id": company, "request_id": self.id, "already_paid": target}),
+                    "The update",
+                )
+            }
             "approve_payment" => (
                 "finance.payables.payment.approve",
                 json!({"company_id": company, "request_id": self.id}),
@@ -686,6 +739,13 @@ impl Request {
             Written::Done(_) => (
                 StatusKind::Success,
                 match event {
+                    "toggle_already_paid" => {
+                        if v["already_paid"].as_str() == Some("false") {
+                            "Allowed in payment batches again.".to_owned()
+                        } else {
+                            "Marked already paid outside this file.".to_owned()
+                        }
+                    }
                     "approve_payment" => "Payment approved and posted.".to_owned(),
                     "reject_payment" => "Payment rejected.".to_owned(),
                     _ => "Payment reversed.".to_owned(),
@@ -695,6 +755,7 @@ impl Request {
                 StatusKind::Error,
                 match event {
                     "approve_payment" | "reject_payment" => bilibi_ui::forbidden("decide payments"),
+                    "toggle_already_paid" => bilibi_ui::forbidden("update payments"),
                     _ => bilibi_ui::forbidden("reverse payments"),
                 },
             ),

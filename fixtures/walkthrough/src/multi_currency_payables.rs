@@ -351,6 +351,7 @@ pub async fn prove_fx_opening_import(
                     document_id: usd_open_doc_id,
                     amount: usd("1000.00"),
                 }],
+                already_paid: false,
             },
         )
         .await?;
@@ -905,6 +906,7 @@ pub async fn prove_fx_payment_batches(
                     document_id: jpy_bill1_id,
                     amount: jpy("150000"),
                 }],
+                already_paid: false,
             },
         )
         .await?;
@@ -932,6 +934,7 @@ pub async fn prove_fx_payment_batches(
                     document_id: usd_bill2_id,
                     amount: usd("100.00"),
                 }],
+                already_paid: false,
             },
         )
         .await?;

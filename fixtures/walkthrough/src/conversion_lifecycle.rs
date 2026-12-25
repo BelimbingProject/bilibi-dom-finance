@@ -220,6 +220,7 @@ pub async fn prove(
                     document_id: bill,
                     amount: money("5"),
                 }],
+                already_paid: false,
             },
         )
         .await?;

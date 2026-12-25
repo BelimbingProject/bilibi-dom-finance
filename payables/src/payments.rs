@@ -41,6 +41,9 @@ pub struct NewPayment {
     pub reference: Option<String>,
     pub description: Option<String>,
     pub allocations: Vec<AllocationInput>,
+    /// Paid already, outside a bank payment file (cheque, cash, online
+    /// banking, a direct expense): its payment never joins a payment batch.
+    pub already_paid: bool,
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct PaymentRequest {
@@ -62,6 +65,7 @@ pub struct PaymentRequest {
     pub reference: Option<String>,
     pub description: Option<String>,
     pub allocations: Vec<Allocation>,
+    pub already_paid: bool,
     pub submitted_by_user_id: i64,
     pub submitted_by_impersonator_id: Option<i64>,
     pub submitted_at: String,
@@ -229,6 +233,7 @@ impl Payables {
             "currency_code",
         )
         .await?;
+        value["already_paid"] = json!(input.already_paid);
         value["submitted_by_user_id"] = json!(s.user());
         value["submitted_by_impersonator_id"] = json!(s.impersonator().map(|p| p.user()));
         let allocations = input.allocations.clone();
@@ -245,6 +250,94 @@ impl Payables {
         })).await?;
         let result = request(tx.sql(), tenant, company, id).await?;
         Ok(result)
+    }
+    pub async fn set_payment_already_paid(
+        &self,
+        db: &mut Db,
+        s: &Scope,
+        company: i64,
+        id: i64,
+        already_paid: bool,
+    ) -> Result<PaymentRequest> {
+        let c = db.get_mut().await.map_err(Error::from)?;
+        let mut tx = self
+            .write(
+                c,
+                s,
+                company,
+                POST_PAYMENTS,
+                "finance.payables.set_payment_already_paid",
+            )
+            .await?;
+        let result = self
+            .set_payment_already_paid_on(&mut tx, s, company, id, already_paid)
+            .await?;
+        tx.commit().await?;
+        Ok(result)
+    }
+    pub(super) async fn prepare_set_payment_already_paid(
+        &self,
+        c: &dyn OperationClient,
+        s: &Scope,
+        company: i64,
+        id: i64,
+        already_paid: bool,
+    ) -> Result<PaymentRequest> {
+        let r = request(c, s.tenant(), company, id).await?;
+        if r.status == "rejected" {
+            return Err(PayablesError::PaymentRequestDecided);
+        }
+        if let Some(payment_id) = r.decision.as_ref().and_then(|d| d.payment_id) {
+            let p = payment(c, s.tenant(), company, payment_id).await?;
+            if p.reversed_by_payment_id.is_some() {
+                return Err(PayablesError::AlreadyReversed);
+            }
+            if already_paid {
+                crate::payment_batch_store::ensure_payment_reversible(
+                    c,
+                    s.tenant(),
+                    company,
+                    payment_id,
+                )
+                .await?;
+            }
+        }
+        Ok(r)
+    }
+    pub(super) async fn set_payment_already_paid_on(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        s: &Scope,
+        company: i64,
+        id: i64,
+        already_paid: bool,
+    ) -> Result<PaymentRequest> {
+        join(tx, s, company, POST_PAYMENTS).await?;
+        let current = self
+            .prepare_set_payment_already_paid(tx.sql(), s, company, id, already_paid)
+            .await?;
+        if current.already_paid == already_paid {
+            return Ok(current);
+        }
+        let tenant = s.tenant();
+        tx.mutate(move |sql| {
+            Box::pin(async move {
+                let before = store::raw(sql, Table::Requests, tenant, company, id).await?;
+                sql.execute(
+                    "UPDATE finance_payables_payment_requests SET already_paid=$4 \
+                     WHERE tenant_id=$1 AND company_id=$2 AND id=$3",
+                    &[&tenant, &company, &id, &already_paid],
+                )
+                .await?;
+                let after = store::raw(sql, Table::Requests, tenant, company, id).await?;
+                Ok((
+                    (),
+                    vec![store::update_change(Table::Requests, id, before, after)],
+                ))
+            })
+        })
+        .await?;
+        request(tx.sql(), tenant, company, id).await
     }
     pub async fn approve_payment(
         &self,
@@ -867,6 +960,7 @@ pub(super) fn requested(r: &PaymentRequest) -> NewPayment {
                 amount: a.amount,
             })
             .collect(),
+        already_paid: r.already_paid,
     }
 }
 pub(super) fn posting(
@@ -990,7 +1084,7 @@ pub(crate) async fn request(
     company: i64,
     id: i64,
 ) -> Result<PaymentRequest> {
-    let r=c.query_opt("SELECT request_number,payment_date::text,party_key,party_name,paid_from_account_id,amount,currency_code,book_currency_code,exchange_rate,functional_amount,reference,description,submitted_by_user_id,submitted_by_impersonator_id,submitted_at::text FROM finance_payables_payment_requests WHERE tenant_id=$1 AND company_id=$2 AND id=$3",&[&tenant,&company,&id]).await?.ok_or(PayablesError::PaymentRequestNotFound)?;
+    let r=c.query_opt("SELECT request_number,payment_date::text,party_key,party_name,paid_from_account_id,amount,currency_code,book_currency_code,exchange_rate,functional_amount,reference,description,submitted_by_user_id,submitted_by_impersonator_id,submitted_at::text,already_paid FROM finance_payables_payment_requests WHERE tenant_id=$1 AND company_id=$2 AND id=$3",&[&tenant,&company,&id]).await?.ok_or(PayablesError::PaymentRequestNotFound)?;
     let decision=c.query_opt("SELECT event,reason,payment_id,actor_user_id,actor_impersonator_id,occurred_at::text FROM finance_payables_payment_request_events WHERE tenant_id=$1 AND company_id=$2 AND request_id=$3",&[&tenant,&company,&id]).await?.map(|e|PaymentDecision {event:e.get(0),reason:e.get(1),payment_id:e.get(2),actor_user_id:e.get(3),actor_impersonator_id:e.get(4),occurred_at:e.get(5)});
     Ok(PaymentRequest {
         id,
@@ -1011,6 +1105,7 @@ pub(crate) async fn request(
         submitted_by_user_id: r.get(12),
         submitted_by_impersonator_id: r.get(13),
         submitted_at: r.get(14),
+        already_paid: r.get(15),
         status: decision.as_ref().map_or("submitted", |e| &e.event).into(),
         decision,
         allocations: allocations(c, tenant, company, id, true).await?,

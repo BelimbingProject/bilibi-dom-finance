@@ -829,6 +829,7 @@ pub(super) async fn prove(
             document_id: ap_id("invoice"),
             amount: Money::parse("81", before.minor_units)?,
         }],
+        already_paid: false,
     };
     assert!(ap
         .submit_payment(db, &manager, company, &payment_input)
