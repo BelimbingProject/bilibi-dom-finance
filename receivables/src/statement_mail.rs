@@ -184,7 +184,7 @@ fn output() -> Value {
 inventory::submit! { Contribution::new(DEFINITIONS,"finance/receivables.statement_operations", Provenance {module:MODULE,source:file!(),line:line!()}, &Definitions { operations:&[Operation {
     key:DRAFT,title:"Prepare statement wording",summary:"Fill a statement email with the wording for the authorised company and requested language.",keywords:&["statement","email"],capability:VIEW,input:draft_input,output,handler:Handler::Read(&DraftStatement),channels:Channels::Every,step_up:&[]
 }, Operation {
-    key:"finance.receivables.statement.send",title:"Send a customer statement",summary:"Review a customer's open invoices and credits at the chosen date, then queue a statement PDF with the email.",keywords:&["reminder","chase"],capability:MANAGE_DOCUMENTS,input,output,handler:Handler::SafeWrite(&SendStatement),channels:Channels::Every,step_up:&[]
+    key:"finance.receivables.statement.send",title:"Send a customer statement",summary:"Review a customer's open invoices and credits at the chosen date, then queue a statement PDF with the email.",keywords:&["reminder","chase", "remind a customer to pay"],capability:MANAGE_DOCUMENTS,input,output,handler:Handler::SafeWrite(&SendStatement),channels:Channels::Every,step_up:&[]
 }], guides:&[] }) }
 
 async fn review(
