@@ -1,5 +1,6 @@
 //! Reusable linked vendor setup for disposable Finance walkthroughs.
 use bilibi_database::Db;
+use bilibi_finance_ledger::PartyLinks;
 use bilibi_module_registry::Services;
 use bilibi_tenancy::Scope;
 use serde_json::json;
@@ -83,8 +84,8 @@ pub async fn vendor(
 
 /// More suppliers than a page holds, read back through the contract the
 /// Suppliers page and an agent use: every supplier is on exactly one page and
-/// as `vendor.get` answers it, a search finds one by code or by name, and only
-/// the supplier Companies does not record says so.
+/// with the party facts the single-record read gives, a search finds one by code
+/// or by name, and only the supplier Companies does not record says so.
 pub async fn prove_page(
     db: &mut Db,
     services: &Services,
@@ -95,6 +96,8 @@ pub async fn prove_page(
     let contracts =
         services.get::<bilibi_agent_api::page::PageContracts>(bilibi_agent_api::page::SERVICE)?;
     let p = services.get::<bilibi_finance_payables::Payables>(bilibi_finance_payables::SERVICE)?;
+    let parties = services.get::<bilibi_tenancy::PartyProofs>("base/tenancy.parties")?;
+    let links = PartyLinks::new(&parties);
     for n in 1..=30 {
         vendor(
             db,
@@ -139,11 +142,23 @@ pub async fn prove_page(
                 continue;
             }
             let id = record["vendor"]["id"].as_i64().ok_or("vendor id")?;
+            let kind = record["vendor"]["record_kind"]
+                .as_str()
+                .ok_or("record kind")?;
+            let party = record["vendor"]["record_id"]
+                .as_str()
+                .ok_or("record id")?
+                .parse::<i64>()?;
+            let facts = {
+                let client = db.get().await?;
+                links.summary(&**client, scope, kind, party).await?
+            };
             assert_eq!(
-                record["vendor"],
-                json!(p.get_vendor(db, scope, company, id).await?),
-                "a supplier on the page is as vendor.get answers it"
+                record["vendor"]["party"],
+                json!(facts),
+                "a supplier's party is as the single-record read gives it"
             );
+            assert_eq!(record["vendor"]["code"], json!(facts.code));
             assert_eq!(
                 record["recorded_in_companies"],
                 json!(id != unlinked.id),
@@ -171,7 +186,7 @@ pub async fn prove_page(
         assert_eq!(found["result"]["records"][0]["vendor"]["id"], unlinked.id);
     }
     println!(
-        "Suppliers page: {} suppliers and {linked_only} only in Companies over pages of 10, each as vendor.get answers it; one found by code and by name; only PAGED-07 is missing from Companies",
+        "Suppliers page: {} suppliers and {linked_only} only in Companies over pages of 10, each party as its single-record read gives it; one found by code and by name; only PAGED-07 is missing from Companies",
         codes.len()
     );
     Ok(())
