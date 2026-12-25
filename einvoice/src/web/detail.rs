@@ -265,7 +265,11 @@ fn attention(flag: Attention, d: &DocumentView) -> Result<(&'static str, Html)> 
         }
         Attention::ReversalFailed => {
             if let Some(reason) = why("reversal_failed") {
-                message = reason;
+                message = if sandbox {
+                    reason
+                } else {
+                    format!("Cancelled, journal entry not reversed yet: {reason}")
+                };
             } else if sandbox {
                 message = "This sandbox entry still needs reversing.".into();
             }

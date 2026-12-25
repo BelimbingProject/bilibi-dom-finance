@@ -112,6 +112,28 @@ pub(crate) async fn newest(
         .collect())
 }
 
+/// Each record's e-invoice in the current environment, else its production
+/// one: what a read of the record shows. A choice uses `newest`.
+pub(crate) async fn newest_or_production(
+    client: &dyn OperationClient,
+    tenant: i64,
+    company_id: i64,
+    environment: &str,
+    module: &str,
+    records: &[String],
+) -> std::result::Result<Vec<(String, i64, String, String)>, bilibi_database::Error> {
+    let mut found = newest(client, tenant, company_id, environment, module, records).await?;
+    if environment != "production" {
+        let missing: Vec<String> = records
+            .iter()
+            .filter(|record| !found.iter().any(|(named, ..)| named == *record))
+            .cloned()
+            .collect();
+        found.extend(newest(client, tenant, company_id, "production", module, &missing).await?);
+    }
+    Ok(found)
+}
+
 pub(crate) fn standing(record: String, id: i64, number: String, status: String) -> FiscalStanding {
     FiscalStanding {
         record,
@@ -160,22 +182,26 @@ impl FiscalDocuments for Issued {
             }
             let environment = active_environment(client, scope, company_id).await?;
             let records = vec![record.to_owned()];
-            let Some((_, id, _, status)) = newest(
-                client,
-                scope.tenant(),
-                company_id,
-                &environment,
-                module,
-                &records,
-            )
-            .await?
-            .into_iter()
-            .next() else {
+            let mut valid = None;
+            for environment in [environment.as_str(), "production"] {
+                valid = newest(
+                    client,
+                    scope.tenant(),
+                    company_id,
+                    environment,
+                    module,
+                    &records,
+                )
+                .await?
+                .into_iter()
+                .find(|(.., status)| status == "valid");
+                if valid.is_some() {
+                    break;
+                }
+            }
+            let Some((_, id, ..)) = valid else {
                 return Ok(None);
             };
-            if status != "valid" {
-                return Ok(None);
-            }
             let Some(doc) = documents::fetch(client, scope.tenant(), company_id, id)
                 .await
                 .map_err(|_| bilibi_database::Error::Internal)?
@@ -209,7 +235,7 @@ impl FiscalDocuments for Issued {
                 return Ok(FiscalStandings::default());
             }
             let environment = active_environment(client, scope, company_id).await?;
-            let documents = newest(
+            let documents = newest_or_production(
                 client,
                 scope.tenant(),
                 company_id,
@@ -476,7 +502,7 @@ impl Einvoice {
             None => None,
         };
         let buyer = self
-            .buyer(client, scope, company_id, &environment, &source, &authority)
+            .buyer(client, scope, company_id, &source, &authority)
             .await?;
         let descriptions: Vec<String> = source
             .lines
@@ -487,10 +513,9 @@ impl Einvoice {
             .query(
                 "SELECT DISTINCT ON (l.description) l.description, l.classification_code, l.tax_type \
                  FROM finance_einvoice_document_lines l \
-                 JOIN finance_einvoice_documents d ON d.id = l.document_id AND d.environment = $4 \
                  WHERE l.tenant_id = $1 AND l.company_id = $2 AND l.description = ANY($3) \
                  ORDER BY l.description, l.document_id DESC",
-                &[&tenant, &company_id, &descriptions, &environment],
+                &[&tenant, &company_id, &descriptions],
             )
             .await?;
         let places = self

@@ -23,7 +23,9 @@ use self::draft::{is_concrete_record, validated_originals, Evaluated, PreparedNo
 use crate::authority::Authority;
 use crate::code_lists::{self, Codes};
 use crate::documents;
-use crate::fiscal::{ledger_error, may, newest, replaceable, standing, START};
+use crate::fiscal::{
+    ledger_error, may, newest, newest_or_production, replaceable, standing, START,
+};
 use crate::{authorize, Einvoice, EinvoiceError, FieldError, Result, ISSUE, VIEW};
 use bilibi_agent_api::OperationClient;
 use bilibi_database::{Db, Error, MutationTransaction};
@@ -155,7 +157,15 @@ impl Einvoice {
         let mut staged_in_batch = BTreeSet::new();
         let mut reserved_codes = BTreeSet::new();
         let mut previews = Vec::with_capacity(adjustments.len());
-        let known = known_notes(client, scope, company_id, &environment, adjustments).await?;
+        let known = known_notes(
+            client,
+            scope,
+            company_id,
+            &environment,
+            adjustments,
+            !can_issue,
+        )
+        .await?;
         let originals = if can_issue {
             validated_originals(
                 client,
@@ -331,7 +341,15 @@ impl Einvoice {
         let now = Timestamp::now();
         let mut staged_in_batch = BTreeSet::new();
         let reserved_codes = BTreeSet::new();
-        let known = known_notes(tx.sql(), scope, company_id, &environment, adjustments).await?;
+        let known = known_notes(
+            tx.sql(),
+            scope,
+            company_id,
+            &environment,
+            adjustments,
+            false,
+        )
+        .await?;
         let originals = validated_originals(
             tx.sql(),
             scope.tenant(),
@@ -668,6 +686,7 @@ async fn known_notes(
     company_id: i64,
     environment: &str,
     adjustments: &[FiscalAdjustment],
+    reading: bool,
 ) -> std::result::Result<BTreeMap<String, (i64, String, String)>, Error> {
     let mut grouped: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
     for adj in adjustments {
@@ -685,16 +704,13 @@ async fn known_notes(
     for (module, records) in grouped {
         let records: Vec<String> = records.into_iter().collect();
         for chunk in records.chunks(FISCAL_ADJUSTMENT_PAGE as usize) {
-            for (record, id, number, status) in newest(
-                client,
-                scope.tenant(),
-                company_id,
-                environment,
-                module,
-                chunk,
-            )
-            .await?
-            {
+            let tenant = scope.tenant();
+            let found = if reading {
+                newest_or_production(client, tenant, company_id, environment, module, chunk).await?
+            } else {
+                newest(client, tenant, company_id, environment, module, chunk).await?
+            };
+            for (record, id, number, status) in found {
                 known.insert(record, (id, number, status));
             }
         }
