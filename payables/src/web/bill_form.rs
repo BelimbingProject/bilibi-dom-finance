@@ -220,12 +220,26 @@ impl BillForm {
                 }),
             )
             .await;
-        let received = self
+        let wanted = self.for_bill.or(self.correcting);
+        if let (false, Some(id)) = (self.started, wanted) {
+            self.source = self
+                .pages
+                .payables
+                .get_document(db, scope, company, id)
+                .await
+                .ok();
+        }
+        let mut received = self
             .pages
             .ledger
             .goods_received_accounts(db, scope, company)
             .await
             .unwrap_or_default();
+        received.extend(
+            self.source
+                .iter()
+                .flat_map(|d| d.lines.iter().map(|l| l.account_id)),
+        );
         self.accounts = self
             .pages
             .ledger
@@ -248,18 +262,11 @@ impl BillForm {
         if self.started {
             return Ok(());
         }
-        let wanted = self.for_bill.or(self.correcting);
         if self.note && self.for_bill.is_none() {
             self.unavailable = Some("A debit note is recorded from a posted bill.");
             return Ok(());
         }
-        if let Some(id) = wanted {
-            self.source = self
-                .pages
-                .payables
-                .get_document(db, scope, company, id)
-                .await
-                .ok();
+        if wanted.is_some() {
             let usable = self.source.as_ref().is_some_and(|d| {
                 d.document_type == "bill"
                     && if self.note {

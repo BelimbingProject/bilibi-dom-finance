@@ -4,7 +4,8 @@
 //! sold. Disposable proof on a fresh database:
 //! - a bill coded to a purchases account, as one had to be before a bill line
 //!   could use GRNI, expenses 1,000.00 of goods twice, and one journal
-//!   (Dr GRNI, Cr purchases) corrects it;
+//!   (Dr GRNI, Cr purchases) corrects it while the bill's fiscal year is open
+//!   (`payables/README.md` covers a closed year);
 //! - a bill line on the GRNI account is accepted and clears the receipt;
 //! - a liability that is not mapped as GRNI is still refused on a bill line.
 //!

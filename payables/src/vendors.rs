@@ -207,12 +207,11 @@ impl Payables {
             )?;
         }
         if let Some(id) = input.expense_account_id {
-            account(
-                &accounts,
-                id,
-                "expense_account_id",
-                &[AccountType::Expense, AccountType::Asset],
-            )?;
+            let received = self
+                .ledger
+                .goods_received_accounts_on(c, s, company)
+                .await?;
+            crate::settings::line_account(&accounts, id, "expense_account_id", &received)?;
         }
         if let Some(id) = input.tax_code_id {
             if !store::taxes(c, s.tenant(), company)

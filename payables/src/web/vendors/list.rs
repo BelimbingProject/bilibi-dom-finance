@@ -157,6 +157,22 @@ impl Vendors {
     ) -> Result<(Vec<Value>, Vec<Value>)> {
         Ok(if let Some(company) = company(s) {
             let mut input = json!({"company_id":company,"page_size":100});
+            let received = self
+                .pages
+                .ledger
+                .goods_received_accounts(db, s, company)
+                .await
+                .unwrap_or_default();
+            let bill_line: Vec<i64> = self
+                .pages
+                .ledger
+                .list_accounts(db, s, company)
+                .await
+                .unwrap_or_default()
+                .iter()
+                .filter(|a| crate::settings::bill_line_account(a, &received))
+                .map(|a| a.id)
+                .collect();
             let mut accounts = Vec::new();
             loop {
                 let a = self
@@ -169,7 +185,10 @@ impl Vendors {
                 };
                 for row in a["records"].as_array().into_iter().flatten() {
                     if row["active"] == true && row["is_group"] != true {
-                        accounts.push(row.clone());
+                        let mut row = row.clone();
+                        row["bill_line"] =
+                            json!(row["id"].as_i64().is_some_and(|id| bill_line.contains(&id)));
+                        accounts.push(row);
                     }
                 }
                 if a["next_after_code"].is_null() {
@@ -381,7 +400,11 @@ impl Vendors {
             let choices = accounts
                 .iter()
                 .filter(|a| {
-                    a["account_type"] == kind || (kind == "expense" && a["account_type"] == "asset")
+                    if kind == "expense" {
+                        a["bill_line"] == true
+                    } else {
+                        a["account_type"] == kind
+                    }
                 })
                 .map(|a| {
                     Choice::new(a["name"].as_str().unwrap_or(""), a["id"].to_string())

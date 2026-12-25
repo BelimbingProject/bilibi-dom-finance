@@ -1158,8 +1158,15 @@ impl WriteHandler for Write {
                         )
                         .await?;
                         json!(
-                            p.create_document_on(tx, s, company, v["bill_id"].as_i64(), &input)
-                                .await?
+                            p.create_document_on(
+                                tx,
+                                s,
+                                company,
+                                v["bill_id"].as_i64(),
+                                &input,
+                                None
+                            )
+                            .await?
                         )
                     }
                     Self::Replace => {

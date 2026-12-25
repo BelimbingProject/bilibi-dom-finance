@@ -6,9 +6,7 @@ use crate::{
     store::Table,
 };
 use bilibi_database::Db;
-use bilibi_finance_ledger::{
-    Approval, EntryOwner, MinorUnits, NewEntry, PostOptions, Preparer,
-};
+use bilibi_finance_ledger::{Approval, EntryOwner, MinorUnits, NewEntry, PostOptions, Preparer};
 use serde_json::json;
 
 /// Why a corrected draft's predecessor is voided.
@@ -170,7 +168,7 @@ impl Payables {
             )
             .await?;
         let result = self
-            .create_document_on(&mut tx, s, company, bill, input)
+            .create_document_on(&mut tx, s, company, bill, input, None)
             .await?;
         tx.commit().await?;
         Ok(result)
@@ -321,7 +319,20 @@ impl Payables {
         };
         let txn_units = currency_spec.minor_units;
         let accounts = self.ledger.list_accounts_on(c, s, company).await?;
-        let received = self.ledger.goods_received_accounts_on(c, s, company).await?;
+        let mut received = self
+            .ledger
+            .goods_received_accounts_on(c, s, company)
+            .await?;
+        let replaced = match replacing {
+            Some(id) => store::document_record(c, tenant, company, id).await?,
+            None => None,
+        };
+        received.extend(
+            original
+                .iter()
+                .chain(&replaced)
+                .flat_map(|d| d.lines.iter().map(|l| l.account_id)),
+        );
         let codes = store::taxes(c, tenant, company).await?;
         if input.lines.is_empty() {
             return Err(invalid("lines", "needs at least one line"));
@@ -536,10 +547,11 @@ impl Payables {
         company: i64,
         bill: Option<i64>,
         input: &NewDocument,
+        replacing: Option<i64>,
     ) -> Result<Document> {
         join(tx, s, company, CREATE_DOCUMENTS).await?;
         let (mut header, lines, taxes, _) = self
-            .prepare_document(tx.sql(), s, company, bill, input, None)
+            .prepare_document(tx.sql(), s, company, bill, input, replacing)
             .await?;
         let doc_ccy = header["currency_code"]
             .as_str()
@@ -643,7 +655,8 @@ impl Payables {
             .await?;
         self.void_document_on(tx, s, company, old.id, REPLACED)
             .await?;
-        self.create_document_on(tx, s, company, None, input).await
+        self.create_document_on(tx, s, company, None, input, Some(old.id))
+            .await
     }
     /// Approves a draft and, in the same write, posts it: one press puts a
     /// bill in the books. It stays `approved`, as [`NotPosted`] says why, when

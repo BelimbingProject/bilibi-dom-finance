@@ -292,7 +292,7 @@ fn input_schema() -> Value {
             "account_id": {
                 "type": "integer",
                 "minimum": 1,
-                "description": "Active postable asset or expense account."
+                "description": "Active postable asset or expense account, or the goods received not invoiced account for received stock."
             },
             "amount": {"type": "string", "maxLength": 25},
             "tax_code_id": id_schema(),
