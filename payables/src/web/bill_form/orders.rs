@@ -129,7 +129,7 @@ impl Line {
             let why = if order.billed_quantity >= order.ordered_quantity {
                 "Already billed in full".to_owned()
             } else if order.received_quantity.is_zero() {
-                "Nothing received yet".to_owned()
+                "Nothing has been received".to_owned()
             } else if order.quantity_without_hold.is_zero() {
                 "Everything received is already billed".to_owned()
             } else if open.is_zero() {
@@ -195,6 +195,7 @@ fn left(order: &BillableLine) -> String {
             "nothing left to bill, {} on bills waiting to post",
             measured(order.waiting_quantity, order)
         ),
+        Billing::Billed if order.billed_quantity.is_zero() => "nothing left to bill".into(),
         Billing::Billed => format!("{} already billed", measured(order.billed_quantity, order)),
         Billing::Superseded => "replaced by an amendment".into(),
         Billing::OrderNotOpen => "order not open to billing".into(),

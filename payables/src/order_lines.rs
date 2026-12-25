@@ -13,7 +13,7 @@ pub(crate) enum Billing {
     ToBill,
     /// What is left has not been received.
     NotReceived,
-    /// Posted and waiting bills take all of it.
+    /// Nothing is left: bills take all of it, or its order closed short.
     Billed,
     /// An amendment replaced the line.
     Superseded,
@@ -175,14 +175,16 @@ async fn read(
                 SELECT *, LEAST(received,quantity)-billed-waiting AS receivable,
                     quantity-billed-waiting AS orderable,
                     CASE WHEN LEAST(received,quantity)-billed-waiting>0 THEN 0
-                         WHEN quantity-billed-waiting>0 THEN 1 ELSE 2 END AS stage
+                         -- A closed order receives nothing more.
+                         WHEN quantity-billed-waiting>0 AND order_status<>'closed' THEN 1
+                         ELSE 2 END AS stage
                 FROM copied
              ), counted AS (
                 SELECT *, count(*) FILTER (WHERE stage=0) OVER (PARTITION BY order_id) AS to_bill,
                     count(*) FILTER (WHERE stage=1) OVER (PARTITION BY order_id) AS not_received
                 FROM stood
-                -- A closed order receives nothing more.
-                WHERE $5::bigint[] IS NOT NULL OR NOT (stage=1 AND order_status='closed')
+                WHERE $5::bigint[] IS NOT NULL
+                   OR NOT (order_status='closed' AND received=0 AND billed=0 AND waiting=0)
              )
              SELECT order_line_id,order_id,order_number,line_number,description,unit,currency_code,
                 unit_price,quantity,received,billed,waiting,known,stage,
