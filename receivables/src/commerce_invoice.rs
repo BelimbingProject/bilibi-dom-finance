@@ -66,13 +66,24 @@ struct InvoiceRequests;
 impl Subscribe for InvoiceRequests {
     fn handle<'a>(
         &'a self,
-        _tx: &'a Transaction<'_>,
+        tx: &'a Transaction<'_>,
         scope: &'a SystemScope,
         event: &'a Event,
     ) -> SubscriberFuture<'a> {
         Box::pin(async move {
             if !matches!(event.version, 1 | 2) || event.tenant != scope.tenant() {
                 return Err(Error::Invalid);
+            }
+            if event.payload["kind"] == "order" && !event.payload["quotation_id"].is_null() {
+                let args = invoice_args(event.payload.clone())?;
+                return crate::billing::conversion(
+                    tx,
+                    scope.tenant(),
+                    args["company_id"].as_i64().ok_or(Error::Invalid)?,
+                    args["id"].as_i64().ok_or(Error::Invalid)?,
+                    &args["quotation_id"],
+                )
+                .await;
             }
             Ok(Vec::new())
         })
@@ -188,6 +199,9 @@ impl Handler for CommerceInvoice {
                 Err(R::Unauthorized) => Outcome::Cancel("actor_refused"),
                 Err(R::CompanyArchived) => Outcome::Cancel("company_archived"),
                 Err(R::CompanyNotFound) => Outcome::Cancel("company_not_found"),
+                Err(R::Invalid(fields)) if fields.iter().any(|f| f.field == "deliveries") => {
+                    Outcome::Cancel("partial_delivery")
+                }
                 Err(R::Invalid(_) | R::InvalidOption) => Outcome::Cancel("invoice_request_refused"),
                 Err(_) => Outcome::Retry("commerce_invoice_failed"),
             }
@@ -203,76 +217,36 @@ impl CommerceInvoice {
         }
         let owner = &self.receivables;
         let company = args["company_id"].as_i64().ok_or(R::InvalidOption)?;
-        let created = async {
-            let client = db.get_mut().await.map_err(Error::from)?;
-            let mut tx = owner
-                .write(
-                    &mut *client,
-                    scope,
-                    company,
-                    MANAGE_DOCUMENTS,
-                    "finance.receivables.create_draft",
-                )
+        let client = db.get_mut().await.map_err(Error::from)?;
+        let mut tx = owner
+            .write(
+                &mut *client,
+                scope,
+                company,
+                MANAGE_DOCUMENTS,
+                "finance.receivables.create_draft",
+            )
+            .await?;
+        execution.fence(tx.sql()).await?;
+        let kind = source_kind(args["kind"].as_str().unwrap_or("")).ok_or(R::InvalidOption)?;
+        let source = args["id"].as_i64().ok_or(R::InvalidOption)?;
+        if let Some(id) =
+            crate::billing::existing(tx.sql(), scope.tenant(), company, kind, source).await?
+        {
+            owner
+                .publish_source_invoice(&mut tx, company, kind, source, id)
                 .await?;
-            execution.fence(tx.sql()).await?;
+        } else {
             owner.create_requested_on(&mut tx, scope, &args).await?;
-            tx.commit().await.map_err(R::from)
         }
-        .await;
-        match created {
-            Ok(()) => Ok(()),
-            Err(R::Invalid(fields))
-                if fields
-                    .iter()
-                    .any(|f| f.field == "source_id" && f.message == "has already been taken") =>
-            {
-                let client = db.get_mut().await.map_err(Error::from)?;
-                let mut tx = owner
-                    .write(
-                        &mut *client,
-                        scope,
-                        company,
-                        MANAGE_DOCUMENTS,
-                        "finance.receivables.create_draft",
-                    )
-                    .await?;
-                execution.fence(tx.sql()).await?;
-                let kind =
-                    source_kind(args["kind"].as_str().unwrap_or("")).ok_or(R::InvalidOption)?;
-                let source_id = args["id"].as_i64().ok_or(R::InvalidOption)?;
-                let id = if kind == "commerce/sales_order" {
-                    crate::orders::active_order_invoice_id(
-                        tx.sql(),
-                        scope.tenant(),
-                        company,
-                        source_id,
-                    )
-                    .await?
-                } else {
-                    tx.sql()
-                        .query_opt(
-                            "SELECT id FROM finance_receivables_documents WHERE tenant_id=$1 AND company_id=$2 AND source_kind=$3 AND source_id=$4 AND status <> 'discarded'",
-                            &[&scope.tenant(), &company, &kind, &source_id],
-                        )
-                        .await
-                        .map_err(Error::from)?
-                        .map(|row| row.get(0))
-                }
-                .ok_or(R::InvalidOption)?;
-                owner
-                    .publish_source_invoice(&mut tx, company, kind, source_id, id)
-                    .await?;
-                tx.commit().await.map_err(R::from)
-            }
-            Err(e) => Err(e),
-        }
+        tx.commit().await.map_err(R::from)
     }
 }
 
 impl Receivables {
     /// The `draft.create` commit for a Commerce invoice request: customer,
-    /// draft, then `invoice_draft_created`. A taken source is the caller's
-    /// signal to publish the draft that is already there.
+    /// draft, then `invoice_draft_created`. The worker checks for an existing
+    /// invoice under the company lock before calling this path.
     pub(crate) async fn create_requested_on(
         &self,
         tx: &mut MutationTransaction<'_>,
@@ -374,7 +348,7 @@ fn strip_v2_fields(payload: &mut Value) {
     }
 }
 
-fn verify_requested_totals(args: &Value, document: &Document) -> Result<()> {
+pub(super) fn verify_requested_totals(args: &Value, document: &Document) -> Result<()> {
     let parse_dec = |v: &Value| -> Result<Option<rust_decimal::Decimal>> {
         match v.as_str() {
             Some(s) if !s.trim().is_empty() => s

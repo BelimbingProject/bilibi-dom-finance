@@ -334,11 +334,10 @@ impl Receivables {
                  FROM finance_receivables_documents d \
                  LEFT JOIN finance_receivables_sales_deliveries sd \
                    ON sd.tenant_id=d.tenant_id AND sd.company_id=d.company_id AND sd.document_id=d.id \
-                 LEFT JOIN finance_receivables_sales_orders so \
-                   ON so.tenant_id=d.tenant_id AND so.company_id=d.company_id AND so.document_id=d.id \
                  WHERE d.tenant_id=$1 AND d.company_id=$2 \
                    AND d.kind='invoice' AND d.status='issued' AND d.customer_id=$3 \
-                   AND (sd.order_id=$4 OR so.order_id=$4 OR (d.source_kind='commerce/sales_order' AND d.source_id=$4)) \
+                   AND EXISTS (SELECT 1 FROM finance_receivables_sale_invoices i
+                    WHERE i.tenant_id=d.tenant_id AND i.company_id=d.company_id AND i.document_id=d.id AND i.order_id=$4) \
                  ORDER BY d.id ASC",
                 &[&tenant, &company, &customer_id, &order_id],
             )

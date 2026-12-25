@@ -1,5 +1,7 @@
 //! Real Commerce contracts -> durable events -> Receivables deliveries, on a fresh DB.
 //! Mount Commerce for the full proof; `absent` proves Finance alone boots.
+#[path = "order_invoices/counter.rs"]
+mod counter;
 use bilibi_address::{AddressInput, AddressService, AttachmentInput};
 use bilibi_agent_api::{
     plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans},
@@ -138,13 +140,21 @@ async fn drain_events_and_jobs(
             let orders_pending = pending_events.iter().any(|d| {
                 matches!(
                     d.subscriber.as_str(),
-                    "finance/receivables.sales_orders" | "finance/receivables.sales_deliveries"
+                    "finance/receivables.sales_orders"
+                        | "finance/receivables.sales_deliveries"
+                        | "finance/receivables.counter_sales"
+                        | "finance/receivables.sales_returns"
+                        | "finance/receivables.invoice_requests"
+                        | "commerce/sales.invoice_draft_created"
+                        | "commerce/sales.invoice_draft_failed"
                 )
             });
             let pending_jobs: i64 = c
                 .query_one(
                     "SELECT count(*) FROM base_queue_jobs \
-                     WHERE tenant_id=1 AND worker_id='finance/receivables-invoice-delivery' \
+                     WHERE tenant_id=1 AND worker_id IN ('finance/receivables-invoice-delivery',
+                        'finance/receivables-counter-sale','finance/receivables-credit-return',
+                        'finance/receivables-commerce-invoice') \
                        AND state IN ('available','scheduled','executing','retryable')",
                     &[],
                 )
@@ -313,13 +323,14 @@ async fn main() -> Result<()> {
         &json!({"code":"ORDER","name":"Sales invoices","kind":"invoice","prefix":"SI-","number_width":4}),
     )
     .await?;
-    ar.create_tax_code(
-        db,
-        &manager,
-        1,
-        &json!({"code":"ZERO","name":"Zero rate","rate":"0","account_id":account("2100")}),
-    )
-    .await?;
+    let zero = ar
+        .create_tax_code(
+            db,
+            &manager,
+            1,
+            &json!({"code":"ZERO","name":"Zero rate","rate":"0","account_id":account("2100")}),
+        )
+        .await?;
     ar.create_tax_code(
         db,
         &manager,
@@ -383,6 +394,10 @@ async fn main() -> Result<()> {
                 Some(true),
             )
             .await?;
+    }
+
+    if std::env::args().any(|a| a == "counter") {
+        return counter::run(&pool, db, services, &admin, &manager, &ar, account("1000")).await;
     }
 
     // 1. USD sales order confirmed -> records expected order, creates NO invoice yet.
@@ -654,7 +669,7 @@ async fn main() -> Result<()> {
         "PASS Issued USD delivery invoice handed off to MyInvois with USD currency and spot rate"
     );
 
-    // 4. Held delivery event (missing tax code) -> surfaced on page contract -> fixed & retried via AI contract.
+    // 4. Held delivery event (inactive tax code) -> surfaced on page contract -> fixed & retried via AI contract.
     let held_order = write(
         db,
         services,
@@ -665,7 +680,7 @@ async fn main() -> Result<()> {
             "customer_kind": "company",
             "customer_code": "company_011",
             "currency_code": "USD",
-            "lines": [{"description": "Held item", "unit": "unit", "quantity": "3", "unit_price": "20.00", "tax_code": "MISSING", "tax_rate": "0"}]
+            "lines": [{"description": "Held item", "unit": "unit", "quantity": "3", "unit_price": "20.00", "tax_code": "ZERO", "tax_rate": "0"}]
         }),
     )
     .await?;
@@ -703,6 +718,8 @@ async fn main() -> Result<()> {
         json!({"company_id": 1, "id": held_del_id, "revision": 2, "status": "delivered"}),
     )
     .await?;
+    ar.update_tax_code(db, &manager, 1, zero.id, &json!({"active":false}))
+        .await?;
     drain_events_and_jobs(&pool, db, services, &admin).await?;
 
     let waiting_page = read_op(
@@ -721,13 +738,8 @@ async fn main() -> Result<()> {
         .contains("tax code"));
     let held_row_id = waiting_row["id"].as_i64().unwrap();
 
-    ar.create_tax_code(
-        db,
-        &manager,
-        1,
-        &json!({"code":"MISSING","name":"Order zero rate","rate":"0","account_id":account("2100")}),
-    )
-    .await?;
+    ar.update_tax_code(db, &manager, 1, zero.id, &json!({"active":true}))
+        .await?;
     let retried = write(
         db,
         services,
@@ -878,7 +890,7 @@ async fn main() -> Result<()> {
 
     if std::env::args().any(|a| a == "--serve") {
         // Leave auto-issue off so the held delivery retries into a draft when tested in UI,
-        // and create a held delivery whose missing tax code is then added right before serve.
+        // and create a held delivery whose inactive tax code is reactivated right before serve.
         write(
             db,
             services,
@@ -897,7 +909,7 @@ async fn main() -> Result<()> {
                 "customer_kind": "company",
                 "customer_code": "company_016",
                 "currency_code": "USD",
-                "lines": [{"description": "UI Retry Widget", "unit": "unit", "quantity": "4", "unit_price": "15.00", "tax_code": "PENDING_UI", "tax_rate": "0"}]
+                "lines": [{"description": "UI Retry Widget", "unit": "unit", "quantity": "4", "unit_price": "15.00", "tax_code": "ZERO", "tax_rate": "0"}]
             }),
         )
         .await?;
@@ -935,14 +947,11 @@ async fn main() -> Result<()> {
             json!({"company_id": 1, "id": ui_del_id, "revision": 2, "status": "delivered"}),
         )
         .await?;
+        ar.update_tax_code(db, &manager, 1, zero.id, &json!({"active":false}))
+            .await?;
         drain_events_and_jobs(&pool, db, services, &admin).await?;
-        ar.create_tax_code(
-            db,
-            &manager,
-            1,
-            &json!({"code":"PENDING_UI","name":"UI retry tax code","rate":"0","account_id":account("2100")}),
-        )
-        .await?;
+        ar.update_tax_code(db, &manager, 1, zero.id, &json!({"active":true}))
+            .await?;
         // Note: grant company update/view on manager and sign in works cleanly via manager@example.test
         let executor = Executor::from_services(services, &pool, Config::default())?;
         let (_stop, stopped) = tokio::sync::watch::channel(false);

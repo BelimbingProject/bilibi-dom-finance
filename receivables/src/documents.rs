@@ -313,17 +313,26 @@ impl Receivables {
                     if existing.is_some() {
                         return Err(invalid("source_id", "has already been taken"));
                     }
-                    if source_kind == "commerce/sales_order" {
-                        if let Some(source_id) = source_id {
-                            if crate::orders::order_invoiced_on(client, tenant, company, source_id)
-                                .await?
-                                || crate::orders::order_delivery_invoiced_on(
-                                    client, tenant, company, source_id,
-                                )
-                                .await?
-                            {
-                                return Err(invalid("source_id", "has already been taken"));
-                            }
+                    let order = if source_kind == "commerce/quotation" {
+                        crate::billing::order_for_quote(
+                            client,
+                            tenant,
+                            company,
+                            source_id.ok_or(Error::Invalid)?,
+                        )
+                        .await?
+                    } else {
+                        source_id
+                    };
+                    if let Some(source_id) = order {
+                        if crate::orders::order_invoiced_on(client, tenant, company, source_id)
+                            .await?
+                            || crate::orders::order_delivery_invoiced_on(
+                                client, tenant, company, source_id,
+                            )
+                            .await?
+                        {
+                            return Err(invalid("source_id", "has already been taken"));
                         }
                     }
                 }

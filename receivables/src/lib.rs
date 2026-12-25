@@ -2,6 +2,7 @@
 //! H2 exposes reviewed agent operations. The reference has no pages (`web: nil`);
 //! `web/` adds them, calling those same operations (ADR 01).
 mod agent_operations;
+mod billing;
 mod cash_discounts;
 mod chart_defaults;
 mod commerce_invoice;
@@ -9,6 +10,7 @@ mod companies;
 mod configuration;
 mod contra;
 mod contributions;
+mod counter;
 mod deliveries;
 mod document_page;
 mod documents;
@@ -88,7 +90,7 @@ pub const SERVICE: &str = "finance/receivables.receivables";
 inventory::submit! {
     Module {
         id: MODULE, layer: Layer::Domains,
-        dependencies: &["base/artifacts", "base/branding", "base/media", "base/mail", "base/templates", "base/settings", "base/settings_editor", "base/agent_api", "base/audit", "base/authz", "base/database", "base/datetime", "base/events", "base/queue", "base/schedule", "base/locale", "base/menu", "base/party_ids", "base/ports", "base/principal_directory", "base/records", "base/tenancy", "base/ui", "core/address", "core/company", "core/currency", "core/party", "finance/ledger", "finance/attachments"],
+        dependencies: &["base/artifacts", "base/branding", "base/media", "base/mail", "base/templates", "base/settings", "base/settings_editor", "base/agent_api", "base/audit", "base/authz", "base/database", "base/datetime", "base/events", "base/notifications", "base/queue", "base/schedule", "base/locale", "base/menu", "base/party_ids", "base/ports", "base/principal_directory", "base/records", "base/tenancy", "base/ui", "core/address", "core/company", "core/currency", "core/party", "finance/ledger", "finance/attachments"],
         migrations: &[("finance-receivables-001-receivables", include_str!("../migrations/001-receivables.sql")), ("finance-receivables-002-write-offs", include_str!("../migrations/002-write-offs.sql")), ("finance-receivables-003-core-company", include_str!("../migrations/003-core-company.sql")), ("finance-receivables-004-opening-items", include_str!("../migrations/004-opening-items.sql")),
             ("finance-receivables-005-opening-lifecycle", include_str!("../migrations/005-opening-lifecycle.sql")), ("finance-receivables-006-party-facts", include_str!("../migrations/006-party-facts.sql")), ("finance-receivables-007-core-party-code", include_str!("../migrations/007-core-party-code.sql")),
             ("finance-receivables-008-opening-credits", include_str!("../migrations/008-opening-credits.sql")),
@@ -112,7 +114,8 @@ inventory::submit! {
             ("finance-receivables-022-sales-returns", include_str!("../migrations/022-sales-returns.sql")),
             ("finance-receivables-023-cash-discount-tax", include_str!("../migrations/023-cash-discount-tax.sql")), ("finance-receivables-024-tariff-code", include_str!("../migrations/024-tariff-code.sql")),
             ("finance-receivables-025-document-source", include_str!("../migrations/025-document-source.sql")),
-            ("finance-receivables-026-price-includes-tax", include_str!("../migrations/026-price-includes-tax.sql"))],
+            ("finance-receivables-026-price-includes-tax", include_str!("../migrations/026-price-includes-tax.sql")),
+            ("finance-receivables-027-sales-billing", include_str!("../migrations/027-sales-billing.sql"))],
         services: &[Service { id: SERVICE, factory: |services| {
             let receivables = Arc::new(Receivables {
                 ledger: services.get(bilibi_finance_ledger::SERVICE)?,
@@ -128,6 +131,7 @@ inventory::submit! {
                 queue: services.get(bilibi_queue::SERVICE)?,
                 events: services.get(bilibi_events::SERVICE)?,
             });
+            services.get::<bilibi_notifications::NotificationBoundary>("base/notifications.sink")?.register_todos(Arc::new(counter::CounterTodos))?;
             agent_operations::bind(receivables.clone())?;
             cash_discounts::bind(receivables.clone())?;
             order_operations::bind(receivables.clone())?;
@@ -137,7 +141,7 @@ inventory::submit! {
             Ok(receivables)
         }}, Service { id: mail::ENDING_SERVICE, factory: |services| Ok(Arc::new(bilibi_queue::EndingService(Arc::new(mail::MailEnded { receivables: services.get(SERVICE)? })))) }, Service { id: mail::SERVICE, factory: |services| Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(mail::SendInvoice { receivables: services.get(SERVICE)?, mailer: services.get(bilibi_mail::SERVICE)? })))) }, Service { id: orders::SWEEP_SERVICE, factory: |services| Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(orders::InvoiceOrders {
             receivables: services.get(SERVICE)?, schedule: services.get("base/schedule.store")?, queue: services.get(bilibi_queue::SERVICE)?,
-        })))) }, Service { id: deliveries::DELIVERY_JOB_SERVICE, factory: |services| Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(deliveries::InvoiceDelivery { receivables: services.get(SERVICE)? })))) }, Service { id: commerce_invoice::JOB_SERVICE, factory: |services| Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(commerce_invoice::CommerceInvoice { receivables: services.get(SERVICE)? })))) }, Service { id: commerce_invoice::ENDING_SERVICE, factory: |services| Ok(Arc::new(bilibi_queue::EndingService(Arc::new(commerce_invoice::CommerceInvoiceEnded { receivables: services.get(SERVICE)? })))) }, Service { id: returns::RETURN_JOB_SERVICE, factory: |services| Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(returns::CreditReturn { receivables: services.get(SERVICE)? })))) }, Service { id: pdf::FILES, factory: |services| Ok(Arc::new(bilibi_ui::download::DownloadService::<Scope, Error>(Arc::new(pdf::Downloads { receivables: services.get(SERVICE)? })))) }, Service { id: web::PAGES, factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages {
+        })))) }, Service { id: counter::JOB_SERVICE, factory: |services| Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(counter::Worker { receivables: services.get(SERVICE)? })))) }, Service { id: deliveries::DELIVERY_JOB_SERVICE, factory: |services| Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(deliveries::InvoiceDelivery { receivables: services.get(SERVICE)? })))) }, Service { id: commerce_invoice::JOB_SERVICE, factory: |services| Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(commerce_invoice::CommerceInvoice { receivables: services.get(SERVICE)? })))) }, Service { id: commerce_invoice::ENDING_SERVICE, factory: |services| Ok(Arc::new(bilibi_queue::EndingService(Arc::new(commerce_invoice::CommerceInvoiceEnded { receivables: services.get(SERVICE)? })))) }, Service { id: returns::RETURN_JOB_SERVICE, factory: |services| Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(returns::CreditReturn { receivables: services.get(SERVICE)? })))) }, Service { id: pdf::FILES, factory: |services| Ok(Arc::new(bilibi_ui::download::DownloadService::<Scope, Error>(Arc::new(pdf::Downloads { receivables: services.get(SERVICE)? })))) }, Service { id: web::PAGES, factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages {
             contracts: services.get(bilibi_agent_api::page::SERVICE)?,
             display: services.get("base/datetime.display")?,
             locales: services.get("base/locale.locales")?,

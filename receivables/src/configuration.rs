@@ -131,6 +131,9 @@ impl Receivables {
             "realized_fx_gain_account_id",
             "realized_fx_loss_account_id",
             "customer_deposit_account_id",
+            "counter_cash_account_id",
+            "counter_card_account_id",
+            "counter_qr_account_id",
         ] {
             if old.as_ref().and_then(|o| o[field].as_i64()).is_some()
                 && attrs
@@ -141,7 +144,9 @@ impl Receivables {
             }
             if let Some(account_id) = v::integer(&mut data, field, false)? {
                 if old.as_ref().and_then(|o| o[field].as_i64()) != Some(account_id) {
-                    if field == "cash_discount_account_id" {
+                    if field.starts_with("counter_") {
+                        v::account(&mut data, field, &chart, AccountType::Asset)?;
+                    } else if field == "cash_discount_account_id" {
                         crate::cash_discounts::validate_discount_account(
                             &chart, account_id, field,
                         )?;
@@ -156,6 +161,18 @@ impl Receivables {
         let control = data["receivable_account_id"]
             .as_i64()
             .expect("validated account id");
+        for field in [
+            "counter_cash_account_id",
+            "counter_card_account_id",
+            "counter_qr_account_id",
+        ] {
+            if data[field].as_i64() == Some(control) {
+                return Err(crate::invalid(
+                    field,
+                    "Choose a deposit account separate from receivables.",
+                ));
+            }
+        }
         let deposit = old.as_ref().map(|o| o["receivable_account_id"].as_i64()) != Some(Some(control))
             && client
                 .query(
@@ -181,6 +198,9 @@ impl Receivables {
                     "realized_fx_gain_account_id",
                     "realized_fx_loss_account_id",
                     "customer_deposit_account_id",
+                    "counter_cash_account_id",
+                    "counter_card_account_id",
+                    "counter_qr_account_id",
                 ]
                 .iter()
                 .any(|field| data[*field].as_i64() == Some(a.id))

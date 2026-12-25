@@ -75,6 +75,9 @@ pub(super) fn configure() -> Value {
             "realized_fx_gain_account_id": identifier(),
             "realized_fx_loss_account_id": identifier(),
             "customer_deposit_account_id": identifier(),
+            "counter_cash_account_id": identifier(),
+            "counter_card_account_id": identifier(),
+            "counter_qr_account_id": identifier(),
             "auto_issue_delivery_invoices": boolean(),
             "create_default_series": {
                 "type": "boolean",
