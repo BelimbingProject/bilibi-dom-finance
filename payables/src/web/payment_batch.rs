@@ -452,8 +452,16 @@ impl BatchPage {
                     ),
             );
         }
-        let mut table = FlexTable::new(&self.items.id, self.items.flex_columns(), rows)
-            .phone_columns(&["party", "payment", "amount", "status"]);
+        // On a phone the bank's answer shows once there is one: a rejected
+        // payment needs its reason beside it.
+        let answered = b.items.iter().any(|i| i.confirmed_at.is_some());
+        let phone: &[&str] = if answered {
+            &["party", "payment", "amount", "status", "bank_reference"]
+        } else {
+            &["party", "payment", "amount", "status"]
+        };
+        let mut table =
+            FlexTable::new(&self.items.id, self.items.flex_columns(), rows).phone_columns(phone);
         table.event = "items_grid";
         table.caption = "Supplier payments in batch";
         table.actions = self.can_batch && b.items.iter().any(|i| i.status == "exported");
