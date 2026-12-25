@@ -17,8 +17,8 @@
 //! transaction under the company lock, only while the document is still
 //! submittable.
 //!
-//! A status that leaves ledger work (a validated document's entry, a
-//! cancelled one's reversal) runs it through the bridge (`posting.rs`) once the
+//! A status that leaves ledger work (a validated production document's entry,
+//! a cancelled one's reversal) runs it through the bridge (`posting.rs`) once the
 //! status is committed and outside any transaction of ours.
 use crate::authority::{
     Answer, Authority, AuthorityStatus, CancelOutcome, CancelRefusal, Connection, Credentials,
@@ -133,9 +133,9 @@ impl Einvoice {
     /// (`finance/receivables` `document:17` and the entry it posted). The
     /// ledger must hold that entry for that owner, unreversed and not itself a
     /// reversal, in the document's currency and for the document's total, and
-    /// no other document that stands may link the same source; reading the
-    /// entry needs `finance.ledger.view`. The link is recorded with the
-    /// document, which then never posts when validated nor reverses when
+    /// no other document in the same environment that stands may link the same
+    /// source; reading the entry needs `finance.ledger.view`. The link is
+    /// recorded with the document, which then never posts when validated nor reverses when
     /// cancelled: its accounting and its correction are the source module's,
     /// so a note correcting a linked original is refused without its own
     /// `source`. Each problem is a `source` field error.

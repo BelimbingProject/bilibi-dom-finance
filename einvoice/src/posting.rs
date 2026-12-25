@@ -126,8 +126,8 @@ impl Bridge {
 }
 
 impl Einvoice {
-    /// Posts a validated document's entry, or reverses a cancelled one's, and
-    /// records the outcome as an event. The document is read again under the
+    /// Posts a validated production document's entry, or reverses a cancelled
+    /// or sandbox one's, and records the outcome as an event. The document is read again under the
     /// company's lock, so one that already has its entry (or reversal) is
     /// `Unchanged`, whatever view of it the caller held. Runs outside any
     /// transaction of the caller's: the ledger's refusal rolls back the one it
@@ -671,8 +671,8 @@ impl Einvoice {
     /// Posts the ledger entry of a valid document whose posting failed or was
     /// never attempted, once its cause is fixed (`finance.einvoice.documents.submit`
     /// and the ledger's `finance.ledger.entries.post`, so a refused person
-    /// leaves no failed event behind). A document that already has its entry,
-    /// or is linked to its source, comes back unchanged; one that is neither
+    /// leaves no failed event behind). A sandbox document, one that already has
+    /// its entry or one linked to its source comes back unchanged; another neither
     /// valid nor rejected is `NotPostable`; a posting that fails again is
     /// recorded as `posting_failed` and is `LedgerFollowUpFailed(reason)`.
     /// Each try is the audit action `finance.einvoice.posting.retried`.
