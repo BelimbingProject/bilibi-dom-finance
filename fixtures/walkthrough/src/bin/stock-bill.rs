@@ -147,7 +147,10 @@ async fn balances(
                 r.debit_balance.amount() - r.credit_balance.amount()
             });
         shown.push(Money::display_decimal(balance, units));
-        println!("   {name:<32} {:>12}", Money::display_decimal(balance, units));
+        println!(
+            "   {name:<32} {:>12}",
+            Money::display_decimal(balance, units)
+        );
     }
     Ok(shown)
 }
@@ -181,7 +184,13 @@ async fn main() -> Outcome<()> {
     let admin = sign_in(db, services, 1, 4).await?;
     let grants = services.get::<Grants>("base/authz.grants")?;
     grants
-        .set_system(db, &admin, "domain-events", "events.delivery.deliver", Some(true))
+        .set_system(
+            db,
+            &admin,
+            "domain-events",
+            "events.delivery.deliver",
+            Some(true),
+        )
         .await?;
     let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
     let payables = services.get::<Payables>(bilibi_finance_payables::SERVICE)?;
@@ -212,7 +221,11 @@ async fn main() -> Outcome<()> {
             db,
             &manager,
             COMPANY,
-            &NewAccount::new("2200", "Goods received not invoiced", AccountType::Liability),
+            &NewAccount::new(
+                "2200",
+                "Goods received not invoiced",
+                AccountType::Liability,
+            ),
         )
         .await?
         .id;
@@ -320,8 +333,32 @@ async fn main() -> Outcome<()> {
     ];
 
     println!("== 2. Past bill: 1,000.00 of resin received, billed to Purchases, then sold");
-    deliver(db, subscriber, &system, movement(301, "receipt", "1000.000000000000", "2026-03-05", "goods_received_not_invoiced")).await?;
-    deliver(db, subscriber, &system, movement(302, "delivery_issue", "-1000.000000000000", "2026-03-20", "cost_of_goods_sold")).await?;
+    deliver(
+        db,
+        subscriber,
+        &system,
+        movement(
+            301,
+            "receipt",
+            "1000.000000000000",
+            "2026-03-05",
+            "goods_received_not_invoiced",
+        ),
+    )
+    .await?;
+    deliver(
+        db,
+        subscriber,
+        &system,
+        movement(
+            302,
+            "delivery_issue",
+            "-1000.000000000000",
+            "2026-03-20",
+            "cost_of_goods_sold",
+        ),
+    )
+    .await?;
     let posted = ledger
         .post_inventory_events(db, &manager, COMPANY, Some("2026-03"))
         .await?;
@@ -331,12 +368,21 @@ async fn main() -> Outcome<()> {
             db,
             &manager,
             COMPANY,
-            &bill(vendor, "RS-1001", date(2026, 3, 6), purchases, money("1,000.00")?),
+            &bill(
+                vendor,
+                "RS-1001",
+                date(2026, 3, 6),
+                purchases,
+                money("1,000.00")?,
+            ),
         )
         .await?;
     approve_then_post(db, &payables, &admin, &manager, COMPANY, past.id).await?;
     let before = balances(db, &ledger, &manager, &shown).await?;
-    assert_eq!(before, ["0.00", "-1,000.00", "-1,000.00", "1,000.00", "1,000.00"]);
+    assert_eq!(
+        before,
+        ["0.00", "-1,000.00", "-1,000.00", "1,000.00", "1,000.00"]
+    );
     println!("   1,000.00 of goods are expensed 2,000.00, and GRNI keeps 1,000.00 for ever");
 
     println!("== 3. One journal corrects the past bill: Dr GRNI, Cr Purchases 1,000.00");
@@ -362,7 +408,19 @@ async fn main() -> Outcome<()> {
     assert_eq!(corrected, ["0.00", "-1,000.00", "0.00", "1,000.00", "0.00"]);
 
     println!("== 4. New bill: 500.00 of resin received, billed to GRNI");
-    deliver(db, subscriber, &system, movement(303, "receipt", "500.000000000000", "2026-03-10", "goods_received_not_invoiced")).await?;
+    deliver(
+        db,
+        subscriber,
+        &system,
+        movement(
+            303,
+            "receipt",
+            "500.000000000000",
+            "2026-03-10",
+            "goods_received_not_invoiced",
+        ),
+    )
+    .await?;
     let posted = ledger
         .post_inventory_events(db, &manager, COMPANY, Some("2026-03"))
         .await?;
@@ -372,7 +430,13 @@ async fn main() -> Outcome<()> {
             db,
             &manager,
             COMPANY,
-            &bill(vendor, "RS-1002-TAX", date(2026, 3, 12), tax, money("500.00")?),
+            &bill(
+                vendor,
+                "RS-1002-TAX",
+                date(2026, 3, 12),
+                tax,
+                money("500.00")?,
+            ),
         )
         .await;
     match refused {
@@ -396,7 +460,12 @@ async fn main() -> Outcome<()> {
         .await?;
     let new = approve_then_post(db, &payables, &admin, &manager, COMPANY, new.id).await?;
     let entry = ledger
-        .get_entry(db, &manager, COMPANY, new.entry_id.expect("posted bill entry"))
+        .get_entry(
+            db,
+            &manager,
+            COMPANY,
+            new.entry_id.expect("posted bill entry"),
+        )
         .await?;
     for line in &entry.lines {
         println!(
@@ -419,7 +488,10 @@ async fn main() -> Outcome<()> {
             std::env::var("BIND_ADDR").unwrap_or_else(|_| "127.0.0.1:4317".into()),
         )
         .await?;
-        println!("Stock bill proof listening at {origin}; PID {}", std::process::id());
+        println!(
+            "Stock bill proof listening at {origin}; PID {}",
+            std::process::id()
+        );
         axum::serve(listener, bilibi_web::staff_router(app)).await?;
     }
     Ok(())
