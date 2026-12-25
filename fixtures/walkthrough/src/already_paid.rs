@@ -86,37 +86,34 @@ pub async fn prove(db: &mut bilibi_database::Db, ctx: AlreadyPaidContext<'_>) ->
     ctx.ledger
         .set_duty_separation(db, ctx.manager, COMPANY, false, Some("Counter receipts"))
         .await?;
+    let receipt = NewDirectExpense {
+        vendor_id: ctx.vendor_b,
+        party_document_number: "RCPT-250".into(),
+        document_date: date(2026, 11, 10),
+        payment_date: None,
+        paid_from_account_id: ctx.cash,
+        currency_code: None,
+        exchange_rate: None,
+        reference: None,
+        description: Some("Spare parts paid at the counter".into()),
+        lines: vec![DocumentLineInput {
+            tariff_code: None,
+            description: "Spare parts".into(),
+            account_id: ctx.expense,
+            amount: money("250.00"),
+            tax_code_id: None,
+            external_order_line_id: None,
+            order_line_id: None,
+            quantity: None,
+            dimensions: Vec::new(),
+        }],
+        tax_lines: None,
+    };
     let direct = ctx
         .payables
-        .record_direct_expense(
-            db,
-            ctx.manager,
-            COMPANY,
-            &NewDirectExpense {
-                vendor_id: ctx.vendor_b,
-                party_document_number: "RCPT-250".into(),
-                document_date: date(2026, 11, 10),
-                payment_date: None,
-                paid_from_account_id: ctx.cash,
-                currency_code: None,
-                exchange_rate: None,
-                reference: None,
-                description: Some("Spare parts paid at the counter".into()),
-                lines: vec![DocumentLineInput {
-                    tariff_code: None,
-                    description: "Spare parts".into(),
-                    account_id: ctx.expense,
-                    amount: money("250.00"),
-                    tax_code_id: None,
-                    external_order_line_id: None,
-                    order_line_id: None,
-                    quantity: None,
-                    dimensions: Vec::new(),
-                }],
-                tax_lines: None,
-            },
-        )
+        .record_direct_expense(db, ctx.manager, COMPANY, &receipt)
         .await?;
+    upgrade(db, &ctx, receipt, waiting.id).await?;
     ctx.ledger
         .set_duty_separation(
             db,
@@ -382,5 +379,122 @@ pub async fn prove(db: &mut bilibi_database::Db, ctx: AlreadyPaidContext<'_>) ->
         )
         .await?;
     println!("PASS: payment.submit preview flag, audited reversible payment.set_already_paid, and marking refused while in a batch");
+    Ok(())
+}
+
+/// Recreate the state left by 024 on a populated company. The expenses and
+/// their audit evidence come from the real one-step write.
+async fn upgrade(
+    db: &mut bilibi_database::Db,
+    ctx: &AlreadyPaidContext<'_>,
+    mut receipt: NewDirectExpense,
+    waiting: i64,
+) -> Outcome<()> {
+    let p = ctx.payables;
+    let mut payments = Vec::new();
+    for number in ["OLD-LOOSE", "OLD-DRAFT", "OLD-EXPORTED", "OLD-UNKNOWN"] {
+        receipt.party_document_number = number.into();
+        let expense = p
+            .record_direct_expense(db, ctx.manager, COMPANY, &receipt)
+            .await?;
+        db.get().await?.execute(
+            "UPDATE finance_payables_payment_requests SET already_paid=false WHERE tenant_id=1 AND company_id=$1 AND id=$2",
+            &[&COMPANY, &expense.payment_request.id],
+        ).await?;
+        payments.push(expense.payment.id);
+    }
+    let batch = |payment_ids| NewPaymentBatch {
+        payment_date: date(2026, 11, 12),
+        paid_from_account_id: ctx.cash,
+        format_key: GENERIC_CSV_FORMAT.into(),
+        payment_ids,
+        reference: None,
+        description: None,
+    };
+    let draft = p
+        .create_payment_batch(db, ctx.admin, COMPANY, &batch(vec![waiting, payments[1]]))
+        .await?;
+    let old = p
+        .create_payment_batch(db, ctx.admin, COMPANY, &batch(vec![payments[2]]))
+        .await?;
+    let exported = p
+        .export_payment_batch(db, ctx.admin, COMPANY, old.id)
+        .await?;
+    assert!(offered(db, ctx)
+        .await?
+        .iter()
+        .any(|(id, _)| *id == payments[0]));
+    // Simulate expiry for one trace without deleting any audit evidence.
+    let sql = db.get().await?;
+    sql.batch_execute(
+        "CREATE TEMP VIEW base_audit_mutations AS
+         SELECT * FROM public.base_audit_mutations WHERE trace_id NOT IN (
+            SELECT trace_id FROM public.base_audit_mutations
+            WHERE auditable_type='finance.payables.payment_request'
+              AND new_values->>'reference'='OLD-UNKNOWN');
+         CREATE TEMP VIEW bilibi_migrations AS
+         SELECT version,now() AS applied_at FROM public.bilibi_migrations;",
+    )
+    .await?;
+    sql.batch_execute(include_str!(
+        "../../../payables/migrations/025-paid-expenses.sql"
+    ))
+    .await?;
+    sql.batch_execute("DROP VIEW pg_temp.bilibi_migrations, pg_temp.base_audit_mutations")
+        .await?;
+    let unknown: i64 = sql.query_one(
+        "SELECT id FROM finance_payables_payment_requests
+         WHERE company_id=$1 AND reference='OLD-UNKNOWN' AND NOT already_paid AND needs_paid_review",
+        &[&COMPANY]
+    ).await?.get(0);
+    assert!(matches!(
+        p.create_payment_batch(db, ctx.admin, COMPANY, &batch(vec![payments[3]]))
+            .await,
+        Err(PayablesError::Invalid(_))
+    ));
+    let reviewed = p
+        .set_payment_already_paid(db, ctx.admin, COMPANY, unknown, true)
+        .await?;
+    assert!(reviewed.already_paid && !reviewed.needs_paid_review);
+    assert!(!offered(db, ctx)
+        .await?
+        .iter()
+        .any(|(id, _)| *id == payments[0]));
+    assert!(matches!(
+        p.create_payment_batch(db, ctx.admin, COMPANY, &batch(vec![payments[0]]))
+            .await,
+        Err(PayablesError::Invalid(_))
+    ));
+    assert!(matches!(
+        p.export_payment_batch(db, ctx.admin, COMPANY, draft.id)
+            .await,
+        Err(PayablesError::Invalid(_))
+    ));
+    p.cancel_payment_batch(db, ctx.admin, COMPANY, draft.id, "Remove the paid expense")
+        .await?;
+    assert_eq!(
+        p.get_payment_batch(db, ctx.admin, COMPANY, old.id)
+            .await?
+            .export_sha256,
+        exported.export_sha256
+    );
+    let answer = bilibi_finance_payables::BatchConfirmationInput {
+        file_name: "bank-return.csv".into(),
+        content_type: Some("text/csv".into()),
+        bytes: b"line_number,status,bank_reference\r\n1,accepted,BNK-1\r\n".to_vec(),
+    };
+    let confirmed = p
+        .confirm_payment_batch(db, ctx.admin, COMPANY, old.id, &answer)
+        .await?;
+    assert_eq!(confirmed.items[0].status, "accepted");
+    assert!(
+        p.get_payment_request(db, ctx.admin, COMPANY, confirmed.items[0].request_id)
+            .await?
+            .already_paid
+    );
+    let available = offered(db, ctx).await?;
+    assert!(available.iter().any(|(id, _)| *id == waiting));
+    assert!(!available.iter().any(|(id, _)| payments.contains(id)));
+    println!("PASS: legacy expenses excluded before and after batch cancellation, ordinary payment released");
     Ok(())
 }

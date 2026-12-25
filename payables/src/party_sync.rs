@@ -106,6 +106,7 @@ struct Registered {
     party_id: i64,
     #[serde(default)]
     supplier_id: Option<i64>,
+    order_id: Option<i64>,
 }
 
 struct SupplierRegistered;
@@ -123,62 +124,102 @@ impl Subscribe for SupplierRegistered {
                 return Ok(Vec::new());
             }
             let tenant = scope.tenant();
-            let record_id = registered.party_id.to_string();
-            let existing = tx
-                .query_opt(
-                    "SELECT id, order_supplier_id, to_jsonb(v) FROM finance_payables_vendors v \
-                     WHERE tenant_id=$1 AND company_id=$2 AND record_kind=$3 AND record_id=$4",
-                    &[
-                        &tenant,
-                        &registered.company_id,
-                        &registered.party_kind,
-                        &record_id,
-                    ],
-                )
-                .await?;
-            if let Some(existing) = existing {
-                let (id, linked, old): (i64, Option<i64>, Value) =
-                    (existing.get(0), existing.get(1), existing.get(2));
-                if registered.supplier_id.is_none() || linked == registered.supplier_id {
-                    return Ok(Vec::new());
-                }
-                let new: Value = tx
-                    .query_one(
-                        "UPDATE finance_payables_vendors SET order_supplier_id=$2, updated_at=timezone('UTC',clock_timestamp()) \
-                         WHERE id=$1 RETURNING to_jsonb(finance_payables_vendors)",
-                        &[&id, &registered.supplier_id],
+            let company = registered.company_id;
+            tx.query_opt(
+                "SELECT id FROM companies WHERE tenant_id=$1 AND id=$2 FOR UPDATE",
+                &[&tenant, &company],
+            )
+            .await?;
+            let mut changes = link(
+                tx,
+                tenant,
+                company,
+                &registered.party_kind,
+                registered.party_id,
+                registered.supplier_id,
+            )
+            .await?;
+            // The upgrade refresh carries only identity. It must never rewind
+            // newer order quantities or fill a different company's lines.
+            if let (Some(order), Some(supplier)) = (registered.order_id, registered.supplier_id) {
+                let rows = tx.query(
+                    "WITH prior AS MATERIALIZED (
+                       SELECT id,to_jsonb(l) AS before FROM finance_payables_order_lines l
+                       WHERE tenant_id=$1 AND company_id=$2 AND order_id=$3 AND supplier_id IS NULL
+                     )
+                     UPDATE finance_payables_order_lines l SET supplier_id=$4,updated_at=timezone('UTC',clock_timestamp())
+                     FROM prior WHERE l.tenant_id=$1 AND l.company_id=$2 AND l.id=prior.id
+                     RETURNING l.id,prior.before,to_jsonb(l)", &[&tenant,&company,&order,&supplier]).await?;
+                changes.extend(rows.iter().map(|row| {
+                    crate::store::update_change(
+                        crate::store::Table::OrderLines,
+                        row.get(0),
+                        row.get(1),
+                        row.get(2),
                     )
-                    .await?
-                    .get(0);
-                return Ok(vec![Change {
-                    kind: "finance.payables.vendor".into(),
-                    id,
-                    old,
-                    new,
-                }]);
+                }));
             }
-            let row = tx
-                .query_one(
-                    "INSERT INTO finance_payables_vendors(tenant_id,company_id,record_kind,record_id,order_supplier_id,payment_terms_days,active,inserted_at,updated_at) \
-                     VALUES($1,$2,$3,$4,$5,0,true,timezone('UTC',clock_timestamp()),timezone('UTC',clock_timestamp())) \
-                     RETURNING id, to_jsonb(finance_payables_vendors)",
-                    &[
-                        &tenant,
-                        &registered.company_id,
-                        &registered.party_kind,
-                        &record_id,
-                        &registered.supplier_id,
-                    ],
-                )
-                .await?;
-            let id: i64 = row.get(0);
-            let new: Value = row.get(1);
-            Ok(vec![Change {
-                kind: "finance.payables.vendor".into(),
-                id,
-                old: json!({}),
-                new,
-            }])
+            Ok(changes)
         })
     }
+}
+
+/// Called with the company lock by both registration and order snapshots.
+pub(crate) async fn link(
+    tx: &Transaction<'_>,
+    tenant: i64,
+    company: i64,
+    kind: &str,
+    party: i64,
+    supplier: Option<i64>,
+) -> bilibi_database::Result<Vec<Change>> {
+    if !matches!(kind, "company" | "person") || party <= 0 {
+        return Err(Error::Invalid);
+    }
+    let record_id = party.to_string();
+    let existing = tx
+        .query_opt(
+            "SELECT id, order_supplier_id, to_jsonb(v) FROM finance_payables_vendors v \
+             WHERE tenant_id=$1 AND company_id=$2 AND record_kind=$3 AND record_id=$4",
+            &[&tenant, &company, &kind, &record_id],
+        )
+        .await?;
+    if let Some(existing) = existing {
+        let (id, linked, old): (i64, Option<i64>, Value) =
+            (existing.get(0), existing.get(1), existing.get(2));
+        if supplier.is_none() || linked == supplier {
+            return Ok(Vec::new());
+        }
+        let new: Value = tx
+            .query_one(
+                "UPDATE finance_payables_vendors SET order_supplier_id=$2,
+                 updated_at=timezone('UTC',clock_timestamp())
+                 WHERE id=$1 AND tenant_id=$3 AND company_id=$4
+                 RETURNING to_jsonb(finance_payables_vendors)",
+                &[&id, &supplier, &tenant, &company],
+            )
+            .await?
+            .get(0);
+        return Ok(vec![Change {
+            kind: "finance.payables.vendor".into(),
+            id,
+            old,
+            new,
+        }]);
+    }
+    let row = tx
+        .query_one(
+            "INSERT INTO finance_payables_vendors(tenant_id,company_id,record_kind,record_id,
+             order_supplier_id,payment_terms_days,active,inserted_at,updated_at)
+             VALUES($1,$2,$3,$4,$5,0,true,timezone('UTC',clock_timestamp()),timezone('UTC',clock_timestamp()))
+             RETURNING id, to_jsonb(finance_payables_vendors)",
+            &[&tenant, &company, &kind, &record_id, &supplier],
+        )
+        .await?;
+    Ok(vec![Change {
+        kind: "finance.payables.vendor".into(),
+        id: row.get(0),
+        old: json!({}),
+        new: row.get(1),
+    }])
 }

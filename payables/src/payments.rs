@@ -66,6 +66,7 @@ pub struct PaymentRequest {
     pub description: Option<String>,
     pub allocations: Vec<Allocation>,
     pub already_paid: bool,
+    pub needs_paid_review: bool,
     pub submitted_by_user_id: i64,
     pub submitted_by_impersonator_id: Option<i64>,
     pub submitted_at: String,
@@ -234,6 +235,7 @@ impl Payables {
         )
         .await?;
         value["already_paid"] = json!(input.already_paid);
+        value["needs_paid_review"] = json!(false);
         value["submitted_by_user_id"] = json!(s.user());
         value["submitted_by_impersonator_id"] = json!(s.impersonator().map(|p| p.user()));
         let allocations = input.allocations.clone();
@@ -292,7 +294,7 @@ impl Payables {
             if p.reversed_by_payment_id.is_some() {
                 return Err(PayablesError::AlreadyReversed);
             }
-            if already_paid {
+            if already_paid || r.needs_paid_review {
                 crate::payment_batch_store::ensure_payment_reversible(
                     c,
                     s.tenant(),
@@ -316,7 +318,7 @@ impl Payables {
         let current = self
             .prepare_set_payment_already_paid(tx.sql(), s, company, id, already_paid)
             .await?;
-        if current.already_paid == already_paid {
+        if current.already_paid == already_paid && !current.needs_paid_review {
             return Ok(current);
         }
         let tenant = s.tenant();
@@ -324,7 +326,7 @@ impl Payables {
             Box::pin(async move {
                 let before = store::raw(sql, Table::Requests, tenant, company, id).await?;
                 sql.execute(
-                    "UPDATE finance_payables_payment_requests SET already_paid=$4 \
+                    "UPDATE finance_payables_payment_requests SET already_paid=$4, needs_paid_review=false \
                      WHERE tenant_id=$1 AND company_id=$2 AND id=$3",
                     &[&tenant, &company, &id, &already_paid],
                 )
@@ -639,6 +641,10 @@ impl Payables {
                 if b.document_type != "bill" || b.status != "posted" {
                     return Err(invalid("document_id", "is not a posted bill"));
                 }
+                orders::check_bill(c, s.tenant(), company, &b).await.map_err(|e| match e {
+                    PayablesError::Invalid(_) => invalid("document_id", "Check the supplier on this bill against the purchase order before paying."),
+                    other => other,
+                })?;
                 if b.party.key != key {
                     return Err(invalid(
                         "document_id",
@@ -1084,7 +1090,7 @@ pub(crate) async fn request(
     company: i64,
     id: i64,
 ) -> Result<PaymentRequest> {
-    let r=c.query_opt("SELECT request_number,payment_date::text,party_key,party_name,paid_from_account_id,amount,currency_code,book_currency_code,exchange_rate,functional_amount,reference,description,submitted_by_user_id,submitted_by_impersonator_id,submitted_at::text,already_paid FROM finance_payables_payment_requests WHERE tenant_id=$1 AND company_id=$2 AND id=$3",&[&tenant,&company,&id]).await?.ok_or(PayablesError::PaymentRequestNotFound)?;
+    let r=c.query_opt("SELECT request_number,payment_date::text,party_key,party_name,paid_from_account_id,amount,currency_code,book_currency_code,exchange_rate,functional_amount,reference,description,submitted_by_user_id,submitted_by_impersonator_id,submitted_at::text,already_paid,needs_paid_review FROM finance_payables_payment_requests WHERE tenant_id=$1 AND company_id=$2 AND id=$3",&[&tenant,&company,&id]).await?.ok_or(PayablesError::PaymentRequestNotFound)?;
     let decision=c.query_opt("SELECT event,reason,payment_id,actor_user_id,actor_impersonator_id,occurred_at::text FROM finance_payables_payment_request_events WHERE tenant_id=$1 AND company_id=$2 AND request_id=$3",&[&tenant,&company,&id]).await?.map(|e|PaymentDecision {event:e.get(0),reason:e.get(1),payment_id:e.get(2),actor_user_id:e.get(3),actor_impersonator_id:e.get(4),occurred_at:e.get(5)});
     Ok(PaymentRequest {
         id,
@@ -1106,6 +1112,7 @@ pub(crate) async fn request(
         submitted_by_impersonator_id: r.get(13),
         submitted_at: r.get(14),
         already_paid: r.get(15),
+        needs_paid_review: r.get(16),
         status: decision.as_ref().map_or("submitted", |e| &e.event).into(),
         decision,
         allocations: allocations(c, tenant, company, id, true).await?,

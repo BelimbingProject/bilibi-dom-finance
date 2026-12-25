@@ -18,19 +18,38 @@ impl Walkthrough<'_> {
         Ok(answer["records"].as_array().unwrap().clone())
     }
 
-    /// `supplier` is the order source's; `stranger` is a vendor of ours it
-    /// does not know.
-    pub(super) async fn choosing(&mut self, supplier: i64, stranger: i64) -> Result<()> {
-        let vendor: i64 = self
-            .db
-            .get()
-            .await?
-            .query_one(
-                "SELECT id FROM finance_payables_vendors WHERE tenant_id=1 AND company_id=$1 AND order_supplier_id=$2",
-                &[&COMPANY, &supplier],
-            )
-            .await?
-            .get(0);
+    pub(super) async fn finance_first(&mut self, vendor: i64, stranger: i64) -> Result<()> {
+        let list = read_op(
+            self.db,
+            self.services,
+            self.manager,
+            "supply_chain.purchasing.supplier.list",
+            json!({"company_id":COMPANY}),
+        )
+        .await?;
+        let supplier = list["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| {
+                v["code"]
+                    .as_str()
+                    .is_some_and(|code| code.eq_ignore_ascii_case("RET-VEN-1"))
+            })
+            .ok_or("Finance supplier missing in Purchasing")?["id"]
+            .as_i64()
+            .unwrap();
+        self.choosing(supplier, vendor, stranger).await?;
+        println!("PASS supplier first recorded by Finance matches through the order snapshot");
+        Ok(())
+    }
+
+    pub(super) async fn choosing(
+        &mut self,
+        supplier: i64,
+        vendor: i64,
+        stranger: i64,
+    ) -> Result<()> {
         let po = write(
             self.db,
             self.services,
@@ -89,7 +108,24 @@ impl Walkthrough<'_> {
 
         // A draft is waiting, so nothing is left; correcting it leaves it out.
         let line = json!({"description": "Copper Pipe", "account_id": self.account_id, "amount": "75.00", "order_line_id": pipe, "quantity": "6"});
-        let typed = json!({"company_id": COMPANY, "vendor_id": vendor, "party_document_number": "TYPED-1", "document_date": "2026-12-20", "lines": [line]});
+        let typed = json!({"company_id": COMPANY, "vendor_id": vendor, "party_document_number": format!("TYPED-{order}-1"), "document_date": "2026-12-20", "lines": [line]});
+        let mut wrong = typed.clone();
+        wrong["vendor_id"] = json!(stranger);
+        let refusal = write(
+            self.db,
+            self.services,
+            self.manager,
+            "finance.payables.bill.create",
+            wrong,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            refusal
+                .to_string()
+                .contains("Choose an order for the supplier"),
+            "{refusal}"
+        );
         let first = write(
             self.db,
             self.services,
@@ -106,6 +142,43 @@ impl Walkthrough<'_> {
         let correcting = json!({"order_line_ids": [pipe], "except_document_id": first});
         assert_eq!(self.offered(correcting).await?[0]["quantity_left"], "6");
 
+        // Simulate a saved draft whose supplier link no longer matches, then
+        // an upgrade with neither half of the link retained by migration 022.
+        let sql = "UPDATE finance_payables_order_lines SET supplier_id=$3 WHERE tenant_id=1 AND company_id=$1 AND order_id=$2";
+        self.db
+            .get()
+            .await?
+            .execute(sql, &[&COMPANY, &order, &(supplier + 1000000)])
+            .await?;
+        assert!(self.offered(of_order.clone()).await?.is_empty());
+        let refusal = self
+            .payables
+            .approve_document(self.db, self.admin, COMPANY, first)
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            refusal,
+            bilibi_finance_payables::PayablesError::Invalid(_)
+        ));
+        self.db
+            .get()
+            .await?
+            .execute(sql, &[&COMPANY, &order, &Option::<i64>::None])
+            .await?;
+        self.db.get().await?.execute("UPDATE finance_payables_vendors SET order_supplier_id=NULL WHERE tenant_id=1 AND company_id=$1 AND id=$2",&[&COMPANY,&vendor]).await?;
+        assert!(self.offered(of_order.clone()).await?.is_empty());
+        write(
+            self.db,
+            self.services,
+            self.manager,
+            "supply_chain.purchasing.order.refresh_suppliers",
+            json!({"company_id":COMPANY}),
+        )
+        .await?;
+        drain_events(self.pool, self.db, self.services, self.admin).await?;
+        assert_eq!(self.offered(of_order).await?.len(), 2);
+        println!("PASS wrong supplier refused, saved draft checked again, missing links restored by Purchasing");
+
         let posted = self
             .payables
             .approve_document(self.db, self.admin, COMPANY, first)
@@ -115,7 +188,7 @@ impl Walkthrough<'_> {
 
         // The same goods on a second invoice number: recorded, never posted.
         let mut twice = typed;
-        twice["party_document_number"] = json!("TYPED-2");
+        twice["party_document_number"] = json!(format!("TYPED-{order}-2"));
         let second = write(
             self.db,
             self.services,
@@ -142,6 +215,26 @@ impl Walkthrough<'_> {
             .map(|e| e.code.as_str())
             .collect();
         assert!(codes.contains(&"quantity_exceeds_received"), "{codes:?}");
+        // On the Finance-first pass, both vendors have a real supplier ID.
+        // Recreate an old cross-supplier bill without rewriting its history.
+        if let Some(other) = self.db.get().await?.query_one(
+            "SELECT order_supplier_id FROM finance_payables_vendors WHERE tenant_id=1 AND company_id=$1 AND id=$2",
+            &[&COMPANY, &stranger],
+        ).await?.get::<_, Option<i64>>(0) {
+            self.db.get().await?.execute(sql, &[&COMPANY,&order,&other]).await?;
+            assert!(matches!(
+                self.payables.post_document(self.db,self.manager,COMPANY,second).await,
+                Err(bilibi_finance_payables::PayablesError::Invalid(_))
+            ));
+            let issues = self.db.get().await?.query(
+                "SELECT document_id FROM finance_payables_bill_supplier_issues
+                 WHERE tenant_id=1 AND company_id=$1 AND order_id=$2 ORDER BY document_id",
+                &[&COMPANY,&order]
+            ).await?;
+            assert_eq!(issues.iter().map(|r| r.get::<_,i64>(0)).collect::<Vec<_>>(), vec![first,second]);
+            self.db.get().await?.execute(sql, &[&COMPANY,&order,&supplier]).await?;
+            println!("PASS posting rechecks supplier ownership on a held bill and reports both affected bills");
+        }
         println!("PASS the same 6 billed again on another invoice is held: {codes:?}");
         Ok(())
     }
