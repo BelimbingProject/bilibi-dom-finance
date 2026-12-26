@@ -36,7 +36,8 @@ pub const MANAGE_DUTY_SEPARATION: &str = "finance.ledger.duty-separation.manage"
 pub const MANAGE_CONTROLLED_BOOKKEEPING: &str = "finance.ledger.controlled-bookkeeping.manage";
 /// Records an independent review of an entry recorded late.
 pub const REVIEW_LATE_RECORDINGS: &str = "finance.ledger.late-recordings.review";
-/// Submits a manual journal for approval.
+/// Submits a manual journal, posting it when no Manual journals rule is
+/// published and otherwise leaving it for approval.
 pub const SUBMIT_JOURNALS: &str = "finance.ledger.journals.submit";
 /// Approves (posting it) or rejects a submitted journal.
 pub const APPROVE_JOURNALS: &str = "finance.ledger.journals.approve";

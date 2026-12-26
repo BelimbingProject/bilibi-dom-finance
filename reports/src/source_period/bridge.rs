@@ -1,6 +1,6 @@
 //! The year-to-date bridge: the retained monthly source movements of each
 //! income and expense account, added up from the conversion fiscal year's
-//! start to cut-off, beside that account's line in the approved opening
+//! start to cut-off, beside that account's line in the posted opening
 //! journal. The opening journal posts year-to-date balances on the
 //! conversion date, so the two should agree; a difference is shown, never
 //! netted away, and the accountant explains it. The bridge reads retained

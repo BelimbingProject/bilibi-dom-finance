@@ -4,7 +4,8 @@
 //! or pastes a spreadsheet range into (`paste`, with the bank statement
 //! import's column step). Submitting sends the grid through
 //! `finance.ledger.opening_balances.submit`, the contract agents call, so the
-//! same validation and the separate approval apply. Steps 2 to 4 (unpaid
+//! same validation applies: it posts directly when no Manual journals rule is
+//! published, and waits for approval when one is. Steps 2 to 4 (unpaid
 //! invoices, unpaid bills, assets) are a checklist on the same page: each says
 //! what it waits for, and once the balances journal is posted links to the
 //! owner's own import. The page only links there; whether one was imported is

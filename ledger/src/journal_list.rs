@@ -4,7 +4,8 @@ use bilibi_database::Result;
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
 
-/// Approved journals are represented by their entry, so each posting appears once.
+/// Approved and directly posted journals are represented by their entry, so
+/// each posting appears once.
 pub(crate) async fn list(
     client: &dyn OperationClient,
     tenant: i64,

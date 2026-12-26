@@ -1,6 +1,7 @@
 //! Manual journals (Bilimbi `Ledger.Journal`, `Ledger.JournalLine` and
-//! `Ledger.JournalEvent`): an entry submitted for approval, kept with its
-//! lines until one event decides it. Its lines obey the rules of the entry it
+//! `Ledger.JournalEvent`): posted in the same transaction when no Manual
+//! journals rule is published, or submitted for approval when one is, and kept
+//! with its lines until one event decides it. Its lines obey the rules of the entry it
 //! becomes, so submission validates it as `entries::validate` does. The
 //! database numbers and stamps a journal and its event, refuses a line added
 //! after submission, an unbalanced journal at commit, and a second decision.

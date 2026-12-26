@@ -1,13 +1,14 @@
 //! Staged opening balances: a trial balance too long for one call (a company
 //! that splits its balances by account and analytical dimension can need
 //! thousands of rows) is kept as immutable source batches of up to 500 rows,
-//! checked as a whole and submitted once through the same approval journal as a
-//! small import. A batch is never edited: an identical retry is a no-op, and a
-//! discard is its own record that retires the source reference, so the audit
-//! trail keeps what was staged.
+//! checked as a whole and submitted once through the same opening journal as a
+//! small import: posted directly when no Manual journals rule is published, or
+//! left for approval when one is. A batch is never edited: an identical retry
+//! is a no-op, and a discard is its own record that retires the source
+//! reference, so the audit trail keeps what was staged.
 //!
-//! Whoever submits must have staged every batch, so the person who approves
-//! stays independent of everyone who prepared the source.
+//! Whoever submits must have staged every batch, so when a rule is published
+//! the person who approves stays independent of everyone who prepared the source.
 use crate::{
     books, opening, opening_csv, Journal, Ledger, LedgerError, OpeningBalances, Result,
     SUBMIT_JOURNALS, VIEW,
@@ -537,8 +538,9 @@ impl Ledger {
             .ok_or_else(|| bilibi_database::Error::Internal.into())
     }
 
-    /// Submit a staged source as one opening journal for approval, or return
-    /// the journal an identical earlier submission recorded.
+    /// Submit a staged source as one opening journal, posting it directly when
+    /// no Manual journals rule is published and otherwise leaving it for
+    /// approval, or return the journal an identical earlier submission recorded.
     pub async fn submit_staged_opening_balances(
         &self,
         db: &mut Db,
