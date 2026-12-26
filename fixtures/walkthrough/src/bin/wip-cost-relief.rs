@@ -6,39 +6,40 @@
 //!   to COGS, unmapped hold guard, period-close refusal until mapped, and exact
 //!   zero remaining WIP balance
 //! - Deduplication by `(tenant_id, company_id, movement_id)` across identical
-//!   and distinct event keys, company scoping, conflict refusal, and SQL
-//!   immutability triggers
+//!   and distinct event keys, company scoping, conflict refusal (including
+//!   source-link discrepancies), `effective_date` vs `period` mismatch refusal,
+//!   sub-minor-unit `precision_mismatch` hold guard, and SQL immutability
+//!   triggers
 //! - Sales-linked custom job: proportional partial delivery, positive-delta
 //!   sales return reversal, short-delivered `order_ended` close, and later
 //!   upward and downward `cost_adjustment` revaluations
-//! - Per-job and per-currency reconciliation against Factory's append-only
-//!   relief history (`preview_wip_relief_reconciliation`, `reconcile_wip_reliefs`,
-//!   and `finance.ledger.inventory.wip_relief.reconcile`), including entries
-//!   beyond `base/events` retention, partial/conflicting history refusals,
-//!   unreversed manual GL workaround detection, and idempotent post-reconcile
-//!   event replay
-//! - Combined `/finance/ledger/inventory` and batch drill-down UI rendering and
-//!   `wip_relief_event` Auditor Pack evidence export
+//! - Normal `base/events` replay (`Events::replay` + `Executor` delivery) of
+//!   retained pre-mount `wip_cost_posted` events, posting once and refusing to
+//!   duplicate on a second replay
+//! - Tagged `StagedCostEvent` read contract shape (without synthetic inventory
+//!   fields), exact `wip_relief_event` Auditor Pack evidence rows, and live
+//!   `/finance/ledger/inventory` and batch drill-down HTML assertions
 use bilibi_agent_api::page::PageContracts;
 use bilibi_authz::SystemScope;
-use bilibi_base::events::{Event, Subscriber, SUBSCRIBERS};
+use bilibi_base::events::{
+    Event, Events, ReplayFrom, Subscriber, SERVICE as EVENTS_SERVICE, SUBSCRIBERS,
+};
 use bilibi_database::Error;
 use bilibi_finance_ledger::{
-    AccountType, FactoryWipReliefInput, InventoryAccountRole, InventoryCounterpartRole, Ledger,
-    LedgerError, Money, NewAccount, NewEntry, NewInventoryMapping, NewLine, PostOptions, Reversal,
-    WipReliefEventQuery, WipReliefReconciliationOptions, WIP_COST_POSTED_EVENT,
-    WIP_COST_SUBSCRIBER,
+    AccountType, InventoryAccountRole, InventoryCounterpartRole, Ledger, LedgerError, NewAccount,
+    NewInventoryMapping, WipReliefEventQuery, WIP_COST_POSTED_EVENT, WIP_COST_SUBSCRIBER,
 };
 use bilibi_finance_walkthrough_fixture::{
     commit_write_operation, install, preview_write_operation, sign_in, without_step_up, COMPANY,
     PASSWORD,
 };
+use bilibi_queue::Executor;
 use bilibi_tenancy::Scope;
 use bilibi_ui::page::{LiveInput, LiveRequest, PageRequest, PageService};
 use jiff::civil::date;
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
-use std::{collections::HashMap, str::FromStr};
+use std::{collections::HashMap, str::FromStr, time::Duration};
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
@@ -219,7 +220,9 @@ async fn main() -> Outcome<()> {
 
     let manager = sign_in(db, services, 1, 1).await?;
     let viewer = sign_in(db, services, 1, 2).await?;
+    let admin = sign_in(db, services, 1, 4).await?;
     let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
+    let events = services.get::<Events>(EVENTS_SERVICE)?;
 
     println!("== 1. Distinct subscribers & inventory role accounts");
     let catalog = services.catalog()?;
@@ -436,7 +439,7 @@ async fn main() -> Outcome<()> {
         Decimal::from_str("400.00")?
     );
 
-    println!("== 3. Deduplication by (tenant, company, movement_id), conflict refusal & SQL immutability");
+    println!("== 3. Deduplication, source-link conflict checks, date/period & precision guards, and SQL immutability");
     // Same event key redelivery -> idempotent 0 changes.
     let dup_same_key = deliver_event(
         db,
@@ -466,7 +469,7 @@ async fn main() -> Outcome<()> {
     .await?;
     assert_eq!(dup_same_key, 0);
 
-    // Distinct event key carrying the same (tenant, company, movement_id) -> deduplicated 0 changes.
+    // Distinct event key carrying identical (tenant, company, movement_id) and source links -> 0 changes.
     let dup_diff_key = deliver_event(
         db,
         wip_sub,
@@ -496,14 +499,14 @@ async fn main() -> Outcome<()> {
     assert_eq!(dup_diff_key, 0);
 
     // Conflicting amount under same movement_id -> Error::Conflict.
-    let conflict = deliver_event(
+    let conflict_amount = deliver_event(
         db,
         wip_sub,
         &sys_scope,
         6,
         WIP_COST_POSTED_EVENT,
         &format!("production_order:{COMPANY}:101"),
-        "wip_relief:1:conflict",
+        "wip_relief:1:conflict-amount",
         wip_relief_payload(
             COMPANY,
             1,
@@ -522,14 +525,121 @@ async fn main() -> Outcome<()> {
         ),
     )
     .await;
-    assert!(matches!(conflict, Err(Error::Conflict)));
+    assert!(matches!(conflict_amount, Err(Error::Conflict)));
+
+    // Conflicting source-link metadata (sales_order_id / delivery_id) with identical amount -> Error::Conflict.
+    let conflict_links = deliver_event(
+        db,
+        wip_sub,
+        &sys_scope,
+        7,
+        WIP_COST_POSTED_EVENT,
+        &format!("production_order:{COMPANY}:101"),
+        "wip_relief:1:conflict-links",
+        wip_relief_payload(
+            COMPANY,
+            1,
+            101,
+            "JOB-STANDALONE-01",
+            "order_ended",
+            "-400.00",
+            "400.00",
+            "MYR",
+            "2026-02-06",
+            "2026-02",
+            Some(9999),
+            Some(1),
+            Some(777),
+            None,
+        ),
+    )
+    .await;
+    assert!(matches!(conflict_links, Err(Error::Conflict)));
+
+    // effective_date year-month disagreeing with period -> Error::Invalid.
+    let date_period_mismatch = deliver_event(
+        db,
+        wip_sub,
+        &sys_scope,
+        8,
+        WIP_COST_POSTED_EVENT,
+        &format!("production_order:{COMPANY}:101"),
+        "wip_relief:98:bad-period",
+        wip_relief_payload(
+            COMPANY,
+            98,
+            101,
+            "JOB-STANDALONE-01",
+            "order_ended",
+            "-15.00",
+            "15.00",
+            "MYR",
+            "2026-01-31",
+            "2026-02",
+            None,
+            None,
+            None,
+            None,
+        ),
+    )
+    .await;
+    assert!(matches!(date_period_mismatch, Err(Error::Invalid)));
+
+    // Sub-minor-unit WIP relief amount (-10.005 on a 2-decimal MYR book) stages cleanly
+    // and is held as precision_mismatch rather than rounding differently by batch cadence.
+    let sub_minor_staged = deliver_event(
+        db,
+        wip_sub,
+        &sys_scope,
+        9,
+        WIP_COST_POSTED_EVENT,
+        &format!("production_order:{COMPANY}:199"),
+        "wip_relief:99",
+        wip_relief_payload(
+            COMPANY,
+            99,
+            199,
+            "JOB-SUBMINOR-99",
+            "cost_adjustment",
+            "-10.005",
+            "10.005",
+            "MYR",
+            "2026-03-10",
+            "2026-03",
+            None,
+            None,
+            None,
+            None,
+        ),
+    )
+    .await?;
+    assert_eq!(sub_minor_staged, 1);
+    let mar_post = ledger
+        .post_inventory_events(db, &manager, COMPANY, Some("2026-03"))
+        .await?;
+    assert_eq!(mar_post.posted_events, 0);
+    assert_eq!(mar_post.held_events, 1);
+    let mar_held = ledger
+        .list_wip_relief_events(
+            db,
+            &viewer,
+            COMPANY,
+            &WipReliefEventQuery {
+                period: Some("2026-03".into()),
+                ..WipReliefEventQuery::default()
+            },
+        )
+        .await?;
+    assert_eq!(mar_held.len(), 1);
+    assert_eq!(mar_held[0].status, "held");
+    assert_eq!(mar_held[0].hold_code.as_deref(), Some("precision_mismatch"));
 
     // Different company in same tenant with its own movement wip_relief:1 and distinct event_key -> stages cleanly.
     let other_company_stage = deliver_event(
         db,
         wip_sub,
         &sys_scope,
-        7,
+        10,
         WIP_COST_POSTED_EVENT,
         &format!("production_order:{COMPANY_TWO}:101"),
         &format!("company:{COMPANY_TWO}:wip_relief:1"),
@@ -556,7 +666,15 @@ async fn main() -> Outcome<()> {
     // PostgreSQL freeze trigger refuses UPDATE and DELETE on posted WIP relief rows.
     {
         let staged = ledger
-            .list_wip_relief_events(db, &viewer, COMPANY, &WipReliefEventQuery::default())
+            .list_wip_relief_events(
+                db,
+                &viewer,
+                COMPANY,
+                &WipReliefEventQuery {
+                    order_id: Some(101),
+                    ..WipReliefEventQuery::default()
+                },
+            )
             .await?;
         assert_eq!(staged.len(), 1);
         let posted_id = staged[0].id;
@@ -583,7 +701,7 @@ async fn main() -> Outcome<()> {
         db,
         inv_sub,
         &sys_scope,
-        10,
+        11,
         "factory/inventory.cost_posted",
         &format!("material:{COMPANY}:501"),
         "cost_entry:10",
@@ -605,7 +723,7 @@ async fn main() -> Outcome<()> {
         db,
         wip_sub,
         &sys_scope,
-        11,
+        12,
         WIP_COST_POSTED_EVENT,
         &format!("production_order:{COMPANY}:202"),
         "wip_relief:2",
@@ -644,7 +762,7 @@ async fn main() -> Outcome<()> {
         db,
         wip_sub,
         &sys_scope,
-        12,
+        13,
         WIP_COST_POSTED_EVENT,
         &format!("production_order:{COMPANY}:202"),
         "wip_relief:3",
@@ -683,7 +801,7 @@ async fn main() -> Outcome<()> {
         db,
         wip_sub,
         &sys_scope,
-        13,
+        14,
         WIP_COST_POSTED_EVENT,
         &format!("production_order:{COMPANY}:202"),
         "wip_relief:4",
@@ -722,7 +840,7 @@ async fn main() -> Outcome<()> {
         db,
         inv_sub,
         &sys_scope,
-        14,
+        15,
         "factory/inventory.cost_posted",
         &format!("material:{COMPANY}:501"),
         "cost_entry:14",
@@ -743,7 +861,7 @@ async fn main() -> Outcome<()> {
         db,
         wip_sub,
         &sys_scope,
-        15,
+        16,
         WIP_COST_POSTED_EVENT,
         &format!("production_order:{COMPANY}:202"),
         "wip_relief:5",
@@ -769,7 +887,7 @@ async fn main() -> Outcome<()> {
         db,
         inv_sub,
         &sys_scope,
-        16,
+        17,
         "factory/inventory.cost_posted",
         &format!("material:{COMPANY}:501"),
         "cost_entry:16",
@@ -790,7 +908,7 @@ async fn main() -> Outcome<()> {
         db,
         wip_sub,
         &sys_scope,
-        17,
+        18,
         WIP_COST_POSTED_EVENT,
         &format!("production_order:{COMPANY}:202"),
         "wip_relief:6",
@@ -824,9 +942,13 @@ async fn main() -> Outcome<()> {
         Decimal::from_str("670.00")?
     );
 
-    println!("== 5. Beyond-retention job & currency reconciliation (partial refusal, manual GL guard, gap post, replay)");
-    // JOB-LEGACY-03 (order_id 303): 300.00 drawn into WIP; wip_relief:10 (120.00) arrived & posted,
-    // while wip_relief:11 (180.00) was pruned beyond event retention before finance/ledger.wip_costs existed.
+    // February 2026 has 0 held events -> period close succeeds cleanly!
+    ledger
+        .close_period(db, &manager, COMPANY, feb_period.id, None)
+        .await?;
+
+    println!("== 5. Normal base/events replay of retained pre-mount wip_cost_posted events");
+    // Draw 300.00 of raw material into WIP in April 2026 for JOB-RETAINED-03 (order_id 303).
     deliver_event(
         db,
         inv_sub,
@@ -837,214 +959,151 @@ async fn main() -> Outcome<()> {
         "cost_entry:20",
         inv_cost_payload(
             20,
-            "mov-draw-legacy",
+            "mov-draw-retained",
             "production_consumption",
             "RM-ALLOY-01",
             "-300.000000000000",
-            "2026-03-02",
-            "2026-03",
+            "2026-04-02",
+            "2026-04",
             "raw_material",
             "work_in_progress",
         ),
     )
     .await?;
-    deliver_event(
-        db,
-        wip_sub,
-        &sys_scope,
-        21,
-        WIP_COST_POSTED_EVENT,
-        &format!("production_order:{COMPANY}:303"),
-        "wip_relief:10",
-        wip_relief_payload(
-            COMPANY,
-            10,
-            303,
-            "JOB-LEGACY-03",
-            "delivery",
-            "-120.00",
-            "120.00",
-            "MYR",
-            "2026-03-03",
-            "2026-03",
-            Some(6001),
-            Some(1),
-            Some(901),
-            None,
-        ),
-    )
-    .await?;
     ledger
-        .post_inventory_events(db, &manager, COMPANY, Some("2026-03"))
+        .post_inventory_events(db, &manager, COMPANY, Some("2026-04"))
         .await?;
     assert_eq!(
         account_debit_minus_credit(&ledger, db, &viewer, acc_wip).await?,
-        Decimal::from_str("180.00")?
+        Decimal::from_str("300.00")?
     );
 
-    let entry_10 = FactoryWipReliefInput {
-        wip_relief_id: 10,
-        movement_id: None,
-        order_id: 303,
-        order_code: "JOB-LEGACY-03".into(),
-        sales_order_id: Some(6001),
-        sales_order_number: None,
-        sales_order_line_number: Some(1),
-        delivery_id: None,
-        return_id: None,
-        reason: "delivery".into(),
-        currency_code: "MYR".into(),
-        relieved_amount: "120.00".into(),
-        amount: None,
-        effective_date: "2026-03-03".into(),
-        period: "2026-03".into(),
-        cost_center: None,
+    // Simulate a retained domain event recorded in base_events before finance/ledger.wip_costs
+    // was mounted (present in base_events with no delivery row for finance/ledger.wip_costs).
+    let retained_payload = wip_relief_payload(
+        COMPANY,
+        10,
+        303,
+        "JOB-RETAINED-03",
+        "delivery",
+        "-300.00",
+        "300.00",
+        "MYR",
+        "2026-04-03",
+        "2026-04",
+        Some(6001),
+        Some(1),
+        Some(901),
+        None,
+    );
+    let retained_event_id: i64 = {
+        let client = db.get().await?;
+        let subject = format!("production_order:{COMPANY}:303");
+        client
+            .query_one(
+                "INSERT INTO base_events (
+                   tenant_id, publisher, name, version, subject, event_key, payload, trace_id
+                 ) VALUES (
+                   1, 'factory/production_execution', $1, 1, $2, 'wip_relief:10', $3, 'retained-pre-mount'
+                 ) RETURNING id",
+                &[&WIP_COST_POSTED_EVENT, &subject, &retained_payload],
+            )
+            .await?
+            .get(0)
     };
-    let entry_11 = FactoryWipReliefInput {
-        wip_relief_id: 11,
-        movement_id: Some("wip_relief:11".into()),
-        order_id: 303,
-        order_code: "JOB-LEGACY-03".into(),
-        sales_order_id: Some(6001),
-        sales_order_number: Some("SO-6001".into()),
-        sales_order_line_number: Some(1),
-        delivery_id: None,
-        return_id: None,
-        reason: "order_ended".into(),
-        currency_code: "MYR".into(),
-        relieved_amount: "180.00".into(),
-        amount: Some("-180.00".into()),
-        effective_date: "2026-03-04".into(),
-        period: "2026-03".into(),
-        cost_center: None,
-    };
+    db.release();
 
-    // Refusal 1: partial history omitting existing wip_relief:10 for (303, MYR).
-    let partial_err = ledger
-        .preview_wip_relief_reconciliation(
-            db,
-            &viewer,
-            COMPANY,
-            std::slice::from_ref(&entry_11),
-            WipReliefReconciliationOptions::default(),
-        )
-        .await;
-    assert!(matches!(partial_err, Err(LedgerError::Invalid(_))));
+    // Events::subscriber_states detects the gap for finance/ledger.wip_costs.
+    {
+        let client = db.get_mut().await?;
+        let states = events.subscriber_states(&mut *client, &admin).await?;
+        let wip_state = states
+            .iter()
+            .find(|s| s.subscriber == WIP_COST_SUBSCRIBER)
+            .expect("wip_costs state");
+        assert!(wip_state.mounted);
+        assert_eq!(wip_state.missed, 1);
+        assert_eq!(wip_state.first_missed, Some(retained_event_id));
+    }
+    db.release();
 
-    // Refusal 2: conflicting relieved_amount for existing wip_relief:10.
-    let mut bad_10 = entry_10.clone();
-    bad_10.relieved_amount = "125.00".into();
-    let conflict_err = ledger
-        .preview_wip_relief_reconciliation(
+    // Replay retained events once through Events::replay and run Queue Executor to deliver.
+    let first_replay = events
+        .replay(
             db,
-            &viewer,
-            COMPANY,
-            &[bad_10, entry_11.clone()],
-            WipReliefReconciliationOptions::default(),
-        )
-        .await;
-    assert!(matches!(conflict_err, Err(LedgerError::Invalid(_))));
-
-    // Refusal 3: unreversed manual workaround GL entry touching mapped WIP/COGS accounts for JOB-LEGACY-03.
-    let manual_amount = Money::parse("180.00", installed.book.minor_units)?;
-    let manual_entry = ledger
-        .post_entry(
-            db,
-            &manager,
-            COMPANY,
-            &NewEntry {
-                entry_date: date(2026, 3, 4),
-                description: "Manual WIP relief workaround for JOB-LEGACY-03".into(),
-                reference: Some("JOB-LEGACY-03".into()),
-                lines: vec![
-                    NewLine::debit(acc_cogs, manual_amount),
-                    NewLine::credit(acc_wip, manual_amount),
-                ],
-            },
-            &PostOptions::default(),
+            &admin,
+            WIP_COST_SUBSCRIBER,
+            ReplayFrom::Event(retained_event_id),
+            100,
         )
         .await?;
-    let manual_overlap_err = ledger
-        .reconcile_wip_reliefs(
-            db,
-            &manager,
-            COMPANY,
-            &[entry_10.clone(), entry_11.clone()],
-            WipReliefReconciliationOptions::default(),
-        )
-        .await;
-    assert!(matches!(manual_overlap_err, Err(LedgerError::Invalid(_))));
+    assert_eq!(first_replay.created, 1);
+    assert_eq!(first_replay.pending, 1);
 
-    // Reverse the manual workaround entry; reconciliation now passes cleanly!
-    ledger
-        .reverse_entry(
-            db,
-            &manager,
-            COMPANY,
-            manual_entry.id,
-            &Reversal {
-                entry_date: date(2026, 3, 4),
-                description: "Reverse manual workaround before WIP relief reconciliation".into(),
-                reference: Some("REV-JOB-LEGACY-03".into()),
-            },
-        )
-        .await?;
+    let executor = Executor::from_services(
+        services,
+        &pool,
+        bilibi_queue::Config {
+            concurrency: 2,
+            poll_interval: Duration::from_millis(50),
+            lease_seconds: 30,
+            max_runtime: Duration::from_secs(30),
+        },
+    )?;
+    let (stop, shutdown) = tokio::sync::watch::channel(false);
+    let worker = tokio::spawn(executor.run(shutdown));
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let staged = ledger
+                .list_wip_relief_events(
+                    db,
+                    &viewer,
+                    COMPANY,
+                    &WipReliefEventQuery {
+                        order_id: Some(303),
+                        ..WipReliefEventQuery::default()
+                    },
+                )
+                .await?;
+            if !staged.is_empty() {
+                assert_eq!(staged.len(), 1);
+                assert_eq!(staged[0].base_event_id, retained_event_id);
+                assert_eq!(staged[0].order_code, "JOB-RETAINED-03");
+                assert_eq!(staged[0].delivery_id, Some(901));
+                assert_eq!(staged[0].status, "pending");
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        Ok::<(), Box<dyn std::error::Error>>(())
+    })
+    .await??;
+    let _ = stop.send(true);
+    let _ = worker.await;
 
-    // Include a USD entry on the same order to prove per-(order, currency) grouping & currency_mismatch hold.
-    let entry_12_usd = FactoryWipReliefInput {
-        wip_relief_id: 12,
-        movement_id: None,
-        order_id: 303,
-        order_code: "JOB-LEGACY-03".into(),
-        sales_order_id: None,
-        sales_order_number: None,
-        sales_order_line_number: None,
-        delivery_id: None,
-        return_id: None,
-        reason: "order_ended".into(),
-        currency_code: "USD".into(),
-        relieved_amount: "90.00".into(),
-        amount: None,
-        effective_date: "2026-03-04".into(),
-        period: "2026-03".into(),
-        cost_center: None,
-    };
-
-    let contracts = services.get::<PageContracts>(bilibi_agent_api::page::SERVICE)?;
-    let login = services
-        .get::<bilibi_core::user::UserService>("core/user.accounts")?
-        .login(db, "manager@example.test", PASSWORD)
-        .await?;
-    let reconcile_input = json!({
-        "company_id": COMPANY,
-        "post_ready": true,
-        "entries": [entry_10, entry_11, entry_12_usd],
-    });
-    let plan = preview_write_operation(
+    // Post April 2026 via the reviewed finance.ledger.inventory.post contract -> WIP = 0.00, COGS = 970.00.
+    let post_input = json!({"company_id": COMPANY, "period": "2026-04"});
+    let post_plan = preview_write_operation(
         db,
         services,
         &manager,
-        "finance.ledger.inventory.wip_relief.reconcile",
-        &reconcile_input,
+        "finance.ledger.inventory.post",
+        &post_input,
     )
     .await?;
-    assert_eq!(plan["valid"], true, "reconcile preview failed: {plan}");
-    let committed = commit_write_operation(
+    assert_eq!(post_plan["valid"], true, "post preview failed: {post_plan}");
+    let post_committed = commit_write_operation(
         db,
         services,
         &manager,
-        "finance.ledger.inventory.wip_relief.reconcile",
-        &reconcile_input,
+        "finance.ledger.inventory.post",
+        &post_input,
     )
     .await?;
-    let rec_res = &committed["result"]["record"];
     assert_eq!(
-        rec_res["staged_event_ids"].as_array().map(Vec::len),
-        Some(2)
+        post_committed["result"]["record"]["posted_events"].as_i64(),
+        Some(1)
     );
-    assert_eq!(rec_res["post_result"]["posted_events"].as_i64(), Some(1));
-    assert_eq!(rec_res["post_result"]["held_events"].as_i64(), Some(1));
-
     assert_eq!(
         account_debit_minus_credit(&ledger, db, &viewer, acc_wip).await?,
         Decimal::ZERO
@@ -1054,41 +1113,34 @@ async fn main() -> Outcome<()> {
         Decimal::from_str("970.00")?
     );
 
-    // Late event replay of wip_relief:11 after reconciliation -> idempotent no-op!
-    let replay_after_reconcile = deliver_event(
-        db,
-        wip_sub,
-        &sys_scope,
-        22,
-        WIP_COST_POSTED_EVENT,
-        &format!("production_order:{COMPANY}:303"),
-        "wip_relief:11",
-        wip_relief_payload(
-            COMPANY,
-            11,
-            303,
-            "JOB-LEGACY-03",
-            "order_ended",
-            "-180.00",
-            "180.00",
-            "MYR",
-            "2026-03-04",
-            "2026-03",
-            Some(6001),
-            Some(1),
-            None,
-            None,
-        ),
-    )
-    .await?;
-    assert_eq!(replay_after_reconcile, 0);
+    // A second replay of the retained window creates 0 deliveries and leaves balances untouched.
+    let second_replay = events
+        .replay(
+            db,
+            &admin,
+            WIP_COST_SUBSCRIBER,
+            ReplayFrom::Event(retained_event_id),
+            100,
+        )
+        .await?;
+    assert_eq!(second_replay.created, 0);
+    assert_eq!(second_replay.pending, 0);
+    assert_eq!(
+        account_debit_minus_credit(&ledger, db, &viewer, acc_wip).await?,
+        Decimal::ZERO
+    );
+    assert_eq!(
+        account_debit_minus_credit(&ledger, db, &viewer, acc_cogs).await?,
+        Decimal::from_str("970.00")?
+    );
 
-    // February 2026 has 0 held events -> period close succeeds cleanly!
-    ledger
-        .close_period(db, &manager, COMPANY, feb_period.id, None)
+    println!("== 6. Agent reads, exact Auditor Pack evidence oracle & live UI HTML assertions");
+    let contracts = services.get::<PageContracts>(bilibi_agent_api::page::SERVICE)?;
+    let login = services
+        .get::<bilibi_core::user::UserService>("core/user.accounts")?
+        .login(db, "manager@example.test", PASSWORD)
         .await?;
 
-    println!("== 6. Agent reads, Auditor Pack evidence dataset & live UI rendering");
     let wip_list = contracts
         .read(
             db,
@@ -1097,10 +1149,13 @@ async fn main() -> Outcome<()> {
             &json!({"company_id": COMPANY, "order_id": 202}),
         )
         .await?;
-    assert_eq!(
-        wip_list["result"]["records"].as_array().map(Vec::len),
-        Some(5)
-    );
+    let wip_records = wip_list["result"]["records"]
+        .as_array()
+        .expect("wip_relief.list records");
+    assert_eq!(wip_records.len(), 5);
+    assert!(wip_records
+        .iter()
+        .all(|r| r["order_code"] == "JOB-SALES-02" && r["status"] == "posted"));
 
     let combined_list = contracts
         .read(
@@ -1110,55 +1165,137 @@ async fn main() -> Outcome<()> {
             &json!({"company_id": COMPANY, "search": "JOB-SALES-02"}),
         )
         .await?;
-    assert_eq!(
-        combined_list["result"]["records"].as_array().map(Vec::len),
-        Some(5)
-    );
+    let combined_records = combined_list["result"]["records"]
+        .as_array()
+        .expect("event.list records");
+    assert_eq!(combined_records.len(), 5);
+    for rec in combined_records {
+        assert_eq!(rec["source_kind"], "wip_relief");
+        assert_eq!(rec["order_code"], "JOB-SALES-02");
+        assert!(
+            rec.get("sku").is_none()
+                && rec.get("quantity").is_none()
+                && rec.get("cost_entry_id").is_none(),
+            "WIP relief record must not fabricate inventory fields: {rec}"
+        );
+    }
 
     assert!(Ledger::evidence_datasets().contains(&"wip_relief_event"));
     let ev_page = ledger
         .evidence_page(db, &viewer, COMPANY, "wip_relief_event", None, None)
         .await?;
-    assert_eq!(ev_page.rows.len(), 9);
+    // COMPANY has 8 rows: wip_relief:1..6 (Feb), wip_relief:99 (Mar held), wip_relief:10 (Apr replayed).
+    assert_eq!(ev_page.rows.len(), 8);
     assert!(ev_page.fields.contains(&"relieved_amount"));
+    let ev_1 = ev_page
+        .rows
+        .iter()
+        .find(|r| r["movement_id"] == "wip_relief:1")
+        .expect("wip_relief:1 evidence row");
+    assert_eq!(ev_1["order_code"], "JOB-STANDALONE-01");
+    assert_eq!(ev_1["reason"], "order_ended");
+    assert_eq!(ev_1["amount"], "-400.000000000000");
+    assert_eq!(ev_1["relieved_amount"], "400.000000000000");
+    assert_eq!(ev_1["status"], "posted");
+    assert!(ev_1["batch_id"].as_i64().is_some());
+    assert!(ev_1["inventory_batch_line_id"].as_i64().is_some());
+    assert!(ev_1["counterpart_batch_line_id"].as_i64().is_some());
 
-    let batches = ledger
-        .list_inventory_batches(db, &viewer, COMPANY, Some("2026-02"), None, None)
-        .await?;
-    assert!(!batches.is_empty());
-    let batch_id = batches[0].id;
+    let ev_3 = ev_page
+        .rows
+        .iter()
+        .find(|r| r["movement_id"] == "wip_relief:3")
+        .expect("wip_relief:3 evidence row");
+    assert_eq!(ev_3["order_code"], "JOB-SALES-02");
+    assert_eq!(ev_3["reason"], "return");
+    assert_eq!(ev_3["return_id"], 801);
+    assert_eq!(ev_3["amount"], "41.670000000000");
+    assert_eq!(ev_3["relieved_amount"], "-41.670000000000");
+    assert_eq!(ev_3["status"], "posted");
+    let return_batch_id = ev_3["batch_id"].as_i64().expect("wip_relief:3 batch_id");
+    let return_inv_line_id = ev_3["inventory_batch_line_id"]
+        .as_i64()
+        .expect("wip_relief:3 inventory_batch_line_id");
 
     let pages = services.get::<PageService<Scope, Error>>("finance/ledger.pages")?;
-    for (op, path, query) in [
-        ("inventory", HashMap::new(), HashMap::new()),
-        (
-            "inventory_batch",
-            HashMap::from([("id".into(), batch_id.to_string())]),
-            HashMap::new(),
-        ),
-    ] {
+
+    // Render /finance/ledger/inventory (Events tab) and assert exact WIP relief rows & precision hold banner.
+    let events_html = {
         let mut state = pages
             .0
             .mount(PageRequest {
                 db,
                 scope: Some(&manager),
-                operation: op,
-                path: &path,
-                query: &query,
+                operation: "inventory",
+                path: &HashMap::new(),
+                query: &HashMap::new(),
                 body: &[],
                 framed: false,
             })
             .await?
             .expect("inventory page state");
-        let body = state
+        state
             .update(LiveRequest {
                 db,
                 scope: &manager,
                 credential: &login.token,
                 input: LiveInput::Refresh,
             })
-            .await?;
-        assert!(!body.html.is_empty());
+            .await?
+            .html
+    };
+    for needle in [
+        "Order JOB-STANDALONE-01",
+        "Order JOB-SALES-02",
+        "Order JOB-RETAINED-03",
+        "Order JOB-SUBMINOR-99",
+        "wip_relief · order_ended",
+        "wip_relief · return · SO-5001",
+        "-400.00 MYR",
+        "41.67 MYR",
+        "amount finer than book currency precision (1)",
+    ] {
+        assert!(
+            events_html.contains(needle),
+            "inventory Events tab HTML missing expected text {needle:?}"
+        );
+    }
+
+    // Render /finance/ledger/inventory/batches/{return_batch_id}?line={return_inv_line_id}
+    // and assert exact drill-down source row for wip_relief:3.
+    let batch_html = {
+        let mut state = pages
+            .0
+            .mount(PageRequest {
+                db,
+                scope: Some(&manager),
+                operation: "inventory_batch",
+                path: &HashMap::from([("id".into(), return_batch_id.to_string())]),
+                query: &HashMap::from([("line".into(), return_inv_line_id.to_string())]),
+                body: &[],
+                framed: false,
+            })
+            .await?
+            .expect("inventory_batch page state");
+        state
+            .update(LiveRequest {
+                db,
+                scope: &manager,
+                credential: &login.token,
+                input: LiveInput::Refresh,
+            })
+            .await?
+            .html
+    };
+    for needle in [
+        "wip_relief:3 (wip_relief · return)",
+        "Order JOB-SALES-02",
+        "41.67 MYR",
+    ] {
+        assert!(
+            batch_html.contains(needle),
+            "inventory batch detail HTML missing expected text {needle:?}"
+        );
     }
 
     println!("Custom-job WIP cost relief walkthrough proof passed.");

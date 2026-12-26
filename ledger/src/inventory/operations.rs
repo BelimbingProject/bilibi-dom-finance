@@ -1,7 +1,7 @@
 //! Agent API operations and AI Connect parity for inventory-to-ledger
 //! mappings, staged events, batches, and summarised journal posting.
 use super::{
-    classify, mappings, posting, queries, reconcile, wip_relief, InventoryAccountRole,
+    classify, mappings, posting, queries, wip_relief, InventoryAccountRole,
     InventoryCounterpartRole, InventoryEventQuery, NewInventoryMapping, WipReliefEventQuery,
 };
 use crate::{
@@ -143,7 +143,7 @@ impl ReadHandler for ReadOp {
                         limit: Some(page_size),
                     };
                     let (rows, next_after_id) =
-                        queries::list_combined_events_json(client, tenant, company, &query)
+                        queries::list_combined_events(client, tenant, company, &query)
                             .await
                             .map_err(invalid)?;
                     json!({"records": rows, "next_after_id": next_after_id})
@@ -209,14 +209,13 @@ enum WriteOp {
     SetMapping,
     RemoveMapping,
     Post,
-    ReconcileWipRelief,
 }
 
 impl WriteOp {
     fn capability(self) -> &'static str {
         match self {
             Self::SetMapping | Self::RemoveMapping => MANAGE_ACCOUNTS,
-            Self::Post | Self::ReconcileWipRelief => POST_ENTRIES,
+            Self::Post => POST_ENTRIES,
         }
     }
 
@@ -230,9 +229,6 @@ impl WriteOp {
             }
             Self::Post => {
                 "Post all ready unposted inventory events into summarised ledger journal entries per period and effective date."
-            }
-            Self::ReconcileWipRelief => {
-                "Reconcile custom-job Work in Progress relief history per job and currency against staged events and ledger entries, then stage and post missing movements."
             }
         }
     }
@@ -293,19 +289,6 @@ impl WriteOp {
                 json!({
                     "period": period,
                     "preview": preview,
-                })
-            }
-            Self::ReconcileWipRelief => {
-                let (entries, options) = reconcile::parse_operation_input(input)?;
-                if options.post_ready
-                    && crate::books::find(client, tenant, company).await?.is_none()
-                {
-                    return Err(LedgerError::BookNotOpen);
-                }
-                let reconciliation =
-                    reconcile::preview_on(client, tenant, company, &entries, options).await?;
-                json!({
-                    "reconciliation": reconciliation,
                 })
             }
         };
@@ -405,14 +388,6 @@ impl WriteHandler for WriteOp {
                         .transpose()
                         .map_err(invalid)?;
                     let result = posting::post_company_on(tx, scope, company, period.as_deref())
-                        .await
-                        .map_err(invalid)?;
-                    json!(result)
-                }
-                Self::ReconcileWipRelief => {
-                    let (entries, options) =
-                        reconcile::parse_operation_input(input).map_err(invalid)?;
-                    let result = reconcile::reconcile_on(tx, scope, company, &entries, options)
                         .await
                         .map_err(invalid)?;
                     json!(result)
@@ -583,7 +558,7 @@ inventory::submit! {
                     summary: "List staged and posted custom-job Work in Progress cost relief movements with filters for order, reason, period, status or batch.",
                     keywords: &["inventory", "wip", "wip_relief", "cogs", "production"],
                     capability: VIEW,
-                    input: reconcile::wip_list_schema,
+                    input: wip_relief::wip_list_schema,
                     output,
                     handler: Handler::Read(&ReadOp::WipReliefs),
                     channels: Channels::Every,
@@ -649,18 +624,6 @@ inventory::submit! {
                     channels: Channels::Every,
                     step_up: &[],
                 },
-                Operation {
-                    key: "finance.ledger.inventory.wip_relief.reconcile",
-                    title: "Reconcile custom-job WIP relief history",
-                    summary: "Reconcile custom-job Work in Progress relief history per job and currency against staged events and ledger entries before staging and posting missing movements.",
-                    keywords: &["inventory", "wip", "wip_relief", "reconcile", "cogs"],
-                    capability: POST_ENTRIES,
-                    input: reconcile::reconcile_schema,
-                    output,
-                    handler: Handler::SafeWrite(&WriteOp::ReconcileWipRelief),
-                    channels: Channels::Every,
-                    step_up: &[],
-                },
             ],
             guides: &[Guide {
                 key: "finance.ledger.inventory",
@@ -668,7 +631,7 @@ inventory::submit! {
                 summary: "Map Factory inventory roles to GL accounts, inspect held exceptions and post summarised daily/period-close inventory journals.",
                 keywords: &["inventory", "cost_posted", "cost_reversed", "wip_cost_posted"],
                 capability: VIEW,
-                body: "Factory inventory cost and custom-job Work in Progress relief events arrive idempotently into staging. Read finance.ledger.inventory.summary.get, finance.ledger.inventory.event.list (status=held) and finance.ledger.inventory.wip_relief.list to see unmapped role pairs or cost-center exceptions. Configure active asset inventory accounts and counterpart accounts via finance.ledger.inventory.mapping.set, ensure any required cost_center dimension values exist in finance.ledger.dimension.value.create, and post summarised entries per (period, effective_date, account, cost_center) with finance.ledger.inventory.post. For relief history older than event retention, reconcile each job and currency with finance.ledger.inventory.wip_relief.reconcile before posting gaps. Period close posts mapped events automatically and refuses if any held events remain for that period.",
+                body: "Factory inventory cost and custom-job Work in Progress relief events arrive idempotently into staging. Read finance.ledger.inventory.summary.get, finance.ledger.inventory.event.list (status=held) and finance.ledger.inventory.wip_relief.list to see unmapped role pairs or cost-center exceptions. Configure active asset inventory accounts and counterpart accounts via finance.ledger.inventory.mapping.set, ensure any required cost_center dimension values exist in finance.ledger.dimension.value.create, and post summarised entries per (period, effective_date, account, cost_center) with finance.ledger.inventory.post. Events recorded while finance/ledger.wip_costs was not yet mounted and still retained in base/events can be replayed once with base.events.replay; older pre-retention relief history is adjusted through a reviewed manual journal. Period close posts mapped events automatically and refuses if any held events remain for that period.",
             }],
         },
     )

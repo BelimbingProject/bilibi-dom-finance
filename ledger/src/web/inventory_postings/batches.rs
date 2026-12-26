@@ -1,7 +1,7 @@
 //! Summarised inventory posting batches tab and `/finance/ledger/inventory/batches/{id}` detail page.
 use super::{
-    format_signed_decimal, load_cursor_pages, load_more_bar, month_label_from_ym, role_pair_label,
-    EventRow, InventoryPage, PATH,
+    events::EventRow, format_signed_decimal, load_cursor_pages, load_more_bar, month_label_from_ym,
+    role_pair_label, InventoryPage, PATH,
 };
 use crate::dates;
 use crate::web::{
@@ -193,7 +193,7 @@ impl BatchDetail {
             "ledger-inventory-batch-events",
             vec![
                 BuiltinColumn::new("key", "Event & movement"),
-                BuiltinColumn::new("item", "Item"),
+                BuiltinColumn::new("item", "Source"),
                 BuiltinColumn::new("roles", "Roles"),
                 BuiltinColumn::new("cost_center", "Cost center"),
                 BuiltinColumn::new("quantity", "Quantity").right(),
@@ -478,42 +478,67 @@ impl BatchDetail {
                 body,
             })?);
         }
-        self.event_columns.load(&events, |e| e.id.to_string());
+        self.event_columns.load(&events, |e| e.id().to_string());
         let mut ev_rows = Vec::new();
-        for ev in &events {
+        for row in &events {
+            let (
+                id,
+                key_label,
+                source_label,
+                account_role,
+                counterpart_role,
+                cost_center,
+                quantity_slot,
+                amount,
+                currency_code,
+            ) = match row {
+                EventRow::Inventory(ev) => (
+                    ev.id,
+                    format!("{} ({})", ev.event_key, ev.movement_kind),
+                    ev.sku.clone(),
+                    ev.account_role.as_str(),
+                    ev.counterpart_role.as_str(),
+                    ev.cost_center.as_deref(),
+                    if ev.quantity.is_empty() {
+                        figure("—")?
+                    } else {
+                        figure(&format!(
+                            "{} {}",
+                            format_signed_decimal(&ev.quantity),
+                            ev.native_unit_code
+                        ))?
+                    },
+                    ev.amount.as_str(),
+                    ev.currency_code.as_str(),
+                ),
+                EventRow::WipRelief(ev) => (
+                    ev.id,
+                    format!("{} ({} · {})", ev.event_key, ev.movement_kind, ev.reason),
+                    format!("Order {}", ev.order_code),
+                    ev.account_role.as_str(),
+                    ev.counterpart_role.as_str(),
+                    ev.cost_center.as_deref(),
+                    figure("—")?,
+                    ev.amount.as_str(),
+                    ev.currency_code.as_str(),
+                ),
+            };
             ev_rows.push(
-                FlexRow::new(ev.id.to_string())
-                    .cell(
-                        "key",
-                        Cell::text(format!("{} ({})", ev.event_key, ev.movement_kind)),
-                    )
-                    .cell("item", Cell::text(&ev.sku))
+                FlexRow::new(id.to_string())
+                    .cell("key", Cell::text(key_label))
+                    .cell("item", Cell::text(source_label))
                     .cell(
                         "roles",
-                        Cell::text(role_pair_label(&ev.account_role, &ev.counterpart_role)),
+                        Cell::text(role_pair_label(account_role, counterpart_role)),
                     )
-                    .cell(
-                        "cost_center",
-                        Cell::text(ev.cost_center.as_deref().unwrap_or("—")),
-                    )
-                    .slot(
-                        "quantity",
-                        if ev.quantity.is_empty() {
-                            figure("—")?
-                        } else {
-                            figure(&format!(
-                                "{} {}",
-                                format_signed_decimal(&ev.quantity),
-                                ev.native_unit_code
-                            ))?
-                        },
-                    )
+                    .cell("cost_center", Cell::text(cost_center.unwrap_or("—")))
+                    .slot("quantity", quantity_slot)
                     .slot(
                         "amount",
                         figure(&format!(
                             "{} {}",
-                            format_signed_decimal(&ev.amount),
-                            ev.currency_code
+                            format_signed_decimal(amount),
+                            currency_code
                         ))?,
                     ),
             );

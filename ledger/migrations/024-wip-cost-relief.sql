@@ -1,12 +1,11 @@
 -- finance/ledger 024: custom-job Work in Progress cost relief staging and
--- deduplication for factory/production_execution.wip_cost_posted v1 and
--- beyond-retention job relief history reconciliation.
+-- deduplication for factory/production_execution.wip_cost_posted v1.
 
 CREATE TABLE finance_ledger_wip_relief_events (
   id bigint PRIMARY KEY DEFAULT nextval('finance_ledger_inventory_events_id_seq'),
-  tenant_id bigint NOT NULL,
-  company_id bigint NOT NULL,
-  base_event_id bigint,
+  tenant_id bigint NOT NULL CHECK (tenant_id > 0),
+  company_id bigint NOT NULL CHECK (company_id > 0),
+  base_event_id bigint NOT NULL CHECK (base_event_id > 0),
   event_key varchar(255) NOT NULL CHECK (length(btrim(event_key)) > 0),
   event_name varchar(100) NOT NULL CHECK (length(btrim(event_name)) > 0),
   event_version integer NOT NULL CHECK (event_version > 0),
@@ -39,6 +38,11 @@ CREATE TABLE finance_ledger_wip_relief_events (
   counterpart_batch_line_id bigint,
   received_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   posted_at timestamptz,
+  CONSTRAINT finance_ledger_wip_relief_events_period_matches_date
+    CHECK (
+      EXTRACT(YEAR FROM effective_date)::int = substring(period FROM 1 FOR 4)::int
+      AND EXTRACT(MONTH FROM effective_date)::int = substring(period FROM 6 FOR 2)::int
+    ),
   CONSTRAINT finance_ledger_wip_relief_events_batch_fkey
     FOREIGN KEY (batch_id, company_id)
     REFERENCES finance_ledger_inventory_batches (id, company_id) ON DELETE RESTRICT,

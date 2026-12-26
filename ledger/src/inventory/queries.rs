@@ -1,9 +1,10 @@
-//! Bounded queries for staged inventory events, posting batches, batch lines,
-//! and unmapped/held summaries.
+//! Bounded queries for staged inventory and custom-job WIP relief events,
+//! posting batches, batch lines, and unmapped/held summaries.
 use super::{
-    valid_period_str, HeldSummary, InventoryAccountRole, InventoryBatch, InventoryBatchDetail,
-    InventoryBatchLine, InventoryCounterpartRole, InventoryEventQuery, InventoryEventRecord,
-    InventorySummary, PeriodInventoryStatus, UnmappedRolePair,
+    valid_period_str, wip_relief, HeldSummary, InventoryAccountRole, InventoryBatch,
+    InventoryBatchDetail, InventoryBatchLine, InventoryCounterpartRole, InventoryEventQuery,
+    InventoryEventRecord, InventorySummary, PeriodInventoryStatus, UnmappedRolePair,
+    WipReliefEventRecord,
 };
 use crate::{books, LedgerError, Money, Result};
 use bilibi_agent_api::OperationClient;
@@ -11,12 +12,29 @@ use bilibi_database::Error;
 use jiff::{civil::Date, Timestamp};
 use rust_decimal::Decimal;
 use serde::Serialize;
-use serde_json::{json, Value};
 use tokio_postgres::Row;
 
 const DEFAULT_LIMIT: u32 = 100;
 const MAX_LIMIT: u32 = 500;
 const ISO_TS: &str = "YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"";
+
+/// One staged cost movement returned by `finance.ledger.inventory.event.list`:
+/// either a physical inventory cost event or a custom-job WIP relief movement.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "source_kind", rename_all = "snake_case")]
+pub enum StagedCostEvent {
+    Inventory(InventoryEventRecord),
+    WipRelief(WipReliefEventRecord),
+}
+
+impl StagedCostEvent {
+    pub fn id(&self) -> i64 {
+        match self {
+            Self::Inventory(r) => r.id,
+            Self::WipRelief(r) => r.id,
+        }
+    }
+}
 
 fn parse_ts(raw: String) -> Result<Timestamp> {
     raw.parse()
@@ -184,12 +202,12 @@ pub(crate) async fn list_events(
     rows.iter().map(event_from_row).collect()
 }
 
-pub(crate) async fn list_combined_events_json(
+pub(crate) async fn list_combined_events(
     client: &dyn OperationClient,
     tenant: i64,
     company_id: i64,
     query: &InventoryEventQuery,
-) -> Result<(Vec<Value>, Option<i64>)> {
+) -> Result<(Vec<StagedCostEvent>, Option<i64>)> {
     let limit = query.limit.unwrap_or(DEFAULT_LIMIT);
     if !(1..=MAX_LIMIT).contains(&limit)
         || query.after_id.is_some_and(|id| id < 0)
@@ -229,87 +247,70 @@ pub(crate) async fn list_combined_events_json(
         .filter(|s| !s.is_empty());
     let after = query.after_id.unwrap_or(i64::MAX);
 
-    let rows = client
+    let key_rows = client
         .query(
-            &format!(
-                "WITH combined AS (
-                   SELECT
-                     'inventory'::text AS source_kind,
-                     e.id, e.base_event_id, e.event_key, e.event_name, e.movement_id,
-                     e.cost_entry_id, e.transaction_id, e.transaction_entry_id,
-                     NULL::bigint AS wip_relief_id, NULL::bigint AS order_id, NULL::text AS order_code,
-                     NULL::bigint AS sales_order_id, NULL::text AS sales_order_number,
-                     NULL::integer AS sales_order_line_number, NULL::bigint AS delivery_id,
-                     NULL::bigint AS return_id, NULL::text AS reason, NULL::text AS relieved_amount,
-                     e.movement_kind, e.transaction_kind, e.entry_kind, e.cost_source,
-                     e.item_id, e.sku, e.lot_id, e.lot_code, e.lot_kind,
-                     e.quantity::text AS quantity, e.native_unit_code,
-                     e.unit_cost::text AS unit_cost, e.amount::text AS amount,
-                     e.currency_code, e.effective_date::text AS effective_date, e.period,
-                     e.closing_id, e.closing_run_number, e.account_role, e.counterpart_role,
-                     e.cost_center, e.reverses_transaction_id, e.reverses_movement_id,
-                     e.reversal_reason, e.status, e.hold_code, e.hold_message,
-                     e.batch_id, e.inventory_batch_line_id, e.counterpart_batch_line_id,
-                     to_char(e.received_at AT TIME ZONE 'UTC', '{ISO_TS}') AS received_at,
-                     to_char(e.posted_at AT TIME ZONE 'UTC', '{ISO_TS}') AS posted_at
-                   FROM finance_ledger_inventory_events e
-                   WHERE e.tenant_id = $1 AND e.company_id = $2
-                   UNION ALL
-                   SELECT
-                     'wip_relief'::text AS source_kind,
-                     w.id, w.base_event_id, w.event_key, w.event_name, w.movement_id,
-                     0::bigint AS cost_entry_id, 0::bigint AS transaction_id, 0::bigint AS transaction_entry_id,
-                     w.wip_relief_id, w.order_id, w.order_code,
-                     w.sales_order_id, w.sales_order_number,
-                     w.sales_order_line_number, w.delivery_id,
-                     w.return_id, w.reason, w.relieved_amount::text AS relieved_amount,
-                     w.movement_kind, w.movement_kind AS transaction_kind,
-                     w.reason AS entry_kind, w.reason AS cost_source,
-                     0::bigint AS item_id, w.order_code AS sku,
-                     NULL::bigint AS lot_id, NULL::text AS lot_code, NULL::text AS lot_kind,
-                     ''::text AS quantity, ''::text AS native_unit_code,
-                     ''::text AS unit_cost, w.amount::text AS amount,
-                     w.currency_code, w.effective_date::text AS effective_date, w.period,
-                     NULL::bigint AS closing_id, NULL::integer AS closing_run_number,
-                     w.account_role, w.counterpart_role,
-                     w.cost_center, NULL::bigint AS reverses_transaction_id,
-                     NULL::text AS reverses_movement_id, NULL::text AS reversal_reason,
-                     w.status, w.hold_code, w.hold_message,
-                     w.batch_id, w.inventory_batch_line_id, w.counterpart_batch_line_id,
-                     to_char(w.received_at AT TIME ZONE 'UTC', '{ISO_TS}') AS received_at,
-                     to_char(w.posted_at AT TIME ZONE 'UTC', '{ISO_TS}') AS posted_at
-                   FROM finance_ledger_wip_relief_events w
-                   WHERE w.tenant_id = $1 AND w.company_id = $2
-                 )
-                 SELECT *
-                 FROM combined c
-                 WHERE c.id < $3
-                   AND ($4::text IS NULL OR c.period = $4)
-                   AND ($5::text IS NULL OR c.status = $5)
-                   AND ($6::text IS NULL OR c.hold_code = $6)
-                   AND ($7::bigint IS NULL OR c.batch_id = $7)
-                   AND ($8::bigint IS NULL OR c.inventory_batch_line_id = $8 OR c.counterpart_batch_line_id = $8)
-                   AND ($9::bigint IS NULL OR c.batch_id IN (
-                         SELECT b.id FROM finance_ledger_inventory_batches b
-                         WHERE b.tenant_id = $1 AND b.company_id = $2 AND b.entry_id = $9
-                       ))
-                   AND ($10::bigint IS NULL OR c.inventory_batch_line_id IN (
-                         SELECT bl.id FROM finance_ledger_inventory_batch_lines bl
-                         WHERE bl.tenant_id = $1 AND bl.company_id = $2 AND bl.entry_line_id = $10
-                       ) OR c.counterpart_batch_line_id IN (
-                         SELECT bl.id FROM finance_ledger_inventory_batch_lines bl
-                         WHERE bl.tenant_id = $1 AND bl.company_id = $2 AND bl.entry_line_id = $10
-                       ))
-                   AND ($11::text IS NULL
-                        OR position(lower($11) in lower(c.sku)) > 0
-                        OR position(lower($11) in lower(c.movement_id)) > 0
-                        OR position(lower($11) in lower(COALESCE(c.cost_center, ''))) > 0
-                        OR position(lower($11) in lower(COALESCE(c.hold_message, ''))) > 0
-                        OR position(lower($11) in lower(c.movement_kind)) > 0
-                        OR position(lower($11) in lower(c.cost_source)) > 0)
-                 ORDER BY c.id DESC
-                 LIMIT $12"
-            ),
+            "WITH matched AS (
+               SELECT 'inventory'::text AS source_kind, e.id
+               FROM finance_ledger_inventory_events e
+               WHERE e.tenant_id = $1 AND e.company_id = $2
+                 AND e.id < $3
+                 AND ($4::text IS NULL OR e.period = $4)
+                 AND ($5::text IS NULL OR e.status = $5)
+                 AND ($6::text IS NULL OR e.hold_code = $6)
+                 AND ($7::bigint IS NULL OR e.batch_id = $7)
+                 AND ($8::bigint IS NULL OR e.inventory_batch_line_id = $8 OR e.counterpart_batch_line_id = $8)
+                 AND ($9::bigint IS NULL OR e.batch_id IN (
+                       SELECT b.id FROM finance_ledger_inventory_batches b
+                       WHERE b.tenant_id = $1 AND b.company_id = $2 AND b.entry_id = $9
+                     ))
+                 AND ($10::bigint IS NULL OR e.inventory_batch_line_id IN (
+                       SELECT bl.id FROM finance_ledger_inventory_batch_lines bl
+                       WHERE bl.tenant_id = $1 AND bl.company_id = $2 AND bl.entry_line_id = $10
+                     ) OR e.counterpart_batch_line_id IN (
+                       SELECT bl.id FROM finance_ledger_inventory_batch_lines bl
+                       WHERE bl.tenant_id = $1 AND bl.company_id = $2 AND bl.entry_line_id = $10
+                     ))
+                 AND ($11::text IS NULL
+                      OR position(lower($11) in lower(e.sku)) > 0
+                      OR position(lower($11) in lower(e.event_key)) > 0
+                      OR position(lower($11) in lower(e.movement_id)) > 0
+                      OR position(lower($11) in lower(COALESCE(e.cost_center, ''))) > 0
+                      OR position(lower($11) in lower(COALESCE(e.hold_message, ''))) > 0
+                      OR position(lower($11) in lower(e.movement_kind)) > 0)
+               UNION ALL
+               SELECT 'wip_relief'::text AS source_kind, w.id
+               FROM finance_ledger_wip_relief_events w
+               WHERE w.tenant_id = $1 AND w.company_id = $2
+                 AND w.id < $3
+                 AND ($4::text IS NULL OR w.period = $4)
+                 AND ($5::text IS NULL OR w.status = $5)
+                 AND ($6::text IS NULL OR w.hold_code = $6)
+                 AND ($7::bigint IS NULL OR w.batch_id = $7)
+                 AND ($8::bigint IS NULL OR w.inventory_batch_line_id = $8 OR w.counterpart_batch_line_id = $8)
+                 AND ($9::bigint IS NULL OR w.batch_id IN (
+                       SELECT b.id FROM finance_ledger_inventory_batches b
+                       WHERE b.tenant_id = $1 AND b.company_id = $2 AND b.entry_id = $9
+                     ))
+                 AND ($10::bigint IS NULL OR w.inventory_batch_line_id IN (
+                       SELECT bl.id FROM finance_ledger_inventory_batch_lines bl
+                       WHERE bl.tenant_id = $1 AND bl.company_id = $2 AND bl.entry_line_id = $10
+                     ) OR w.counterpart_batch_line_id IN (
+                       SELECT bl.id FROM finance_ledger_inventory_batch_lines bl
+                       WHERE bl.tenant_id = $1 AND bl.company_id = $2 AND bl.entry_line_id = $10
+                     ))
+                 AND ($11::text IS NULL
+                      OR position(lower($11) in lower(w.order_code)) > 0
+                      OR position(lower($11) in lower(w.event_key)) > 0
+                      OR position(lower($11) in lower(w.movement_id)) > 0
+                      OR position(lower($11) in lower(w.reason)) > 0
+                      OR position(lower($11) in lower(COALESCE(w.sales_order_number, ''))) > 0
+                      OR position(lower($11) in lower(COALESCE(w.cost_center, ''))) > 0
+                      OR position(lower($11) in lower(COALESCE(w.hold_message, ''))) > 0)
+             )
+             SELECT source_kind, id
+             FROM matched
+             ORDER BY id DESC
+             LIMIT $12",
             &[
                 &tenant,
                 &company_id,
@@ -327,122 +328,91 @@ pub(crate) async fn list_combined_events_json(
         )
         .await?;
 
-    let mut out = Vec::with_capacity(rows.len());
-    let mut last_id = None;
-    for row in &rows {
+    let mut inv_ids = Vec::new();
+    let mut wip_ids = Vec::new();
+    let mut order = Vec::with_capacity(key_rows.len());
+    for row in key_rows {
+        let kind: String = row.get("source_kind");
         let id: i64 = row.get("id");
-        last_id = Some(id);
-        let source_kind: &str = row.get("source_kind");
-        if source_kind == "inventory" {
-            let mut val = serde_json::to_value(event_from_row(row)?)
-                .map_err(|_| LedgerError::Failed(Error::Internal))?;
-            if let Some(obj) = val.as_object_mut() {
-                obj.insert("source_kind".into(), json!("inventory"));
-            }
-            out.push(val);
+        if kind == "inventory" {
+            inv_ids.push(id);
         } else {
-            #[derive(Serialize)]
-            struct CombinedWipRow {
-                id: i64,
-                source_kind: &'static str,
-                base_event_id: Option<i64>,
-                event_key: String,
-                event_name: String,
-                movement_id: String,
-                wip_relief_id: Option<i64>,
-                order_id: Option<i64>,
-                order_code: Option<String>,
-                sales_order_id: Option<i64>,
-                sales_order_number: Option<String>,
-                sales_order_line_number: Option<i32>,
-                delivery_id: Option<i64>,
-                return_id: Option<i64>,
-                movement_kind: String,
-                reason: Option<String>,
-                cost_source: String,
-                sku: String,
-                lot_id: Option<i64>,
-                lot_code: Option<String>,
-                lot_kind: Option<String>,
-                quantity: &'static str,
-                native_unit_code: &'static str,
-                unit_cost: &'static str,
-                amount: String,
-                relieved_amount: Option<String>,
-                currency_code: String,
-                effective_date: String,
-                period: String,
-                account_role: String,
-                counterpart_role: String,
-                cost_center: Option<String>,
-                reverses_transaction_id: Option<i64>,
-                reverses_movement_id: Option<String>,
-                reversal_reason: Option<String>,
-                status: String,
-                hold_code: Option<String>,
-                hold_message: Option<String>,
-                batch_id: Option<i64>,
-                inventory_batch_line_id: Option<i64>,
-                counterpart_batch_line_id: Option<i64>,
-                received_at: String,
-                posted_at: Option<String>,
-            }
-            let posted_at: Option<String> = row.get("posted_at");
-            let posted_val = posted_at
-                .map(|raw| Ok::<_, LedgerError>(parse_ts(raw)?.to_string()))
-                .transpose()?;
-            let received_val = parse_ts(row.get("received_at"))?.to_string();
-            let eff_date = parse_date(row.get("effective_date"))?.to_string();
-            let val = serde_json::to_value(CombinedWipRow {
-                id,
-                source_kind: "wip_relief",
-                base_event_id: row.get("base_event_id"),
-                event_key: row.get("event_key"),
-                event_name: row.get("event_name"),
-                movement_id: row.get("movement_id"),
-                wip_relief_id: row.get("wip_relief_id"),
-                order_id: row.get("order_id"),
-                order_code: row.get("order_code"),
-                sales_order_id: row.get("sales_order_id"),
-                sales_order_number: row.get("sales_order_number"),
-                sales_order_line_number: row.get("sales_order_line_number"),
-                delivery_id: row.get("delivery_id"),
-                return_id: row.get("return_id"),
-                movement_kind: row.get("movement_kind"),
-                reason: row.get("reason"),
-                cost_source: row.get("cost_source"),
-                sku: row.get("sku"),
-                lot_id: None,
-                lot_code: None,
-                lot_kind: None,
-                quantity: "",
-                native_unit_code: "",
-                unit_cost: "",
-                amount: row.get("amount"),
-                relieved_amount: row.get("relieved_amount"),
-                currency_code: row.get("currency_code"),
-                effective_date: eff_date,
-                period: row.get("period"),
-                account_role: row.get("account_role"),
-                counterpart_role: row.get("counterpart_role"),
-                cost_center: row.get("cost_center"),
-                reverses_transaction_id: None,
-                reverses_movement_id: None,
-                reversal_reason: None,
-                status: row.get("status"),
-                hold_code: row.get("hold_code"),
-                hold_message: row.get("hold_message"),
-                batch_id: row.get("batch_id"),
-                inventory_batch_line_id: row.get("inventory_batch_line_id"),
-                counterpart_batch_line_id: row.get("counterpart_batch_line_id"),
-                received_at: received_val,
-                posted_at: posted_val,
-            })
-            .map_err(|_| LedgerError::Failed(Error::Internal))?;
-            out.push(val);
+            wip_ids.push(id);
+        }
+        order.push((kind, id));
+    }
+
+    let mut inv_map = std::collections::BTreeMap::new();
+    if !inv_ids.is_empty() {
+        let rows = client
+            .query(
+                &format!(
+                    "SELECT e.id, e.base_event_id, e.event_key, e.event_name, e.movement_id,
+                            e.cost_entry_id, e.transaction_id, e.transaction_entry_id,
+                            e.movement_kind, e.transaction_kind, e.entry_kind, e.cost_source,
+                            e.item_id, e.sku, e.lot_id, e.lot_code, e.lot_kind,
+                            e.quantity::text AS quantity, e.native_unit_code,
+                            e.unit_cost::text AS unit_cost, e.amount::text AS amount,
+                            e.currency_code, e.effective_date::text AS effective_date, e.period,
+                            e.closing_id, e.closing_run_number, e.account_role, e.counterpart_role,
+                            e.cost_center, e.reverses_transaction_id, e.reverses_movement_id,
+                            e.reversal_reason, e.status, e.hold_code, e.hold_message,
+                            e.batch_id, e.inventory_batch_line_id, e.counterpart_batch_line_id,
+                            to_char(e.received_at AT TIME ZONE 'UTC', '{ISO_TS}') AS received_at,
+                            to_char(e.posted_at AT TIME ZONE 'UTC', '{ISO_TS}') AS posted_at
+                     FROM finance_ledger_inventory_events e
+                     WHERE e.tenant_id = $1 AND e.company_id = $2 AND e.id = ANY($3::bigint[])"
+                ),
+                &[&tenant, &company_id, &inv_ids],
+            )
+            .await?;
+        for r in &rows {
+            let rec = event_from_row(r)?;
+            inv_map.insert(rec.id, rec);
         }
     }
-    let next_after_id = (out.len() as u32 == limit).then_some(last_id).flatten();
+
+    let mut wip_map = std::collections::BTreeMap::new();
+    if !wip_ids.is_empty() {
+        let rows = client
+            .query(
+                &format!(
+                    "SELECT e.id, e.base_event_id, e.event_key, e.event_name, e.movement_id,
+                            e.wip_relief_id, e.order_id, e.order_code,
+                            e.sales_order_id, e.sales_order_number, e.sales_order_line_number,
+                            e.delivery_id, e.return_id, e.movement_kind, e.reason,
+                            e.amount::text AS amount, e.relieved_amount::text AS relieved_amount,
+                            e.currency_code, e.effective_date::text AS effective_date, e.period,
+                            e.account_role, e.counterpart_role, e.cost_center,
+                            e.status, e.hold_code, e.hold_message,
+                            e.batch_id, e.inventory_batch_line_id, e.counterpart_batch_line_id,
+                            to_char(e.received_at AT TIME ZONE 'UTC', '{ISO_TS}') AS received_at,
+                            to_char(e.posted_at AT TIME ZONE 'UTC', '{ISO_TS}') AS posted_at
+                     FROM finance_ledger_wip_relief_events e
+                     WHERE e.tenant_id = $1 AND e.company_id = $2 AND e.id = ANY($3::bigint[])"
+                ),
+                &[&tenant, &company_id, &wip_ids],
+            )
+            .await?;
+        for r in &rows {
+            let rec = wip_relief::wip_event_from_row(r)?;
+            wip_map.insert(rec.id, rec);
+        }
+    }
+
+    let mut out = Vec::with_capacity(order.len());
+    for (kind, id) in order {
+        if kind == "inventory" {
+            if let Some(rec) = inv_map.remove(&id) {
+                out.push(StagedCostEvent::Inventory(rec));
+            }
+        } else if let Some(rec) = wip_map.remove(&id) {
+            out.push(StagedCostEvent::WipRelief(rec));
+        }
+    }
+    let next_after_id = (out.len() as u32 == limit)
+        .then(|| out.last().map(StagedCostEvent::id))
+        .flatten();
     Ok((out, next_after_id))
 }
 

@@ -80,6 +80,7 @@ async fn post_with_book_on(
     let period_owned = period_filter.map(str::to_owned);
     let book_currency = ctx.book.currency_code.clone();
     let cc_dim_id = ctx.cc_dim_id;
+    let units = i32::from(ctx.book.minor_units.get());
 
     let (held_events, need_hold_update): (i64, i64) = {
         let count_sql = format!(
@@ -119,6 +120,7 @@ async fn post_with_book_on(
                     &p.c2,
                     &p.d0,
                     &p.d1,
+                    &units,
                 ],
             )
             .await
@@ -190,6 +192,7 @@ async fn post_with_book_on(
                             &p_hold.c2,
                             &p_hold.d0,
                             &p_hold.d1,
+                            &units,
                         ],
                     )
                     .await
@@ -485,22 +488,22 @@ async fn post_with_book_on(
                              cp_bl.id AS cp_line_id
                            FROM classified c
                            JOIN finance_ledger_inventory_batch_lines inv_bl
-                             ON inv_bl.batch_id = $21
+                             ON inv_bl.batch_id = $22
                             AND inv_bl.account_id = c.inv_acc_id
                             AND inv_bl.cost_center IS NOT DISTINCT FROM c.norm_cc
                            JOIN finance_ledger_inventory_batch_lines cp_bl
-                             ON cp_bl.batch_id = $21
+                             ON cp_bl.batch_id = $22
                             AND cp_bl.account_id = c.cp_acc_id
                             AND cp_bl.cost_center IS NOT DISTINCT FROM c.norm_cc
                            WHERE c.new_hold_code IS NULL
-                             AND c.effective_date = $22::text::date
+                             AND c.effective_date = $23::text::date
                          ),
                          upd_inv AS (
                            UPDATE finance_ledger_inventory_events e
                            SET status = 'posted',
                                hold_code = NULL,
                                hold_message = NULL,
-                               batch_id = $21,
+                               batch_id = $22,
                                inventory_batch_line_id = l.inv_line_id,
                                counterpart_batch_line_id = l.cp_line_id,
                                posted_at = clock_timestamp()
@@ -513,7 +516,7 @@ async fn post_with_book_on(
                            SET status = 'posted',
                                hold_code = NULL,
                                hold_message = NULL,
-                               batch_id = $21,
+                               batch_id = $22,
                                inventory_batch_line_id = l.inv_line_id,
                                counterpart_batch_line_id = l.cp_line_id,
                                posted_at = clock_timestamp()
@@ -548,6 +551,7 @@ async fn post_with_book_on(
                                 &p_batch.c2,
                                 &p_batch.d0,
                                 &p_batch.d1,
+                                &units,
                                 &batch_id,
                                 &date_str,
                             ],

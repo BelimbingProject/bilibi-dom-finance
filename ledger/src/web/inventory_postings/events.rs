@@ -11,7 +11,65 @@ use bilibi_ui::{
     ActionLink, Alert, Badge, BadgeKind, Button, Card, Cell, Choice, FilterToolbar, FlexRow,
     FlexTable, Html, StatusKind, TableEmpty, ToolbarControl,
 };
+use serde::Deserialize;
 use serde_json::json;
+
+#[derive(Clone, Debug, Deserialize)]
+pub(crate) struct InventoryEventRow {
+    pub id: i64,
+    pub event_key: String,
+    pub movement_kind: String,
+    pub cost_source: String,
+    pub sku: String,
+    pub lot_code: Option<String>,
+    pub quantity: String,
+    pub native_unit_code: String,
+    pub amount: String,
+    pub currency_code: String,
+    pub effective_date: String,
+    pub account_role: String,
+    pub counterpart_role: String,
+    pub cost_center: Option<String>,
+    pub status: String,
+    pub hold_message: Option<String>,
+    pub batch_id: Option<i64>,
+    pub reversal_reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub(crate) struct WipReliefEventRow {
+    pub id: i64,
+    pub event_key: String,
+    pub movement_kind: String,
+    pub reason: String,
+    pub order_code: String,
+    pub sales_order_number: Option<String>,
+    pub amount: String,
+    pub currency_code: String,
+    pub effective_date: String,
+    pub account_role: String,
+    pub counterpart_role: String,
+    pub cost_center: Option<String>,
+    pub status: String,
+    pub hold_message: Option<String>,
+    pub batch_id: Option<i64>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "source_kind", rename_all = "snake_case")]
+pub(crate) enum EventRow {
+    Inventory(InventoryEventRow),
+    WipRelief(WipReliefEventRow),
+}
+
+impl EventRow {
+    pub(super) fn id(&self) -> i64 {
+        match self {
+            Self::Inventory(ev) => ev.id,
+            Self::WipRelief(ev) => ev.id,
+        }
+    }
+}
 
 #[derive(askama::Template)]
 #[template(
@@ -110,6 +168,7 @@ pub(super) fn held_banner(
             let reason = match b.hold_code.as_str() {
                 "unmapped_cost_center" => "cost center dimension/value missing",
                 "currency_mismatch" => "currency differs from book currency",
+                "precision_mismatch" => "amount finer than book currency precision",
                 "account_inactive" => "mapped account inactive or a group",
                 "dimension_rule_refused" => "analytical dimension rule refused",
                 "period_closed" => "period closed or outside open year",
@@ -149,7 +208,7 @@ impl InventoryPage {
                     "search",
                     "Search events",
                     &self.list.search,
-                    "SKU, event key or movement",
+                    "SKU, order, event key or movement",
                 ),
                 ToolbarControl::select(
                     "ledger-inventory-events-status",
@@ -189,16 +248,73 @@ impl InventoryPage {
             clear,
         })?;
 
-        self.event_columns.load(&self.events, |e| e.id.to_string());
+        self.event_columns
+            .load(&self.events, |e| e.id().to_string());
         let mut rows = Vec::new();
-        for ev in &self.events {
-            let detail = match &ev.lot_code {
-                Some(lot) => format!("{} · {} · lot {}", ev.movement_kind, ev.cost_source, lot),
-                None => format!("{} · {}", ev.movement_kind, ev.cost_source),
+        for row in &self.events {
+            let (
+                id,
+                primary,
+                detail,
+                effective_date,
+                account_role,
+                counterpart_role,
+                cost_center,
+                amount,
+                currency_code,
+                status,
+                batch_id,
+                hold_message,
+                pending_note,
+            ) = match row {
+                EventRow::Inventory(ev) => {
+                    let detail = match &ev.lot_code {
+                        Some(lot) => {
+                            format!("{} · {} · lot {}", ev.movement_kind, ev.cost_source, lot)
+                        }
+                        None => format!("{} · {}", ev.movement_kind, ev.cost_source),
+                    };
+                    (
+                        ev.id,
+                        ev.sku.clone(),
+                        detail,
+                        ev.effective_date.as_str(),
+                        ev.account_role.as_str(),
+                        ev.counterpart_role.as_str(),
+                        ev.cost_center.as_deref(),
+                        ev.amount.as_str(),
+                        ev.currency_code.as_str(),
+                        ev.status.as_str(),
+                        ev.batch_id,
+                        ev.hold_message.as_deref(),
+                        ev.reversal_reason.as_deref().unwrap_or(""),
+                    )
+                }
+                EventRow::WipRelief(ev) => {
+                    let detail = match &ev.sales_order_number {
+                        Some(so) => format!("{} · {} · {}", ev.movement_kind, ev.reason, so),
+                        None => format!("{} · {}", ev.movement_kind, ev.reason),
+                    };
+                    (
+                        ev.id,
+                        format!("Order {}", ev.order_code),
+                        detail,
+                        ev.effective_date.as_str(),
+                        ev.account_role.as_str(),
+                        ev.counterpart_role.as_str(),
+                        ev.cost_center.as_deref(),
+                        ev.amount.as_str(),
+                        ev.currency_code.as_str(),
+                        ev.status.as_str(),
+                        ev.batch_id,
+                        ev.hold_message.as_deref(),
+                        "",
+                    )
+                }
             };
-            let status_slot = if ev.status == "posted" {
+            let status_slot = if status == "posted" {
                 let mut cell = render(Badge::status(BadgeKind::Success, "Posted"))?;
-                if let Some(batch_id) = ev.batch_id {
+                if let Some(batch_id) = batch_id {
                     let link = render(ActionLink {
                         href: &format!("/finance/ledger/inventory/batches/{batch_id}"),
                         body: Html::text(&format!("Batch #{batch_id}")),
@@ -208,37 +324,34 @@ impl InventoryPage {
                 }
                 cell
             } else {
-                let badge = if ev.status == "held" {
+                let badge = if status == "held" {
                     render(Badge::status(BadgeKind::Warning, "Held"))?
                 } else {
                     render(Badge::status(BadgeKind::Neutral, "Pending"))?
                 };
-                let note = if ev.status == "held" {
-                    ev.hold_message.as_deref().unwrap_or("Held for review")
+                let note = if status == "held" {
+                    hold_message.unwrap_or("Held for review")
                 } else {
-                    ev.reversal_reason.as_deref().unwrap_or("")
+                    pending_note
                 };
                 render(StatusCell { badge, note })?
             };
-            let amount_text = format!("{} {}", format_signed_decimal(&ev.amount), ev.currency_code);
+            let amount_text = format!("{} {}", format_signed_decimal(amount), currency_code);
             rows.push(
-                FlexRow::new(ev.id.to_string())
-                    .cell("date", Cell::text(dates::display_text(&ev.effective_date)))
+                FlexRow::new(id.to_string())
+                    .cell("date", Cell::text(dates::display_text(effective_date)))
                     .slot(
                         "item",
                         render(ItemCell {
-                            sku: &ev.sku,
+                            sku: &primary,
                             detail: &detail,
                         })?,
                     )
                     .cell(
                         "roles",
-                        Cell::text(role_pair_label(&ev.account_role, &ev.counterpart_role)),
+                        Cell::text(role_pair_label(account_role, counterpart_role)),
                     )
-                    .cell(
-                        "cost_center",
-                        Cell::text(ev.cost_center.as_deref().unwrap_or("—")),
-                    )
+                    .cell("cost_center", Cell::text(cost_center.unwrap_or("—")))
                     .slot("amount", figure(&amount_text)?)
                     .slot("status", status_slot),
             );

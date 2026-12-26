@@ -54,7 +54,7 @@ inventory::submit! {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct WipReliefEventRecord {
     pub id: i64,
-    pub base_event_id: Option<i64>,
+    pub base_event_id: i64,
     pub event_key: String,
     pub event_name: String,
     pub movement_id: String,
@@ -140,28 +140,28 @@ struct WipCostPayload {
     analytical_dimensions: Value,
 }
 
-pub(super) struct NormalizedWipRelief {
-    pub company_id: i64,
-    pub event_key: String,
-    pub movement_id: String,
-    pub wip_relief_id: i64,
-    pub order_id: i64,
-    pub order_code: String,
-    pub sales_order_id: Option<i64>,
-    pub sales_order_number: Option<String>,
-    pub sales_order_line_number: Option<i32>,
-    pub delivery_id: Option<i64>,
-    pub return_id: Option<i64>,
-    pub reason: String,
-    pub amount_dec: Decimal,
-    pub amount_text: String,
-    pub relieved_text: String,
-    pub currency_code: String,
-    pub effective_date_str: String,
-    pub period: String,
-    pub cost_center: Option<String>,
-    pub source_reference: Value,
-    pub analytical_dimensions: Value,
+struct NormalizedWipRelief {
+    company_id: i64,
+    event_key: String,
+    movement_id: String,
+    wip_relief_id: i64,
+    order_id: i64,
+    order_code: String,
+    sales_order_id: Option<i64>,
+    sales_order_number: Option<String>,
+    sales_order_line_number: Option<i32>,
+    delivery_id: Option<i64>,
+    return_id: Option<i64>,
+    reason: String,
+    amount_dec: Decimal,
+    amount_text: String,
+    relieved_text: String,
+    currency_code: String,
+    effective_date_str: String,
+    period: String,
+    cost_center: Option<String>,
+    source_reference: Value,
+    analytical_dimensions: Value,
 }
 
 struct WipCostSubscriber;
@@ -198,9 +198,11 @@ impl Subscribe for WipCostSubscriber {
             let existing = tx
                 .query(
                     "SELECT company_id, movement_id, wip_relief_id, order_id, order_code,
-                            sales_order_id, sales_order_line_number, delivery_id, return_id,
-                            reason, amount, currency_code, effective_date::text AS effective_date,
-                            period, account_role, counterpart_role, cost_center
+                            sales_order_id, sales_order_number, sales_order_line_number,
+                            delivery_id, return_id, reason, amount, currency_code,
+                            effective_date::text AS effective_date, period,
+                            account_role, counterpart_role, cost_center,
+                            source_reference, analytical_dimensions
                      FROM finance_ledger_wip_relief_events
                      WHERE tenant_id = $1
                        AND (
@@ -249,7 +251,7 @@ impl Subscribe for WipCostSubscriber {
                     &[
                         &tenant,
                         &norm.company_id,
-                        &Some(event.id),
+                        &event.id,
                         &norm.event_key,
                         &event.name,
                         &version_i32,
@@ -301,14 +303,14 @@ impl Subscribe for WipCostSubscriber {
     }
 }
 
-pub(super) fn valid_wip_reason(raw: &str) -> bool {
+fn valid_wip_reason(raw: &str) -> bool {
     matches!(
         raw,
         "delivery" | "return" | "order_ended" | "cost_adjustment"
     )
 }
 
-pub(super) fn parse_signed_decimal(text: &str) -> DbResult<(Decimal, String)> {
+fn parse_signed_decimal(text: &str) -> DbResult<(Decimal, String)> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return Err(Error::Invalid);
@@ -341,7 +343,7 @@ pub(super) fn parse_signed_decimal(text: &str) -> DbResult<(Decimal, String)> {
     Ok((dec, canon))
 }
 
-pub(super) fn negate_decimal_text(canon: &str) -> String {
+fn negate_decimal_text(canon: &str) -> String {
     if let Some(rest) = canon.strip_prefix('-') {
         rest.to_owned()
     } else {
@@ -393,7 +395,11 @@ fn normalize_payload(event: &Event, p: &WipCostPayload) -> DbResult<NormalizedWi
         .trim()
         .parse()
         .map_err(|_| Error::Invalid)?;
+    let effective_date_str = effective_date.to_string();
     let period = valid_period_str(&p.period).ok_or(Error::Invalid)?;
+    if !effective_date_str.starts_with(&period) {
+        return Err(Error::Invalid);
+    }
     let (amount_dec, amount_text) = parse_signed_decimal(&p.amount)?;
     let relieved_text = match p.relieved_amount.as_deref() {
         Some(raw) => {
@@ -426,7 +432,7 @@ fn normalize_payload(event: &Event, p: &WipCostPayload) -> DbResult<NormalizedWi
         amount_text,
         relieved_text,
         currency_code,
-        effective_date_str: effective_date.to_string(),
+        effective_date_str,
         period,
         cost_center,
         source_reference: p.source_reference.clone(),
@@ -434,24 +440,17 @@ fn normalize_payload(event: &Event, p: &WipCostPayload) -> DbResult<NormalizedWi
     })
 }
 
-pub(super) fn rows_agree(ex: &Row, incoming: &NormalizedWipRelief) -> bool {
-    let opt_eq_i64 =
-        |a: Option<i64>, b: Option<i64>| !matches!((a, b), (Some(x), Some(y)) if x != y);
-    let opt_eq_i32 =
-        |a: Option<i32>, b: Option<i32>| !matches!((a, b), (Some(x), Some(y)) if x != y);
-
+fn rows_agree(ex: &Row, incoming: &NormalizedWipRelief) -> bool {
     ex.get::<_, i64>("company_id") == incoming.company_id
         && ex.get::<_, &str>("movement_id") == incoming.movement_id
         && ex.get::<_, i64>("wip_relief_id") == incoming.wip_relief_id
         && ex.get::<_, i64>("order_id") == incoming.order_id
         && ex.get::<_, &str>("order_code") == incoming.order_code
-        && opt_eq_i64(ex.get("sales_order_id"), incoming.sales_order_id)
-        && opt_eq_i32(
-            ex.get("sales_order_line_number"),
-            incoming.sales_order_line_number,
-        )
-        && opt_eq_i64(ex.get("delivery_id"), incoming.delivery_id)
-        && opt_eq_i64(ex.get("return_id"), incoming.return_id)
+        && ex.get::<_, Option<i64>>("sales_order_id") == incoming.sales_order_id
+        && ex.get::<_, Option<String>>("sales_order_number") == incoming.sales_order_number
+        && ex.get::<_, Option<i32>>("sales_order_line_number") == incoming.sales_order_line_number
+        && ex.get::<_, Option<i64>>("delivery_id") == incoming.delivery_id
+        && ex.get::<_, Option<i64>>("return_id") == incoming.return_id
         && ex.get::<_, &str>("reason") == incoming.reason
         && ex.get::<_, Decimal>("amount") == incoming.amount_dec
         && ex.get::<_, &str>("currency_code") == incoming.currency_code
@@ -460,6 +459,8 @@ pub(super) fn rows_agree(ex: &Row, incoming: &NormalizedWipRelief) -> bool {
         && ex.get::<_, &str>("account_role") == "work_in_progress"
         && ex.get::<_, &str>("counterpart_role") == "cost_of_goods_sold"
         && ex.get::<_, Option<String>>("cost_center") == incoming.cost_center
+        && ex.get::<_, Value>("source_reference") == incoming.source_reference
+        && ex.get::<_, Value>("analytical_dimensions") == incoming.analytical_dimensions
 }
 
 fn parse_ts(raw: String) -> Result<Timestamp> {
@@ -641,4 +642,27 @@ pub(crate) async fn list_events(
         )
         .await?;
     rows.iter().map(wip_event_from_row).collect()
+}
+
+pub(super) fn wip_list_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": [],
+        "properties": {
+            "company_id": {"type": "integer", "minimum": 1, "nullable": true},
+            "order_id": {"type": "integer", "minimum": 1, "nullable": true},
+            "order_code": {"type": "string", "maxLength": 255, "nullable": true},
+            "reason": {"type": "string", "enum": ["delivery", "return", "order_ended", "cost_adjustment"], "nullable": true},
+            "period": {"type": "string", "maxLength": 7, "nullable": true},
+            "status": {"type": "string", "enum": ["pending", "held", "posted"], "nullable": true},
+            "hold_code": {"type": "string", "maxLength": 64, "nullable": true},
+            "batch_id": {"type": "integer", "minimum": 1, "nullable": true},
+            "batch_line_id": {"type": "integer", "minimum": 1, "nullable": true},
+            "entry_id": {"type": "integer", "minimum": 1, "nullable": true},
+            "entry_line_id": {"type": "integer", "minimum": 1, "nullable": true},
+            "search": {"type": "string", "maxLength": 100, "nullable": true},
+            "after_id": {"type": "integer", "minimum": 1, "nullable": true},
+            "page_size": {"type": "integer", "minimum": 1, "maximum": 100, "nullable": true}
+        }
+    })
 }

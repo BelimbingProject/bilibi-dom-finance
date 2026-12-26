@@ -340,6 +340,7 @@ classified AS (
     CASE WHEN r.cp_attach_cc THEN cv.value_id ELSE NULL END AS cp_dim_val_id,
     CASE
       WHEN e.currency_code <> $4 THEN 'currency_mismatch'
+      WHEN e.source_kind = 'wip_relief' AND e.amount <> round(e.amount, $21::integer) THEN 'precision_mismatch'
       WHEN r.account_role IS NULL THEN 'unmapped_roles'
       WHEN NOT r.accounts_valid THEN 'account_inactive'
       WHEN e.cost_center IS NOT NULL AND btrim(e.cost_center) <> ''
@@ -354,6 +355,8 @@ classified AS (
     CASE
       WHEN e.currency_code <> $4
         THEN format('Currency %s does not match book currency %s.', e.currency_code, $4)
+      WHEN e.source_kind = 'wip_relief' AND e.amount <> round(e.amount, $21::integer)
+        THEN format('Amount %s exceeds book currency precision (%s decimal places).', e.amount, $21::integer)
       WHEN r.account_role IS NULL
         THEN format('No account mapping for %s / %s.', e.account_role, e.counterpart_role)
       WHEN NOT r.accounts_valid
@@ -530,6 +533,7 @@ pub(crate) async fn preview_company_on(
         .ok_or(LedgerError::BookNotOpen)?;
     let ctx = PostingContext::load(client, tenant, company_id, book, period_filter).await?;
     let p = ctx.params();
+    let units = i32::from(ctx.book.minor_units.get());
 
     let held_sql = format!(
         "{CLASSIFY_CTE}
@@ -563,6 +567,7 @@ pub(crate) async fn preview_company_on(
                 &p.c2,
                 &p.d0,
                 &p.d1,
+                &units,
             ],
         )
         .await?;
@@ -612,6 +617,7 @@ pub(crate) async fn preview_company_on(
                 &p.c2,
                 &p.d0,
                 &p.d1,
+                &units,
             ],
         )
         .await?;

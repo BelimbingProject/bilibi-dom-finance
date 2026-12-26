@@ -4411,14 +4411,12 @@ pub use list_page::{ListPage, ListRequest};
 pub use money_seen::{MoneySeen, ENTRY as MONEY_SEEN_ENTRY};
 mod record_page;
 pub use inventory_accounting::{
-    FactoryWipReliefInput, HeldSummary, InventoryAccountRole, InventoryBatch, InventoryBatchDetail,
-    InventoryBatchLine, InventoryCounterpartRole, InventoryEventQuery, InventoryEventRecord,
-    InventoryMapping, InventoryMappingChange, InventoryPostPreview, InventoryPostResult,
-    InventorySummary, ManualWipLedgerEntry, NewInventoryMapping, PeriodInventoryStatus,
-    PlannedInventoryBatch, PlannedInventoryLine, UnmappedRolePair, WipReliefEventQuery,
-    WipReliefEventRecord, WipReliefOrderReconciliation, WipReliefReconciliationOptions,
-    WipReliefReconciliationPreview, WipReliefReconciliationResult, INVENTORY_PRINCIPAL,
-    WIP_COST_POSTED_EVENT, WIP_COST_SUBSCRIBER,
+    HeldSummary, InventoryAccountRole, InventoryBatch, InventoryBatchDetail, InventoryBatchLine,
+    InventoryCounterpartRole, InventoryEventQuery, InventoryEventRecord, InventoryMapping,
+    InventoryMappingChange, InventoryPostPreview, InventoryPostResult, InventorySummary,
+    NewInventoryMapping, PeriodInventoryStatus, PlannedInventoryBatch, PlannedInventoryLine,
+    StagedCostEvent, UnmappedRolePair, WipReliefEventQuery, WipReliefEventRecord,
+    INVENTORY_PRINCIPAL, WIP_COST_POSTED_EVENT, WIP_COST_SUBSCRIBER,
 };
 pub use owed::{DocumentTotals, Owed, OwedFigure, OwedSummary, PaymentStatus, Tally};
 pub use party_picker::{

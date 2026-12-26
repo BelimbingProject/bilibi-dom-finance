@@ -10,6 +10,7 @@ mod events;
 mod mappings;
 
 pub(super) use batches::BatchDetail;
+use events::EventRow;
 
 use super::{
     event_type, no_company, render, shell, unavailable, view, Flash, Pages, Read, Refusal, Review,
@@ -99,28 +100,6 @@ pub(super) struct SummaryView {
     pub unmapped_pairs: Vec<UnmappedPairView>,
     pub held_by_code: Vec<HeldBreakdownView>,
     pub periods: Vec<PeriodSummaryView>,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-pub(super) struct EventRow {
-    pub id: i64,
-    pub event_key: String,
-    pub movement_kind: String,
-    pub cost_source: String,
-    pub sku: String,
-    pub lot_code: Option<String>,
-    pub quantity: String,
-    pub native_unit_code: String,
-    pub amount: String,
-    pub currency_code: String,
-    pub effective_date: String,
-    pub account_role: String,
-    pub counterpart_role: String,
-    pub cost_center: Option<String>,
-    pub status: String,
-    pub hold_message: Option<String>,
-    pub batch_id: Option<i64>,
-    pub reversal_reason: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -226,7 +205,7 @@ impl InventoryPage {
             "ledger-inventory-events",
             vec![
                 BuiltinColumn::new("date", "Date"),
-                BuiltinColumn::new("item", "Item & movement"),
+                BuiltinColumn::new("item", "Source & movement"),
                 BuiltinColumn::new("roles", "Roles"),
                 BuiltinColumn::new("cost_center", "Cost center"),
                 BuiltinColumn::new("amount", "Amount").right(),
