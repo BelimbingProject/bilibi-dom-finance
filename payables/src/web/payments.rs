@@ -579,6 +579,12 @@ impl Payments {
                 None if r.already_paid => Html::text("Already paid"),
                 None => Html::text("—"),
             };
+            let mut status = f::request_status(&r.status)?;
+            if r.needs_paid_review {
+                status.push(&Html::text(" · Needs bank check"));
+            } else if r.bank_review_resolved {
+                status.push(&Html::text(" · Reconciled"));
+            }
             let mut row = FlexRow::new(r.id.to_string());
             row.dom_id = Some(format!("payables-payment-request-{}", r.id));
             row.label = Some(format!("Request #{} to {}", r.request_number, r.party_name));
@@ -598,7 +604,7 @@ impl Payments {
                 .cell("party", Cell::text(&r.party_name))
                 .slot("paid_from", AccountName::label(&account)?)
                 .slot("amount", render(Tabular { text: amount })?)
-                .slot("status", f::request_status(&r.status)?)
+                .slot("status", status)
                 .slot(
                     "payment",
                     match payment {

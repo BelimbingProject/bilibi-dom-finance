@@ -67,6 +67,7 @@ pub struct PaymentRequest {
     pub allocations: Vec<Allocation>,
     pub already_paid: bool,
     pub needs_paid_review: bool,
+    pub bank_review_resolved: bool,
     pub submitted_by_user_id: i64,
     pub submitted_by_impersonator_id: Option<i64>,
     pub submitted_at: String,
@@ -236,6 +237,7 @@ impl Payables {
         .await?;
         value["already_paid"] = json!(input.already_paid);
         value["needs_paid_review"] = json!(false);
+        value["bank_review_resolved"] = json!(false);
         value["submitted_by_user_id"] = json!(s.user());
         value["submitted_by_impersonator_id"] = json!(s.impersonator().map(|p| p.user()));
         let allocations = input.allocations.clone();
@@ -286,7 +288,7 @@ impl Payables {
         already_paid: bool,
     ) -> Result<PaymentRequest> {
         let r = request(c, s.tenant(), company, id).await?;
-        if r.status == "rejected" {
+        if r.status == "rejected" || r.bank_review_resolved {
             return Err(PayablesError::PaymentRequestDecided);
         }
         if let Some(payment_id) = r.decision.as_ref().and_then(|d| d.payment_id) {
@@ -641,10 +643,8 @@ impl Payables {
                 if b.document_type != "bill" || b.status != "posted" {
                     return Err(invalid("document_id", "is not a posted bill"));
                 }
-                orders::check_bill(c, s.tenant(), company, &b).await.map_err(|e| match e {
-                    PayablesError::Invalid(_) => invalid("document_id", "Check the supplier on this bill against the purchase order before paying."),
-                    other => other,
-                })?;
+                orders::check_settlement_supplier(c, s.tenant(), company, b.id, "document_id")
+                    .await?;
                 if b.party.key != key {
                     return Err(invalid(
                         "document_id",
@@ -1090,7 +1090,7 @@ pub(crate) async fn request(
     company: i64,
     id: i64,
 ) -> Result<PaymentRequest> {
-    let r=c.query_opt("SELECT request_number,payment_date::text,party_key,party_name,paid_from_account_id,amount,currency_code,book_currency_code,exchange_rate,functional_amount,reference,description,submitted_by_user_id,submitted_by_impersonator_id,submitted_at::text,already_paid,needs_paid_review FROM finance_payables_payment_requests WHERE tenant_id=$1 AND company_id=$2 AND id=$3",&[&tenant,&company,&id]).await?.ok_or(PayablesError::PaymentRequestNotFound)?;
+    let r=c.query_opt("SELECT request_number,payment_date::text,party_key,party_name,paid_from_account_id,amount,currency_code,book_currency_code,exchange_rate,functional_amount,reference,description,submitted_by_user_id,submitted_by_impersonator_id,submitted_at::text,already_paid,needs_paid_review,bank_review_resolved FROM finance_payables_payment_requests WHERE tenant_id=$1 AND company_id=$2 AND id=$3",&[&tenant,&company,&id]).await?.ok_or(PayablesError::PaymentRequestNotFound)?;
     let decision=c.query_opt("SELECT event,reason,payment_id,actor_user_id,actor_impersonator_id,occurred_at::text FROM finance_payables_payment_request_events WHERE tenant_id=$1 AND company_id=$2 AND request_id=$3",&[&tenant,&company,&id]).await?.map(|e|PaymentDecision {event:e.get(0),reason:e.get(1),payment_id:e.get(2),actor_user_id:e.get(3),actor_impersonator_id:e.get(4),occurred_at:e.get(5)});
     Ok(PaymentRequest {
         id,
@@ -1113,6 +1113,7 @@ pub(crate) async fn request(
         submitted_at: r.get(14),
         already_paid: r.get(15),
         needs_paid_review: r.get(16),
+        bank_review_resolved: r.get(17),
         status: decision.as_ref().map_or("submitted", |e| &e.event).into(),
         decision,
         allocations: allocations(c, tenant, company, id, true).await?,

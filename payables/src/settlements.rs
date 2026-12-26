@@ -383,6 +383,16 @@ impl Payables {
         let mut lines = vec![];
         if let Some(target) = target {
             target_facts=c.query_opt("SELECT to_jsonb(d) FROM finance_payables_documents d WHERE tenant_id=$1 AND company_id=$2 AND id=$3 AND document_type='bill' AND status='posted'",&[&s.tenant(),&company,&target]).await?.ok_or_else(||invalid("target_document_id","must identify an issued invoice or posted bill of the current company"))?.get(0);
+            if original.is_none() {
+                crate::orders::check_settlement_supplier(
+                    c,
+                    s.tenant(),
+                    company,
+                    target,
+                    "target_document_id",
+                )
+                .await?;
+            }
             if target_facts["party_key"] != facts["party_key"]
                 || target_facts["currency_code"] != facts["currency_code"]
             {
@@ -754,7 +764,10 @@ impl Payables {
         let source:Value=c.query_opt("SELECT to_jsonb(d) FROM finance_payables_documents d WHERE d.tenant_id=$1 AND d.company_id=$2 AND d.id=$3 AND d.document_type='opening_credit'",&[&s.tenant(),&company,&credit]).await?.ok_or_else(||invalid("credit_document_id","must identify a supplier credit"))?.get(0);
         let search = input["search"].as_str().unwrap_or("");
         let after = input["after_id"].as_i64().unwrap_or(0);
-        let rows=c.query("SELECT to_jsonb(d)||jsonb_build_object('available',finance_payables_residual($1,$2,d.id,'infinity'::date,9223372036854775807,9223372036854775807)) FROM finance_payables_documents d WHERE d.tenant_id=$1 AND d.company_id=$2 AND d.party_key::text=$3 AND d.currency_code=$4 AND d.document_type='bill' AND d.status='posted' AND d.id>$5 AND (strpos(lower(COALESCE(d.party_document_number,'')),lower($6))>0) AND NOT EXISTS(SELECT 1 FROM finance_payables_opening_items i JOIN finance_payables_opening_decisions x ON x.replaces_batch_id=i.batch_id AND x.tenant_id=$1 AND x.company_id=$2 WHERE i.tenant_id=$1 AND i.company_id=$2 AND i.document_id=d.id) AND finance_payables_residual($1,$2,d.id,'infinity'::date,9223372036854775807,9223372036854775807)>0 ORDER BY d.id LIMIT 101",&[&s.tenant(),&company,&source["party_key"].as_str().map(str::to_owned).unwrap_or_else(||source["party_key"].to_string()),&source["currency_code"].as_str().ok_or(Error::Internal)?,&after,&search]).await?;
+        let rows=c.query("SELECT to_jsonb(d)||jsonb_build_object('available',finance_payables_residual($1,$2,d.id,'infinity'::date,9223372036854775807,9223372036854775807)) FROM finance_payables_documents d WHERE d.tenant_id=$1 AND d.company_id=$2 AND d.party_key::text=$3 AND d.currency_code=$4 AND d.document_type='bill' AND d.status='posted' AND d.id>$5 AND NOT EXISTS(
+            SELECT 1 FROM finance_payables_bill_supplier_issues x
+            WHERE x.tenant_id=d.tenant_id AND x.company_id=d.company_id AND x.document_id=d.id
+        ) AND (strpos(lower(COALESCE(d.party_document_number,'')),lower($6))>0) AND NOT EXISTS(SELECT 1 FROM finance_payables_opening_items i JOIN finance_payables_opening_decisions x ON x.replaces_batch_id=i.batch_id AND x.tenant_id=$1 AND x.company_id=$2 WHERE i.tenant_id=$1 AND i.company_id=$2 AND i.document_id=d.id) AND finance_payables_residual($1,$2,d.id,'infinity'::date,9223372036854775807,9223372036854775807)>0 ORDER BY d.id LIMIT 101",&[&s.tenant(),&company,&source["party_key"].as_str().map(str::to_owned).unwrap_or_else(||source["party_key"].to_string()),&source["currency_code"].as_str().ok_or(Error::Internal)?,&after,&search]).await?;
         let more = rows.len() > 100;
         let targets: Vec<Value> = rows.into_iter().take(100).map(|r| r.get(0)).collect();
         let next = more

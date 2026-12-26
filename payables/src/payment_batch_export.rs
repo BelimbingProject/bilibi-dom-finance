@@ -155,29 +155,14 @@ impl Payables {
                 _ => PayablesError::PaymentBatchNotDraft,
             });
         }
-        // A draft can predate the paid flag or the order supplier check.
-        // Recheck before generating bytes and again in the locked commit.
-        if let Some(row) = c.query_opt(
-            "SELECT i.line_number, r.already_paid, r.needs_paid_review
-             FROM finance_payables_payment_batch_items i
-             JOIN finance_payables_payment_requests r
-               ON r.tenant_id=i.tenant_id AND r.company_id=i.company_id AND r.id=i.request_id
-             WHERE i.tenant_id=$1 AND i.company_id=$2 AND i.batch_id=$3
-               AND (r.already_paid OR r.needs_paid_review OR EXISTS (
-                  SELECT 1 FROM finance_payables_request_supplier_issues x
-                  WHERE x.tenant_id=r.tenant_id AND x.company_id=r.company_id AND x.request_id=r.id))
-             ORDER BY i.line_number LIMIT 1",
-            &[&s.tenant(),&company,&batch_id],
-        ).await? {
-            let line: i32 = row.get(0);
-            let reason = if row.get::<_, bool>(1) {
-                "was already paid"
-            } else if row.get::<_, bool>(2) {
-                "needs a bank statement check"
-            } else {
-                "needs a supplier check"
-            };
-            return Err(invalid("batch_id", format!("Cancel this batch and exclude line {line}, which {reason}.")));
+        if let Some((line, reason)) = batch.items.iter().find_map(|item| {
+            item.export_blocker()
+                .map(|reason| (item.line_number, reason))
+        }) {
+            return Err(invalid(
+                "batch_id",
+                format!("Cancel this batch and exclude line {line}, which {reason}."),
+            ));
         }
         let format = self
             .formats

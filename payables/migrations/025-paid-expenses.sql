@@ -6,6 +6,7 @@
 -- requests already in batches. Do not rewrite those batches or their files.
 ALTER TABLE finance_payables_payment_requests
   ADD COLUMN IF NOT EXISTS needs_paid_review boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS bank_review_resolved boolean NOT NULL DEFAULT false,
   DISABLE TRIGGER finance_payables_payment_requests_append_only;
 
 WITH created AS MATERIALIZED (
@@ -52,6 +53,19 @@ WHERE r.tenant_id=x.tenant_id AND r.company_id=x.company_id AND r.id=x.request_i
     SELECT applied_at AT TIME ZONE 'UTC' FROM bilibi_migrations
     WHERE version='finance-payables-024-already-paid'));
 
+UPDATE finance_payables_payment_requests r
+SET needs_paid_review=false, bank_review_resolved=true
+WHERE (r.already_paid OR r.needs_paid_review)
+  AND EXISTS (
+    SELECT 1 FROM finance_payables_payment_batch_items i
+    WHERE i.tenant_id=r.tenant_id AND i.company_id=r.company_id AND i.request_id=r.id
+      AND i.status IN ('accepted', 'rejected')
+      AND NOT EXISTS (
+        SELECT 1 FROM finance_payables_payment_batch_confirmations c
+        WHERE c.tenant_id=i.tenant_id AND c.company_id=i.company_id AND c.rejected_item_id=i.id
+      )
+  );
+
 ALTER TABLE finance_payables_payment_requests
   ENABLE TRIGGER finance_payables_payment_requests_append_only;
 
@@ -64,18 +78,34 @@ BEGIN
       USING ERRCODE = 'restrict_violation';
   END IF;
 
-  IF (to_jsonb(NEW) - 'already_paid' - 'needs_paid_review') IS DISTINCT FROM
-     (to_jsonb(OLD) - 'already_paid' - 'needs_paid_review')
-     OR NEW.needs_paid_review
+  IF (to_jsonb(NEW) - 'already_paid' - 'needs_paid_review' - 'bank_review_resolved') IS DISTINCT FROM
+     (to_jsonb(OLD) - 'already_paid' - 'needs_paid_review' - 'bank_review_resolved')
+     OR NEW.needs_paid_review OR OLD.bank_review_resolved
   THEN
     RAISE EXCEPTION 'payment request % is append-only; only already_paid may change',
       OLD.id
       USING ERRCODE = 'restrict_violation';
   END IF;
 
-  IF (NEW.already_paid OR OLD.needs_paid_review) AND EXISTS (
+  IF NEW.bank_review_resolved THEN
+    IF NOT (OLD.already_paid OR OLD.needs_paid_review)
+       OR NEW.already_paid IS DISTINCT FROM OLD.already_paid
+       OR NOT EXISTS (
+         SELECT 1 FROM finance_payables_payment_batch_items bi
+         WHERE bi.tenant_id=NEW.tenant_id AND bi.company_id=NEW.company_id
+           AND bi.request_id=NEW.id AND bi.status IN ('accepted', 'rejected')
+           AND NOT EXISTS (
+             SELECT 1 FROM finance_payables_payment_batch_confirmations c
+             WHERE c.tenant_id=bi.tenant_id AND c.company_id=bi.company_id AND c.rejected_item_id=bi.id
+           )
+       )
+    THEN
+      RAISE EXCEPTION 'payment request % has no bank review to resolve', NEW.id
+        USING ERRCODE = 'restrict_violation';
+    END IF;
+  ELSIF (NEW.already_paid OR OLD.needs_paid_review) AND EXISTS (
     SELECT 1 FROM finance_payables_payment_batch_items bi
-    WHERE bi.company_id = NEW.company_id
+    WHERE bi.tenant_id = NEW.tenant_id AND bi.company_id = NEW.company_id
       AND bi.request_id = NEW.id
       AND bi.status IN ('pending', 'exported', 'accepted')
   ) THEN
@@ -94,7 +124,7 @@ BEGIN
   IF EXISTS (
     SELECT 1 FROM finance_payables_payment_requests r
     WHERE r.tenant_id=NEW.tenant_id AND r.company_id=NEW.company_id AND r.id=NEW.request_id
-      AND (r.already_paid OR r.needs_paid_review)
+      AND (r.already_paid OR r.needs_paid_review OR r.bank_review_resolved)
   ) THEN
     RAISE EXCEPTION 'payment request % was already paid outside a payment file or needs review',
       NEW.request_id
@@ -111,5 +141,12 @@ DROP TRIGGER finance_payables_payment_batch_items_not_already_paid
   ON finance_payables_payment_batch_items;
 CREATE TRIGGER finance_payables_payment_batch_items_not_already_paid
   BEFORE INSERT OR UPDATE OF status ON finance_payables_payment_batch_items
-  FOR EACH ROW WHEN (NEW.status IN ('pending', 'exported'))
+  FOR EACH ROW WHEN (NEW.status = 'pending')
+  EXECUTE FUNCTION finance_payables_refuse_already_paid_batch_item();
+
+DROP TRIGGER IF EXISTS finance_payables_payment_batch_items_export_eligible
+  ON finance_payables_payment_batch_items;
+CREATE TRIGGER finance_payables_payment_batch_items_export_eligible
+  BEFORE UPDATE OF status ON finance_payables_payment_batch_items
+  FOR EACH ROW WHEN (OLD.status = 'pending' AND NEW.status = 'exported')
   EXECUTE FUNCTION finance_payables_refuse_already_paid_batch_item();

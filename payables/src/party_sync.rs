@@ -137,6 +137,7 @@ impl Subscribe for SupplierRegistered {
                 &registered.party_kind,
                 registered.party_id,
                 registered.supplier_id,
+                true,
             )
             .await?;
             // The upgrade refresh carries only identity. It must never rewind
@@ -172,6 +173,7 @@ pub(crate) async fn link(
     kind: &str,
     party: i64,
     supplier: Option<i64>,
+    register: bool,
 ) -> bilibi_database::Result<Vec<Change>> {
     if !matches!(kind, "company" | "person") || party <= 0 {
         return Err(Error::Invalid);
@@ -206,6 +208,9 @@ pub(crate) async fn link(
             old,
             new,
         }]);
+    }
+    if !register {
+        return Ok(Vec::new());
     }
     let row = tx
         .query_one(

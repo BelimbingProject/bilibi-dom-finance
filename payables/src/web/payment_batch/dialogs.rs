@@ -269,8 +269,11 @@ impl BatchDialogs {
                 actions: f::actions(buttons)?,
             })?
         } else {
-            let pending_in_batch =
-                b.item_count - b.accepted_count.unwrap_or(0) - b.rejected_count.unwrap_or(0);
+            let pending_in_batch = b
+                .items
+                .iter()
+                .filter(|item| item.status == "exported" || item.can_replace_manual_rejection())
+                .count();
             let upload = render(
                 self.uploads
                     .input(CONFIRM_UPLOAD, "batch-confirm-file")

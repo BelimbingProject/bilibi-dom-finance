@@ -314,6 +314,8 @@ impl Payables {
                 if b.document_type != "bill" || b.status != "posted" {
                     return Err(invalid("document_id", "is not a posted bill"));
                 }
+                crate::orders::check_settlement_supplier(c, tenant, company, b.id, "document_id")
+                    .await?;
                 if b.party.key != prepayment.party_key {
                     return Err(invalid(
                         "document_id",

@@ -392,7 +392,13 @@ async fn upgrade(
 ) -> Outcome<()> {
     let p = ctx.payables;
     let mut payments = Vec::new();
-    for number in ["OLD-LOOSE", "OLD-DRAFT", "OLD-EXPORTED", "OLD-UNKNOWN"] {
+    for number in [
+        "OLD-LOOSE",
+        "OLD-DRAFT",
+        "OLD-EXPORTED",
+        "OLD-UNKNOWN",
+        "OLD-UNKNOWN-EXPORTED",
+    ] {
         receipt.party_document_number = number.into();
         let expense = p
             .record_direct_expense(db, ctx.manager, COMPANY, &receipt)
@@ -415,7 +421,12 @@ async fn upgrade(
         .create_payment_batch(db, ctx.admin, COMPANY, &batch(vec![waiting, payments[1]]))
         .await?;
     let old = p
-        .create_payment_batch(db, ctx.admin, COMPANY, &batch(vec![payments[2]]))
+        .create_payment_batch(
+            db,
+            ctx.admin,
+            COMPANY,
+            &batch(vec![payments[2], payments[4]]),
+        )
         .await?;
     let exported = p
         .export_payment_batch(db, ctx.admin, COMPANY, old.id)
@@ -424,14 +435,25 @@ async fn upgrade(
         .await?
         .iter()
         .any(|(id, _)| *id == payments[0]));
-    // Simulate expiry for one trace without deleting any audit evidence.
+    for payment_id in [payments[2], payments[4]] {
+        p.reject_batch_payment(
+            db,
+            ctx.admin,
+            COMPANY,
+            old.id,
+            payment_id,
+            "Marked rejected before the return file arrived",
+        )
+        .await?;
+    }
+    // Simulate expiry without deleting any audit evidence.
     let sql = db.get().await?;
     sql.batch_execute(
         "CREATE TEMP VIEW base_audit_mutations AS
          SELECT * FROM public.base_audit_mutations WHERE trace_id NOT IN (
             SELECT trace_id FROM public.base_audit_mutations
             WHERE auditable_type='finance.payables.payment_request'
-              AND new_values->>'reference'='OLD-UNKNOWN');
+              AND new_values->>'reference' IN ('OLD-UNKNOWN', 'OLD-UNKNOWN-EXPORTED'));
          CREATE TEMP VIEW bilibi_migrations AS
          SELECT version,now() AS applied_at FROM public.bilibi_migrations;",
     )
@@ -478,20 +500,56 @@ async fn upgrade(
             .export_sha256,
         exported.export_sha256
     );
+    let held_request = exported
+        .items
+        .iter()
+        .find(|i| i.payment_id == payments[4])
+        .unwrap();
+    assert!(
+        p.get_payment_request(db, ctx.admin, COMPANY, held_request.request_id)
+            .await?
+            .needs_paid_review
+    );
+    let paid_request = exported
+        .items
+        .iter()
+        .find(|i| i.payment_id == payments[2])
+        .unwrap();
     let answer = bilibi_finance_payables::BatchConfirmationInput {
         file_name: "bank-return.csv".into(),
         content_type: Some("text/csv".into()),
-        bytes: b"line_number,status,bank_reference\r\n1,accepted,BNK-1\r\n".to_vec(),
+        bytes: format!(
+            "line_number,status,bank_reference\r\n{},accepted,BNK-1\r\n{},rejected,BNK-2\r\n",
+            paid_request.line_number, held_request.line_number,
+        )
+        .into_bytes(),
     };
     let confirmed = p
         .confirm_payment_batch(db, ctx.admin, COMPANY, old.id, &answer)
         .await?;
-    assert_eq!(confirmed.items[0].status, "accepted");
-    assert!(
-        p.get_payment_request(db, ctx.admin, COMPANY, confirmed.items[0].request_id)
-            .await?
-            .already_paid
-    );
+    assert_eq!(confirmed.status, "confirmed");
+    assert_eq!(confirmed.accepted_count, Some(1));
+    assert_eq!(confirmed.rejected_count, Some(1));
+    assert_eq!(confirmed.export_sha256, exported.export_sha256);
+    for (request, status, reference, paid) in [
+        (paid_request, "accepted", "BNK-1", true),
+        (held_request, "rejected", "BNK-2", false),
+    ] {
+        let item = confirmed.items.iter().find(|i| i.id == request.id).unwrap();
+        assert_eq!(item.status, status);
+        assert_eq!(item.bank_reference.as_deref(), Some(reference));
+        assert!(item.rejected_by_user_id.is_none());
+        let request = p
+            .get_payment_request(db, ctx.admin, COMPANY, request.request_id)
+            .await?;
+        assert_eq!(request.already_paid, paid);
+        assert!(!request.needs_paid_review && request.bank_review_resolved);
+    }
+    assert!(matches!(
+        p.create_payment_batch(db, ctx.admin, COMPANY, &batch(vec![payments[4]]))
+            .await,
+        Err(PayablesError::Invalid(_))
+    ));
     let available = offered(db, ctx).await?;
     assert!(available.iter().any(|(id, _)| *id == waiting));
     assert!(!available.iter().any(|(id, _)| payments.contains(id)));

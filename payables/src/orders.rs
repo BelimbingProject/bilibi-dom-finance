@@ -107,8 +107,16 @@ impl Subscribe for PurchaseOrders {
                 order.supplier_party_kind,
                 order.supplier_party_id,
             ) {
-                changes = party_sync::link(tx, tenant, order.company_id, &kind, id, Some(supplier))
-                    .await?;
+                changes = party_sync::link(
+                    tx,
+                    tenant,
+                    order.company_id,
+                    &kind,
+                    id,
+                    Some(supplier),
+                    false,
+                )
+                .await?;
             }
             for line in &order.lines {
                 let ordered = quantity(&line.quantity)?;
@@ -672,6 +680,29 @@ pub(crate) async fn order_line(
         superseded_by_amendment_id: r.get(5),
         received_quantity: r.get::<_, Decimal>(6).max(Decimal::ZERO),
     }))
+}
+
+pub(crate) async fn check_settlement_supplier(
+    c: &dyn OperationClient,
+    tenant: i64,
+    company: i64,
+    document_id: i64,
+    field: &'static str,
+) -> Result<()> {
+    if c.query_opt(
+        "SELECT 1 FROM finance_payables_bill_supplier_issues
+         WHERE tenant_id=$1 AND company_id=$2 AND document_id=$3 LIMIT 1",
+        &[&tenant, &company, &document_id],
+    )
+    .await?
+    .is_some()
+    {
+        return Err(invalid(
+            field,
+            "Check the supplier on this bill against the purchase order before settling it.",
+        ));
+    }
+    Ok(())
 }
 
 /// An approval exception may cover price or quantity, never the payee.

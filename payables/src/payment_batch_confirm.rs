@@ -60,7 +60,13 @@ impl Payables {
             }
         };
         let batch = bstore::fetch_batch(c, &self.formats, s.tenant(), company, batch_id).await?;
-        if batch.status != "exported" {
+        if batch.status != "exported"
+            && !(batch.status == "confirmed"
+                && batch
+                    .items
+                    .iter()
+                    .any(PaymentBatchItem::can_replace_manual_rejection))
+        {
             return Err(match batch.status.as_str() {
                 "confirmed" if batch.items.iter().any(|i| i.rejected_by_user_id.is_some()) => {
                     PayablesError::PaymentBatchConfirmedByHand
@@ -298,12 +304,28 @@ impl Payables {
         staged: Option<&StagedArtifact>,
     ) -> Result<PaymentBatch> {
         join(tx, s, company, POST_PAYMENTS).await?;
-        let (batch, preview) = self
+        let (mut batch, preview) = self
             .evaluate_confirmation_on(tx.sql(), s, company, batch_id, input)
             .await?;
         if let Some(staged) = staged {
             if staged.sha256 != preview.sha256 {
                 return Err(PayablesError::Failed(Error::Conflict));
+            }
+        }
+        for outcome in &preview.items {
+            let index = batch
+                .items
+                .iter()
+                .position(|item| item.id == outcome.item_id)
+                .ok_or(Error::Internal)?;
+            let item = &batch.items[index];
+            if item.can_replace_manual_rejection() {
+                remove_rejection(tx, s, company, &batch, item.id).await?;
+                let rejected = batch.rejected_count.unwrap_or(0) - 1;
+                let settled = batch.accepted_count.unwrap_or(0) + rejected > 0;
+                batch.accepted_count = batch.accepted_count.filter(|_| settled);
+                batch.rejected_count = settled.then_some(rejected);
+                batch.items[index].status = "exported".into();
             }
         }
         let conf_record = json!({
@@ -545,6 +567,20 @@ async fn record_outcomes(
     };
     let confirmed_by_user = (next_status == "confirmed").then_some(actor_user);
     let confirmed_by_imp = (next_status == "confirmed").then_some(actor_imp).flatten();
+    let reconciled_requests: Vec<i64> = if record["rejected_item_id"].is_null() {
+        batch
+            .items
+            .iter()
+            .filter(|item| {
+                !item.bank_review_resolved
+                    && item.needs_bank_reconciliation()
+                    && outcomes.iter().any(|outcome| outcome.item_id == item.id)
+            })
+            .map(|item| item.request_id)
+            .collect()
+    } else {
+        Vec::new()
+    };
     record["tenant_id"] = json!(tenant);
     record["company_id"] = json!(company);
     record["batch_id"] = json!(batch_id);
@@ -584,6 +620,22 @@ async fn record_outcomes(
                     after_item,
                 ));
             }
+            let reviewed = sql
+                .query(
+                    "WITH prior AS MATERIALIZED (
+                   SELECT id, to_jsonb(r) AS before FROM finance_payables_payment_requests r
+                   WHERE tenant_id=$1 AND company_id=$2 AND id=ANY($3)
+                 )
+                 UPDATE finance_payables_payment_requests r
+                 SET needs_paid_review=false, bank_review_resolved=true
+                 FROM prior WHERE r.tenant_id=$1 AND r.company_id=$2 AND r.id=prior.id
+                 RETURNING r.id, prior.before, to_jsonb(r)",
+                    &[&tenant, &company, &reconciled_requests],
+                )
+                .await?;
+            changes.extend(reviewed.iter().map(|row| {
+                store::update_change(Table::Requests, row.get(0), row.get(1), row.get(2))
+            }));
             let before_batch =
                 store::raw(sql, Table::PaymentBatches, tenant, company, batch_id).await?;
             sql.execute(
@@ -810,7 +862,11 @@ fn match_confirmation_rows(
         // A person may mark a payment rejected before the bank's file arrives;
         // the file saying the same must still settle the other lines.
         let marked_rejected = item.rejected_by_user_id.is_some();
-        if marked_rejected && row.outcome == BatchConfirmationOutcome::Accepted {
+        let replaces_rejection = item.can_replace_manual_rejection();
+        if marked_rejected
+            && row.outcome == BatchConfirmationOutcome::Accepted
+            && !replaces_rejection
+        {
             let next = undo_blockers.get(&item.id).map_or_else(
                 || "Choose Undo rejection on that line, then import the file again".to_owned(),
                 |why| format!("{why}. To import the other lines, remove this one from the file"),
@@ -822,6 +878,14 @@ fn match_confirmation_rows(
                     item.line_number
                 ),
             ));
+        }
+        if replaces_rejection {
+            if let Some(why) = undo_blockers.get(&item.id) {
+                return Err(invalid(
+                    "content",
+                    format!("Batch line {}. {why}", item.line_number),
+                ));
+            }
         }
         if item.status != "exported" && !marked_rejected {
             return Err(invalid(
@@ -844,7 +908,7 @@ fn match_confirmation_rows(
                 ));
             }
         }
-        if marked_rejected {
+        if marked_rejected && !replaces_rejection {
             continue;
         }
         let bank_ref = optional(&row.bank_reference, "bank_reference", 120)?;
