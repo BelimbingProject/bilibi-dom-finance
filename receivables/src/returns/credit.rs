@@ -161,6 +161,7 @@ impl Receivables {
              JOIN finance_receivables_documents d ON d.id=c.document_id AND d.tenant_id=$1 AND d.company_id=$2 AND d.status<>'discarded'
              CROSS JOIN LATERAL jsonb_to_recordset(c.quantities) q(order_line_number integer,quantity numeric)
              WHERE c.tenant_id=$1 AND c.company_id=$2 AND c.sales_return_id=$3
+               AND q.order_line_number IS NOT NULL
              GROUP BY q.order_line_number",
             &[&tenant, &company, &id],
         ).await?;

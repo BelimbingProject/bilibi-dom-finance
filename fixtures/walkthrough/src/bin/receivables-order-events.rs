@@ -390,7 +390,7 @@ async fn main() -> Outcome<()> {
                 "line_number": 1,
                 "order_line_number": 1,
                 "description": "Zero-rated export service",
-                "quantity": "1",
+                "quantity": "2",
                 "unit_price": "100.00",
                 "tax_code": null,
                 "tax_rate": "0"
@@ -400,9 +400,93 @@ async fn main() -> Outcome<()> {
     .await?;
     let returns = ar.sales_returns(db, &manager, COMPANY, 0, 100).await?;
     assert_eq!(returns.len(), 1);
+    let legacy_return = returns[0].id;
+    let legacy_line = |quantity| {
+        json!([{
+            "description": "Zero-rated export service",
+            "quantity": quantity,
+            "unit_price": "100.00",
+            "account_id": account("4000")
+        }])
+    };
+    let legacy = ar
+        .create_draft(
+            db,
+            &manager,
+            COMPANY,
+            &json!({
+                "kind": "credit_note",
+                "customer_id": issued.customer_id,
+                "credited_document_id": issued.id,
+                "issue_date": "2026-03-10",
+                "description": "Returned untaxed units",
+                "lines": legacy_line("2")
+            }),
+        )
+        .await?;
+    let legacy = ar
+        .update_draft(
+            db,
+            &manager,
+            COMPANY,
+            legacy.id,
+            &json!({
+                "lines": legacy_line("1")
+            }),
+        )
+        .await?;
+    {
+        let client = db.get_mut().await?;
+        let tx = (**client).transaction().await?;
+        tx.batch_execute("DROP TABLE finance_receivables_return_credits")
+            .await?;
+        tx.batch_execute(include_str!(
+            "../../../../receivables/migrations/028-discarded-sales-draft-links.sql"
+        ))
+        .await?;
+        tx.execute(
+            "UPDATE finance_receivables_sales_returns SET document_id=$1 WHERE tenant_id=1 AND company_id=$2 AND id=$3",
+            &[&legacy.id, &COMPANY, &legacy_return],
+        ).await?;
+        tx.batch_execute(include_str!(
+            "../../../../receivables/migrations/029-return-credits.sql"
+        ))
+        .await?;
+        tx.batch_execute(include_str!(
+            "../../../../receivables/migrations/030-reopen-discarded-return-credits.sql"
+        ))
+        .await?;
+        tx.batch_execute(include_str!(
+            "../../../../receivables/migrations/031-reserve-saved-return-credits.sql"
+        ))
+        .await?;
+        tx.commit().await?;
+    }
+    let preserved = ar.get_document(db, &manager, COMPANY, legacy.id).await?;
+    assert_eq!(preserved.status, "draft");
+    assert_eq!(preserved.credited_document_id, Some(issued.id));
+    assert_eq!(preserved.lines[0].quantity.normalize().to_string(), "1");
+    assert_eq!(
+        preserved.sales_return.expect("legacy link").id,
+        legacy_return
+    );
     let cn_draft = ar
         .credit_sales_return(db, &manager, COMPANY, returns[0].id, None, None)
         .await?;
+    assert_ne!(cn_draft.id, legacy.id);
+    assert_eq!(cn_draft.lines[0].quantity.normalize().to_string(), "1");
+    assert_eq!(
+        cn_draft
+            .sales_return
+            .as_ref()
+            .expect("completed link")
+            .document_ids,
+        [legacy.id, cn_draft.id]
+    );
+    let retry = ar
+        .credit_sales_return(db, &manager, COMPANY, legacy_return, None, None)
+        .await?;
+    assert_eq!(retry.id, cn_draft.id);
     assert_eq!(cn_draft.kind, "credit_note");
     assert_eq!(cn_draft.status, "draft");
     assert_eq!(cn_draft.credited_document_id, Some(issued.id));

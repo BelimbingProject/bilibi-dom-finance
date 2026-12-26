@@ -118,7 +118,8 @@ inventory::submit! {
             ("finance-receivables-027-sales-billing", include_str!("../migrations/027-sales-billing.sql")),
             ("finance-receivables-028-discarded-sales-draft-links", include_str!("../migrations/028-discarded-sales-draft-links.sql")),
             ("finance-receivables-029-return-credits", include_str!("../migrations/029-return-credits.sql")),
-            ("finance-receivables-030-reopen-discarded-return-credits", include_str!("../migrations/030-reopen-discarded-return-credits.sql"))],
+            ("finance-receivables-030-reopen-discarded-return-credits", include_str!("../migrations/030-reopen-discarded-return-credits.sql")),
+            ("finance-receivables-031-reserve-saved-return-credits", include_str!("../migrations/031-reserve-saved-return-credits.sql"))],
         services: &[Service { id: SERVICE, factory: |services| {
             let receivables = Arc::new(Receivables {
                 ledger: services.get(bilibi_finance_ledger::SERVICE)?,

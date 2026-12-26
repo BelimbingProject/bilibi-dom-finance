@@ -39,7 +39,9 @@ pub(super) async fn candidates(
                  WHERE i.tenant_id=$1 AND i.company_id=$2 AND i.document_id=d.id
                    AND i.order_id=$4 AND i.matches_order)
          ), taken AS (
-           SELECT n.credited_document_id, q.order_line_number, q.invoice_line_number, sum(q.quantity) AS quantity
+           SELECT n.credited_document_id,
+                  CASE WHEN q.invoice_line_number IS NULL THEN q.order_line_number END AS order_line_number,
+                  q.invoice_line_number, sum(q.quantity) AS quantity
            FROM invoices i JOIN finance_receivables_documents n ON n.credited_document_id=i.id
              AND n.tenant_id=$1 AND n.company_id=$2 AND n.status<>'discarded'
            JOIN finance_receivables_return_credits c ON c.document_id=n.id
@@ -65,7 +67,7 @@ pub(super) async fn candidates(
          SELECT to_jsonb(i), b.original, greatest(b.quantity-coalesce(exact.quantity,0),0), coalesce(legacy.quantity,0),
                 b.description,b.unit_price,b.price_includes_tax,b.tax_code,b.rate,b.account_id,b.tariff_code,b.line_number
          FROM billed b JOIN invoices i USING(id)
-         LEFT JOIN taken exact ON exact.credited_document_id=i.id AND exact.order_line_number=b.original
+         LEFT JOIN taken exact ON exact.credited_document_id=i.id
            AND exact.invoice_line_number=b.line_number
          LEFT JOIN taken legacy ON legacy.credited_document_id=i.id AND legacy.order_line_number=b.original
            AND legacy.invoice_line_number IS NULL
