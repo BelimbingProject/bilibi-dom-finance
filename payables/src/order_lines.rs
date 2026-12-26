@@ -36,7 +36,7 @@ pub(crate) struct BillableLine {
     pub received_quantity: Decimal,
     /// Billed before the order was entered, plus posted bills less debit notes.
     pub billed_quantity: Decimal,
-    pub credited_balance: Option<matching::CreditedBalance>,
+    pub price_carry: Decimal,
     /// On bills recorded and not posted yet.
     pub waiting_quantity: Decimal,
     pub billing: Billing,
@@ -150,6 +150,7 @@ async fn read(
                     GREATEST(l.received_quantity,0) AS received,
                     l.already_billed_quantity+COALESCE(b.posted,0) AS billed,
                     COALESCE(b.waiting,0) AS waiting,
+                    COALESCE(b.price_carry,0) AS price_carry,
                     owner.vendor_id IS NOT NULL AS known
                 FROM finance_payables_order_lines l
                 JOIN finance_payables_order_owners owner
@@ -158,6 +159,9 @@ async fn read(
                 LEFT JOIN LATERAL (
                     SELECT sum(CASE WHEN d.document_type='bill' THEN x.quantity ELSE -x.quantity END)
                             FILTER (WHERE d.status='posted') AS posted,
+                        sum((CASE WHEN d.document_type='bill' THEN 1 ELSE -1 END)
+                            * (x.quantity * l.unit_price - x.amount))
+                            FILTER (WHERE d.status='posted' AND d.currency_code=l.currency_code) AS price_carry,
                         sum(x.quantity) FILTER (WHERE d.document_type='bill'
                             AND d.status IN ('draft','approved','held') AND d.id IS DISTINCT FROM $6) AS waiting
                     FROM finance_payables_document_lines x
@@ -188,7 +192,7 @@ async fn read(
              SELECT order_line_id,order_id,order_number,line_number,description,unit,currency_code,
                 unit_price,quantity,received,billed,waiting,known,stage,
                 GREATEST(CASE stage WHEN 0 THEN receivable WHEN 1 THEN orderable ELSE 0 END,0),
-                to_bill,not_received,superseded,order_status
+                to_bill,not_received,superseded,order_status,price_carry
              FROM counted
              WHERE NOT EXISTS (
                 SELECT 1 FROM unnest($8::text[]) word
@@ -211,8 +215,6 @@ async fn read(
             ],
         )
         .await?;
-    let ids: Vec<i64> = rows.iter().map(|r| r.get(0)).collect();
-    let credits = matching::credited_balances(c, tenant, company, &ids).await?;
     Ok(rows
         .iter()
         .map(|r| {
@@ -234,7 +236,7 @@ async fn read(
                 ordered_quantity: ordered,
                 received_quantity: received,
                 billed_quantity: billed,
-                credited_balance: credits.get(&r.get::<_, i64>(0)).copied(),
+                price_carry: figure(19),
                 waiting_quantity: figure(11),
                 billing: closed.unwrap_or_else(|| match r.get::<_, i32>(13) {
                     0 => Billing::ToBill,

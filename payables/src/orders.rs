@@ -240,8 +240,7 @@ async fn net_billed_on_line(
     company: i64,
     order_line: i64,
 ) -> DbResult<Decimal> {
-    let totals =
-        crate::matching::billed_quantities(c, tenant, company, &[order_line], None).await?;
+    let totals = crate::matching::billed_quantities(c, tenant, company, &[order_line]).await?;
     Ok(totals.get(&order_line).copied().unwrap_or_default())
 }
 

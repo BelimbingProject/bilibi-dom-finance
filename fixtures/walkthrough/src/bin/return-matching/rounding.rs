@@ -18,11 +18,13 @@ impl Walkthrough<'_> {
             json!({
                 "company_id": COMPANY, "supplier_id": supplier_id, "currency_code": "MYR",
                 "lines": [{"description": "Sealant", "quantity": "3", "unit": "kg", "unit_price": "0.33"},
-                          {"description": "Resin", "quantity": "3", "unit": "kg", "unit_price": "0.33"}]
+                          {"description": "Resin", "quantity": "3", "unit": "kg", "unit_price": "0.33"},
+                          {"description": "Adhesive", "quantity": "6", "unit": "kg", "unit_price": "0.33"}]
             }),
         )
         .await?;
         let other = po["record"]["lines"][1]["id"].as_i64().unwrap();
+        let adhesive = po["record"]["lines"][2]["id"].as_i64().unwrap();
         let po_id = po["record"]["id"].as_i64().unwrap();
         let line_id = po["record"]["lines"][0]["id"].as_i64().unwrap();
         for (step, scope) in [("submit", manager), ("approve", admin), ("send", manager)] {
@@ -128,7 +130,47 @@ impl Walkthrough<'_> {
             .await?;
         let reopened = self.offered(json!({"order_line_ids":[other]})).await?;
         assert_eq!(reopened[0]["quantity_left"], "1.5");
-        println!("PASS split bills 0.50 + 0.49, payment reversal, debit and rebill, split receipts billed at 0.99");
+
+        self.post_receipt(po_id, adhesive, "6").await?;
+        let mut first_and_third = Vec::new();
+        for (number, amount) in [
+            ("BILL-ADHESIVE-1", "0.50"),
+            ("BILL-ADHESIVE-2", "0.49"),
+            ("BILL-ADHESIVE-3", "0.50"),
+            ("BILL-ADHESIVE-4", "0.49"),
+        ] {
+            let bill = self
+                .bill(vendor_id, number, adhesive, "1.5", amount)
+                .await?;
+            assert_eq!(bill.match_status.as_deref(), Some("matched"));
+            if amount == "0.50" {
+                first_and_third.push(bill.id);
+            }
+        }
+        for (bill, number) in first_and_third
+            .into_iter()
+            .zip(["DN-ADHESIVE-1", "DN-ADHESIVE-3"])
+        {
+            self.post_debit_note(bill, adhesive, number, Decimal::new(15, 1), "0.50")
+                .await?;
+        }
+        let reopened = self.offered(json!({"order_line_ids":[adhesive]})).await?;
+        assert_eq!(reopened[0]["quantity_left"], "3");
+        assert_eq!(reopened[0]["price_carry"], "0.01");
+        let short = self
+            .bill(vendor_id, "BILL-ADHESIVE-SHORT", adhesive, "3", "0.99")
+            .await?;
+        assert_eq!(short.match_status.as_deref(), Some("held"));
+        let held = &short.match_events.last().unwrap().lines[0].exceptions;
+        assert!(
+            held.len() == 1 && held[0].code == "price_differs",
+            "{held:?}"
+        );
+        let replacement = self
+            .bill(vendor_id, "BILL-ADHESIVE-AGAIN", adhesive, "3", "1.00")
+            .await?;
+        assert_eq!(replacement.match_status.as_deref(), Some("matched"));
+        println!("PASS split bills 0.50 + 0.49, payment reversal, debit and rebill, accumulated rounding credits, split receipts billed at 0.99");
         Ok(())
     }
 }

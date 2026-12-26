@@ -1150,7 +1150,7 @@ impl Payables {
         if order_line_ids.iter().any(|id| *id < 1) || order_line_ids.len() > 500 {
             return Err(PayablesError::InvalidOption);
         }
-        Ok(matching::billed_quantities(&**c, s.tenant(), company, order_line_ids, None).await?)
+        Ok(matching::billed_quantities(&**c, s.tenant(), company, order_line_ids).await?)
     }
     pub async fn get_document(
         &self,

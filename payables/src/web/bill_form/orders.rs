@@ -97,12 +97,17 @@ impl Line {
         units: MinorUnits,
         earlier: &[Line],
     ) -> Option<impl Fn(Decimal) -> Decimal> {
+        let earlier_quantity = self.earlier_quantity(earlier);
         Some(matching::amounts(
-            order.billed_quantity + self.earlier_quantity(earlier),
+            order.billed_quantity + earlier_quantity,
             order.unit_price,
             self.typed_quantity()?,
             units,
-            order.credited_balance,
+            if earlier_quantity.is_zero() {
+                order.price_carry
+            } else {
+                Decimal::ZERO
+            },
         ))
     }
     /// Puts the order's amount in `amount`, and remembers it did.
