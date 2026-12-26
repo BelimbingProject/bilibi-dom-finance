@@ -307,8 +307,7 @@ impl BatchDialogs {
         render(Modal {
             id: "batch-confirm-modal",
             title: "Import bank confirmation",
-            description:
-                "Records bank outcomes and releases rejected payments to reverse or re-batch.",
+            description: "Check with the bank before sending a rejected payment again.",
             cancel_event: "close_dialog",
             width: ModalWidth::Wide,
             body,
@@ -344,7 +343,7 @@ impl BatchDialogs {
         render(Modal {
             id: "batch-cancel-modal",
             title: "Cancel this payment batch",
-            description: "Cancels this batch and releases payments to reverse or re-batch (cannot be undone).",
+            description: "You cannot undo this cancellation.",
             cancel_event: "close_dialog",
             width: ModalWidth::Narrow,
             body: render(ReasonForm {
@@ -705,7 +704,7 @@ impl BatchDialogs {
                         "reason": self.reason.trim(),
                     }),
                     "Marking it as rejected",
-                    "Payment marked as rejected. You can add it to a new batch.",
+                    "Payment marked as rejected.",
                 )
             }
             "undo_batch_rejection" => {
