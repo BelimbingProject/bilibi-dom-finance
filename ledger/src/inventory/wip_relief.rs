@@ -26,7 +26,6 @@ pub const WIP_COST_POSTED_EVENT: &str = "factory/production_execution.wip_cost_p
 /// Durable subscriber key for custom-job Work in Progress relief intake.
 pub const WIP_COST_SUBSCRIBER: &str = "finance/ledger.wip_costs";
 
-
 inventory::submit! {
     Contribution::new(
         SUBSCRIBERS,

@@ -477,7 +477,9 @@ pub(super) async fn query_summary_lines(
     p: &OwnedRuleParams,
 ) -> Result<Vec<SummaryLineRow>> {
     let units = i32::from(ctx.book.minor_units.get());
-    let sql = format!("{RELIEF_REDIRECTS_CTE}, {STAGED_EVENTS_CTE}, {CLASSIFY_CTE}, {SUMMARISE_LINES_SQL}");
+    let sql = format!(
+        "{RELIEF_REDIRECTS_CTE}, {STAGED_EVENTS_CTE}, {CLASSIFY_CTE}, {SUMMARISE_LINES_SQL}"
+    );
     let rows = client
         .query(
             &sql,

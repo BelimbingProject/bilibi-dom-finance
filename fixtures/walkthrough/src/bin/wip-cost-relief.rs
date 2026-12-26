@@ -1050,8 +1050,8 @@ async fn main() -> Outcome<()> {
                 )
                 .await?;
             let rows = staged["result"]["records"]
-            .as_array()
-            .expect("cost records");
+                .as_array()
+                .expect("cost records");
             if rows.len() == 2 {
                 let retained = rows
                     .iter()

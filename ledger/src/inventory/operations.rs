@@ -1,8 +1,8 @@
 //! Agent API operations and AI Connect parity for inventory-to-ledger
 //! mappings, staged events, batches, and summarised journal posting.
 use super::{
-    classify, mappings, posting, queries, InventoryAccountRole,
-    InventoryCounterpartRole, InventoryEventQuery, NewInventoryMapping,
+    classify, mappings, posting, queries, InventoryAccountRole, InventoryCounterpartRole,
+    InventoryEventQuery, NewInventoryMapping,
 };
 use crate::{
     agent_operations::{authorize_on, fence, invalid},
@@ -149,10 +149,11 @@ impl ReadHandler for ReadOp {
                             order_code: opt_text(input, "order_code").map_err(invalid)?,
                             reason: opt_text(input, "reason").map_err(invalid)?,
                         };
-                        let (rows, next_after_id) =
-                            queries::list_combined_events(client, tenant, company, &query, &filters)
-                                .await
-                                .map_err(invalid)?;
+                        let (rows, next_after_id) = queries::list_combined_events(
+                            client, tenant, company, &query, &filters,
+                        )
+                        .await
+                        .map_err(invalid)?;
                         json!({"records": rows, "next_after_id": next_after_id})
                     } else {
                         let rows = queries::list_events(client, tenant, company, &query)
@@ -443,7 +444,9 @@ fn events_schema() -> Value {
 }
 fn cost_events_schema() -> Value {
     let mut schema = events_schema();
-    let props = schema["properties"].as_object_mut().expect("event properties");
+    let props = schema["properties"]
+        .as_object_mut()
+        .expect("event properties");
     props.extend([
         ("source_kind".into(), json!({"type": "string", "enum": ["inventory", "wip_relief"]})),
         ("order_id".into(), identifier()),
