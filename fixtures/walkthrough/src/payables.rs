@@ -107,7 +107,7 @@ async fn approve(
     db: &mut bilibi_database::Db,
     p: &Payables,
     grants: &Grants,
-    admin: &Scope,
+    grant_admin: &Scope,
     s: &Scope,
     id: i64,
 ) -> Outcome<()> {
@@ -115,7 +115,7 @@ async fn approve(
     grants
         .set_direct(
             db,
-            admin,
+            grant_admin,
             user,
             bilibi_finance_payables::POST_DOCUMENTS,
             Some(bilibi_authz::grants::Direct::Deny),
@@ -125,7 +125,7 @@ async fn approve(
     grants
         .set_direct(
             db,
-            admin,
+            grant_admin,
             user,
             bilibi_finance_payables::POST_DOCUMENTS,
             None,
@@ -156,6 +156,8 @@ pub async fn run(
     )
     .await?;
     let admin = sign_in(db, services, 1, 4).await?;
+    // Restoring a deny requires an administrator who still holds the capability.
+    let grant_admin = sign_in(db, services, 1, 6).await?;
     let staff = sign_in(db, services, 1, 3).await?;
     let other = sign_in(db, services, 2, 5).await?;
     let book = ledger.get_book(db, &manager, COMPANY).await?;
@@ -411,7 +413,7 @@ pub async fn run(
     let attachment = attachments
         .replace(db, &manager, COMPANY, attachment.id, &file)
         .await?;
-    approve(db, &p, &grants, &admin, &admin, bill.id).await?;
+    approve(db, &p, &grants, &grant_admin, &admin, bill.id).await?;
     assert!(matches!(
         attachments
             .remove(
@@ -533,7 +535,7 @@ pub async fn run(
         .create_debit_note(db, &manager, COMPANY, bill.id, &note)
         .await?;
     assert_eq!(note.party.name, bill.party.name);
-    approve(db, &p, &grants, &admin, &admin, note.id).await?;
+    approve(db, &p, &grants, &grant_admin, &admin, note.id).await?;
     let mut config2 = config.clone();
     config2.settings.payable_account_id = second.id;
     config2.reason = Some("Changed control account".into());
@@ -563,8 +565,8 @@ pub async fn run(
     let n2 = p
         .create_debit_note(db, &manager, COMPANY, bill.id, &excessive)
         .await?;
-    approve(db, &p, &grants, &admin, &admin, n1.id).await?;
-    approve(db, &p, &grants, &admin, &admin, n2.id).await?;
+    approve(db, &p, &grants, &grant_admin, &admin, n1.id).await?;
+    approve(db, &p, &grants, &grant_admin, &admin, n2.id).await?;
     p.post_document(db, &manager, COMPANY, n1.id).await?;
     refused(
         "outstanding checked again at posting",
@@ -598,7 +600,7 @@ pub async fn run(
     ledger
         .set_duty_separation(db, &manager, COMPANY, false, Some("Fixture small team"))
         .await?;
-    approve(db, &p, &grants, &admin, &manager, replacement.id).await?;
+    approve(db, &p, &grants, &grant_admin, &manager, replacement.id).await?;
     assert!(ledger
         .list_approval_exceptions(db, &manager, COMPANY, &ApprovalExceptionQuery::default())
         .await?
@@ -616,7 +618,7 @@ pub async fn run(
             &draft(vendor, "STALE-001", expense, code.id, units),
         )
         .await?;
-    approve(db, &p, &grants, &admin, &admin, stale.id).await?;
+    approve(db, &p, &grants, &grant_admin, &admin, stale.id).await?;
     grants
         .set_direct(
             db,
@@ -668,7 +670,7 @@ pub async fn run(
             &draft(vendor, "INACTIVE", retired.id, code.id, units),
         )
         .await?;
-    approve(db, &p, &grants, &admin, &admin, inactive.id).await?;
+    approve(db, &p, &grants, &grant_admin, &admin, inactive.id).await?;
     ledger
         .update_account(
             db,
@@ -689,7 +691,7 @@ pub async fn run(
     let mut early = draft(vendor, "NO-PERIOD", expense, code.id, units);
     early.document_date = date(2027, 1, 1);
     let early = p.create_bill(db, &manager, COMPANY, &early).await?;
-    approve(db, &p, &grants, &admin, &admin, early.id).await?;
+    approve(db, &p, &grants, &grant_admin, &admin, early.id).await?;
     refused(
         "actual document date outside fiscal periods",
         p.post_document(db, &manager, COMPANY, early.id).await,

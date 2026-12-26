@@ -207,6 +207,8 @@ pub async fn run(
         services.get::<bilibi_finance_einvoice::Einvoice>(bilibi_finance_einvoice::SERVICE)?;
     let grants = services.get::<bilibi_authz::grants::Grants>("base/authz.grants")?;
     let admin = sign_in(db, services, 1, 4).await?;
+    // Use a separate administrator so the denied capability can be restored.
+    let grant_admin = sign_in(db, services, 1, 6).await?;
     let manager = sign_in(db, services, 1, 1).await?;
     let viewer = sign_in(db, services, 1, 2).await?;
     let other = sign_in(db, services, 2, 5).await?;
@@ -452,7 +454,7 @@ pub async fn run(
     grants
         .set_direct(
             db,
-            &admin,
+            &grant_admin,
             admin.user(),
             bilibi_company::VIEW,
             Some(bilibi_authz::grants::Direct::Deny),
@@ -473,7 +475,7 @@ pub async fn run(
         "needs Companies view permission to copy the company's tax ID onto the document",
     );
     grants
-        .set_direct(db, &admin, admin.user(), bilibi_company::VIEW, None)
+        .set_direct(db, &grant_admin, admin.user(), bilibi_company::VIEW, None)
         .await?;
     db.get().await?.execute("INSERT INTO field_restrictions(tenant_id,role_id,table_id,field_id) VALUES(1,4,'companies','tax_id') ON CONFLICT DO NOTHING", &[]).await?;
     assert!(
@@ -503,7 +505,7 @@ pub async fn run(
     grants
         .set_direct(
             db,
-            &admin,
+            &grant_admin,
             admin.user(),
             bilibi_finance_receivables::ISSUE,
             Some(bilibi_authz::grants::Direct::Deny),
@@ -513,7 +515,7 @@ pub async fn run(
     grants
         .set_direct(
             db,
-            &admin,
+            &grant_admin,
             admin.user(),
             bilibi_finance_receivables::ISSUE,
             None,
@@ -620,7 +622,7 @@ pub async fn run(
     grants
         .set_direct(
             db,
-            &admin,
+            &grant_admin,
             admin.user(),
             bilibi_finance_receivables::VIEW,
             Some(bilibi_authz::grants::Direct::Deny),
@@ -630,7 +632,7 @@ pub async fn run(
     grants
         .set_direct(
             db,
-            &admin,
+            &grant_admin,
             admin.user(),
             bilibi_finance_receivables::VIEW,
             None,
@@ -846,7 +848,7 @@ pub async fn run(
     grants
         .set_direct(
             db,
-            &admin,
+            &grant_admin,
             admin.user(),
             bilibi_finance_receivables::VIEW,
             Some(bilibi_authz::grants::Direct::Deny),
@@ -856,7 +858,7 @@ pub async fn run(
     grants
         .set_direct(
             db,
-            &admin,
+            &grant_admin,
             admin.user(),
             bilibi_finance_receivables::VIEW,
             None,
