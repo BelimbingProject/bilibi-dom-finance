@@ -1,20 +1,41 @@
-//! Bounded queries for staged inventory events, posting batches, batch lines,
-//! and unmapped/held summaries.
+//! Bounded queries for staged inventory and custom-job WIP relief events,
+//! posting batches, batch lines, and unmapped/held summaries.
+use super::classify::RELIEF_REDIRECTS_CTE;
 use super::{
-    valid_period_str, HeldSummary, InventoryAccountRole, InventoryBatch, InventoryBatchDetail,
-    InventoryBatchLine, InventoryCounterpartRole, InventoryEventQuery, InventoryEventRecord,
-    InventorySummary, PeriodInventoryStatus, UnmappedRolePair,
+    valid_period_str, wip_relief, HeldSummary, InventoryAccountRole, InventoryBatch,
+    InventoryBatchDetail, InventoryBatchLine, InventoryCounterpartRole, InventoryEventQuery,
+    InventoryEventRecord, InventorySummary, PeriodInventoryStatus, UnmappedRolePair,
 };
-use crate::{books, LedgerError, Money, Result};
+use crate::{books, FiscalYear, LedgerError, Money, PeriodStatus, Result};
 use bilibi_agent_api::OperationClient;
 use bilibi_database::Error;
 use jiff::{civil::Date, Timestamp};
 use rust_decimal::Decimal;
+use serde::Serialize;
 use tokio_postgres::Row;
+use wip_relief::WipReliefEventRecord;
 
 const DEFAULT_LIMIT: u32 = 100;
 const MAX_LIMIT: u32 = 500;
 const ISO_TS: &str = "YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"";
+
+/// One staged cost movement returned by `finance.ledger.inventory.cost_event.list`:
+/// either a physical inventory cost event or a custom-job WIP relief movement.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "source_kind", rename_all = "snake_case")]
+pub(super) enum StagedCostEvent {
+    Inventory(InventoryEventRecord),
+    WipRelief(WipReliefEventRecord),
+}
+
+impl StagedCostEvent {
+    fn id(&self) -> i64 {
+        match self {
+            Self::Inventory(r) => r.id,
+            Self::WipRelief(r) => r.id,
+        }
+    }
+}
 
 fn parse_ts(raw: String) -> Result<Timestamp> {
     raw.parse()
@@ -182,6 +203,243 @@ pub(crate) async fn list_events(
     rows.iter().map(event_from_row).collect()
 }
 
+pub(super) struct CostEventFilters {
+    pub source_kind: Option<String>,
+    pub order_id: Option<i64>,
+    pub order_code: Option<String>,
+    pub reason: Option<String>,
+}
+
+pub(super) async fn list_combined_events(
+    client: &dyn OperationClient,
+    tenant: i64,
+    company_id: i64,
+    query: &InventoryEventQuery,
+    filters: &CostEventFilters,
+) -> Result<(Vec<StagedCostEvent>, Option<i64>)> {
+    let limit = query.limit.unwrap_or(DEFAULT_LIMIT);
+    if !(1..=MAX_LIMIT).contains(&limit)
+        || query.after_id.is_some_and(|id| id < 0)
+        || query.batch_id.is_some_and(|id| id <= 0)
+        || query.batch_line_id.is_some_and(|id| id <= 0)
+        || query.entry_id.is_some_and(|id| id <= 0)
+        || query.entry_line_id.is_some_and(|id| id <= 0)
+    {
+        return Err(LedgerError::InvalidOption);
+    }
+    let period = query
+        .period
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| valid_period_str(s).ok_or(LedgerError::InvalidOption))
+        .transpose()?;
+    let status = query
+        .status
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| match s {
+            "pending" | "held" | "posted" => Ok(s),
+            _ => Err(LedgerError::InvalidOption),
+        })
+        .transpose()?;
+    let hold_code = query
+        .hold_code
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let search = query
+        .search
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let after = query.after_id.unwrap_or(i64::MAX);
+
+    let order_code = filters
+        .order_code
+        .as_deref()
+        .map(str::trim)
+        .filter(|code| !code.is_empty());
+    let key_rows = client
+        .query(
+            "WITH matched AS (
+               SELECT 'inventory'::text AS source_kind, e.id
+               FROM finance_ledger_inventory_events e
+               WHERE e.tenant_id = $1 AND e.company_id = $2
+                 AND e.id < $3
+                 AND ($13::text IS NULL OR $13 = 'inventory')
+                 AND $14::bigint IS NULL AND $15::text IS NULL AND $16::text IS NULL
+                 AND ($4::text IS NULL OR e.period = $4)
+                 AND ($5::text IS NULL OR e.status = $5)
+                 AND ($6::text IS NULL OR e.hold_code = $6)
+                 AND ($7::bigint IS NULL OR e.batch_id = $7)
+                 AND ($8::bigint IS NULL OR e.inventory_batch_line_id = $8 OR e.counterpart_batch_line_id = $8)
+                 AND ($9::bigint IS NULL OR e.batch_id IN (
+                       SELECT b.id FROM finance_ledger_inventory_batches b
+                       WHERE b.tenant_id = $1 AND b.company_id = $2 AND b.entry_id = $9
+                     ))
+                 AND ($10::bigint IS NULL OR e.inventory_batch_line_id IN (
+                       SELECT bl.id FROM finance_ledger_inventory_batch_lines bl
+                       WHERE bl.tenant_id = $1 AND bl.company_id = $2 AND bl.entry_line_id = $10
+                     ) OR e.counterpart_batch_line_id IN (
+                       SELECT bl.id FROM finance_ledger_inventory_batch_lines bl
+                       WHERE bl.tenant_id = $1 AND bl.company_id = $2 AND bl.entry_line_id = $10
+                     ))
+                 AND ($11::text IS NULL
+                      OR position(lower($11) in lower(e.sku)) > 0
+                      OR position(lower($11) in lower(e.event_key)) > 0
+                      OR position(lower($11) in lower(e.movement_id)) > 0
+                      OR position(lower($11) in lower(COALESCE(e.cost_center, ''))) > 0
+                      OR position(lower($11) in lower(COALESCE(e.hold_message, ''))) > 0
+                      OR position(lower($11) in lower(e.movement_kind)) > 0)
+               UNION ALL
+               SELECT 'wip_relief'::text AS source_kind, w.id
+               FROM finance_ledger_wip_relief_events w
+               WHERE w.tenant_id = $1 AND w.company_id = $2
+                 AND w.id < $3
+                 AND ($13::text IS NULL OR $13 = 'wip_relief')
+                 AND ($14::bigint IS NULL OR w.order_id = $14)
+                 AND ($15::text IS NULL OR w.order_code = $15)
+                 AND ($16::text IS NULL OR w.reason = $16)
+                 AND ($4::text IS NULL OR w.period = $4)
+                 AND ($5::text IS NULL OR w.status = $5)
+                 AND ($6::text IS NULL OR w.hold_code = $6)
+                 AND ($7::bigint IS NULL OR w.batch_id = $7)
+                 AND ($8::bigint IS NULL OR w.inventory_batch_line_id = $8 OR w.counterpart_batch_line_id = $8)
+                 AND ($9::bigint IS NULL OR w.batch_id IN (
+                       SELECT b.id FROM finance_ledger_inventory_batches b
+                       WHERE b.tenant_id = $1 AND b.company_id = $2 AND b.entry_id = $9
+                     ))
+                 AND ($10::bigint IS NULL OR w.inventory_batch_line_id IN (
+                       SELECT bl.id FROM finance_ledger_inventory_batch_lines bl
+                       WHERE bl.tenant_id = $1 AND bl.company_id = $2 AND bl.entry_line_id = $10
+                     ) OR w.counterpart_batch_line_id IN (
+                       SELECT bl.id FROM finance_ledger_inventory_batch_lines bl
+                       WHERE bl.tenant_id = $1 AND bl.company_id = $2 AND bl.entry_line_id = $10
+                     ))
+                 AND ($11::text IS NULL
+                      OR position(lower($11) in lower(w.order_code)) > 0
+                      OR position(lower($11) in lower(w.event_key)) > 0
+                      OR position(lower($11) in lower(w.movement_id)) > 0
+                      OR position(lower($11) in lower(w.reason)) > 0
+                      OR position(lower($11) in lower(COALESCE(w.sales_order_number, ''))) > 0
+                      OR position(lower($11) in lower(COALESCE(w.cost_center, ''))) > 0
+                      OR position(lower($11) in lower(COALESCE(w.hold_message, ''))) > 0)
+             )
+             SELECT source_kind, id
+             FROM matched
+             ORDER BY id DESC
+             LIMIT $12",
+            &[
+                &tenant,
+                &company_id,
+                &after,
+                &period,
+                &status,
+                &hold_code,
+                &query.batch_id,
+                &query.batch_line_id,
+                &query.entry_id,
+                &query.entry_line_id,
+                &search,
+                &i64::from(limit),
+                &filters.source_kind,
+                &filters.order_id,
+                &order_code,
+                &filters.reason,
+            ],
+        )
+        .await?;
+
+    let mut inv_ids = Vec::new();
+    let mut wip_ids = Vec::new();
+    let mut order = Vec::with_capacity(key_rows.len());
+    for row in key_rows {
+        let kind: String = row.get("source_kind");
+        let id: i64 = row.get("id");
+        if kind == "inventory" {
+            inv_ids.push(id);
+        } else {
+            wip_ids.push(id);
+        }
+        order.push((kind, id));
+    }
+
+    let mut inv_map = std::collections::BTreeMap::new();
+    if !inv_ids.is_empty() {
+        let rows = client
+            .query(
+                &format!(
+                    "SELECT e.id, e.base_event_id, e.event_key, e.event_name, e.movement_id,
+                            e.cost_entry_id, e.transaction_id, e.transaction_entry_id,
+                            e.movement_kind, e.transaction_kind, e.entry_kind, e.cost_source,
+                            e.item_id, e.sku, e.lot_id, e.lot_code, e.lot_kind,
+                            e.quantity::text AS quantity, e.native_unit_code,
+                            e.unit_cost::text AS unit_cost, e.amount::text AS amount,
+                            e.currency_code, e.effective_date::text AS effective_date, e.period,
+                            e.closing_id, e.closing_run_number, e.account_role, e.counterpart_role,
+                            e.cost_center, e.reverses_transaction_id, e.reverses_movement_id,
+                            e.reversal_reason, e.status, e.hold_code, e.hold_message,
+                            e.batch_id, e.inventory_batch_line_id, e.counterpart_batch_line_id,
+                            to_char(e.received_at AT TIME ZONE 'UTC', '{ISO_TS}') AS received_at,
+                            to_char(e.posted_at AT TIME ZONE 'UTC', '{ISO_TS}') AS posted_at
+                     FROM finance_ledger_inventory_events e
+                     WHERE e.tenant_id = $1 AND e.company_id = $2 AND e.id = ANY($3::bigint[])"
+                ),
+                &[&tenant, &company_id, &inv_ids],
+            )
+            .await?;
+        for r in &rows {
+            let rec = event_from_row(r)?;
+            inv_map.insert(rec.id, rec);
+        }
+    }
+
+    let mut wip_map = std::collections::BTreeMap::new();
+    if !wip_ids.is_empty() {
+        let rows = client
+            .query(
+                &format!(
+                    "SELECT e.id, e.base_event_id, e.event_key, e.event_name, e.movement_id,
+                            e.wip_relief_id, e.order_id, e.order_code,
+                            e.sales_order_id, e.sales_order_number, e.sales_order_line_number,
+                            e.delivery_id, e.return_id, e.movement_kind, e.reason,
+                            e.amount::text AS amount, e.relieved_amount::text AS relieved_amount,
+                            e.currency_code, e.effective_date::text AS effective_date, e.period,
+                            e.account_role, e.counterpart_role, e.cost_center,
+                            e.status, e.hold_code, e.hold_message,
+                            e.batch_id, e.inventory_batch_line_id, e.counterpart_batch_line_id,
+                            to_char(e.received_at AT TIME ZONE 'UTC', '{ISO_TS}') AS received_at,
+                            to_char(e.posted_at AT TIME ZONE 'UTC', '{ISO_TS}') AS posted_at
+                     FROM finance_ledger_wip_relief_events e
+                     WHERE e.tenant_id = $1 AND e.company_id = $2 AND e.id = ANY($3::bigint[])"
+                ),
+                &[&tenant, &company_id, &wip_ids],
+            )
+            .await?;
+        for r in &rows {
+            let rec = wip_relief::wip_event_from_row(r)?;
+            wip_map.insert(rec.id, rec);
+        }
+    }
+
+    let mut out = Vec::with_capacity(order.len());
+    for (kind, id) in order {
+        if kind == "inventory" {
+            if let Some(rec) = inv_map.remove(&id) {
+                out.push(StagedCostEvent::Inventory(rec));
+            }
+        } else if let Some(rec) = wip_map.remove(&id) {
+            out.push(StagedCostEvent::WipRelief(rec));
+        }
+    }
+    let next_after_id = (out.len() as u32 == limit)
+        .then(|| out.last().map(StagedCostEvent::id))
+        .flatten();
+    Ok((out, next_after_id))
+}
+
 pub(crate) async fn summary(
     client: &dyn OperationClient,
     tenant: i64,
@@ -195,15 +453,28 @@ pub(crate) async fn summary(
         .transpose()?;
     let book = books::find(client, tenant, company_id).await?;
 
+    const ALL_EVENTS_CTE: &str = "
+        WITH all_events AS (
+          SELECT tenant_id, company_id, period, status, account_role, counterpart_role, hold_code, hold_message
+          FROM finance_ledger_inventory_events
+          WHERE tenant_id = $1 AND company_id = $2
+          UNION ALL
+          SELECT tenant_id, company_id, period, status, account_role, counterpart_role, hold_code, hold_message
+          FROM finance_ledger_wip_relief_events
+          WHERE tenant_id = $1 AND company_id = $2
+        )";
+
     let count_rows = client
         .query(
-            "SELECT
-               count(*) FILTER (WHERE status = 'pending')::bigint AS pending_count,
-               count(*) FILTER (WHERE status = 'held')::bigint AS held_count,
-               count(*) FILTER (WHERE status = 'posted')::bigint AS posted_count
-             FROM finance_ledger_inventory_events
-             WHERE tenant_id = $1 AND company_id = $2
-               AND ($3::text IS NULL OR period = $3)",
+            &format!(
+                "{ALL_EVENTS_CTE}
+                 SELECT
+                   count(*) FILTER (WHERE status = 'pending')::bigint AS pending_count,
+                   count(*) FILTER (WHERE status = 'held')::bigint AS held_count,
+                   count(*) FILTER (WHERE status = 'posted')::bigint AS posted_count
+                 FROM all_events
+                 WHERE ($3::text IS NULL OR period = $3)"
+            ),
             &[&tenant, &company_id, &period],
         )
         .await?;
@@ -213,19 +484,21 @@ pub(crate) async fn summary(
 
     let unmapped_rows = client
         .query(
-            "SELECT e.account_role, e.counterpart_role, count(*)::bigint AS cnt
-             FROM finance_ledger_inventory_events e
-             WHERE e.tenant_id = $1 AND e.company_id = $2
-               AND e.status IN ('pending', 'held')
-               AND ($3::text IS NULL OR e.period = $3)
-               AND NOT EXISTS (
-                 SELECT 1 FROM finance_ledger_inventory_mappings m
-                 WHERE m.tenant_id = e.tenant_id AND m.company_id = e.company_id
-                   AND m.account_role = e.account_role
-                   AND m.counterpart_role = e.counterpart_role
-               )
-             GROUP BY e.account_role, e.counterpart_role
-             ORDER BY e.account_role, e.counterpart_role",
+            &format!(
+                "{ALL_EVENTS_CTE}
+                 SELECT e.account_role, e.counterpart_role, count(*)::bigint AS cnt
+                 FROM all_events e
+                 WHERE e.status IN ('pending', 'held')
+                   AND ($3::text IS NULL OR e.period = $3)
+                   AND NOT EXISTS (
+                     SELECT 1 FROM finance_ledger_inventory_mappings m
+                     WHERE m.tenant_id = e.tenant_id AND m.company_id = e.company_id
+                       AND m.account_role = e.account_role
+                       AND m.counterpart_role = e.counterpart_role
+                   )
+                 GROUP BY e.account_role, e.counterpart_role
+                 ORDER BY e.account_role, e.counterpart_role"
+            ),
             &[&tenant, &company_id, &period],
         )
         .await?;
@@ -242,15 +515,17 @@ pub(crate) async fn summary(
 
     let held_rows = client
         .query(
-            "SELECT COALESCE(hold_code, 'unknown') AS hold_code,
-                    COALESCE(min(hold_message), '') AS hold_message,
-                    count(*)::bigint AS cnt
-             FROM finance_ledger_inventory_events
-             WHERE tenant_id = $1 AND company_id = $2
-               AND status = 'held'
-               AND ($3::text IS NULL OR period = $3)
-             GROUP BY COALESCE(hold_code, 'unknown')
-             ORDER BY cnt DESC, hold_code ASC",
+            &format!(
+                "{ALL_EVENTS_CTE}
+                 SELECT COALESCE(hold_code, 'unknown') AS hold_code,
+                        COALESCE(min(hold_message), '') AS hold_message,
+                        count(*)::bigint AS cnt
+                 FROM all_events
+                 WHERE status = 'held'
+                   AND ($3::text IS NULL OR period = $3)
+                 GROUP BY COALESCE(hold_code, 'unknown')
+                 ORDER BY cnt DESC, hold_code ASC"
+            ),
             &[&tenant, &company_id, &period],
         )
         .await?;
@@ -265,15 +540,17 @@ pub(crate) async fn summary(
 
     let period_rows = client
         .query(
-            "SELECT period,
-                    count(*) FILTER (WHERE status = 'pending')::bigint AS pending_count,
-                    count(*) FILTER (WHERE status = 'held')::bigint AS held_count,
-                    count(*) FILTER (WHERE status = 'posted')::bigint AS posted_count
-             FROM finance_ledger_inventory_events
-             WHERE tenant_id = $1 AND company_id = $2
-             GROUP BY period
-             ORDER BY period DESC
-             LIMIT 36",
+            &format!(
+                "{ALL_EVENTS_CTE}
+                 SELECT period,
+                        count(*) FILTER (WHERE status = 'pending')::bigint AS pending_count,
+                        count(*) FILTER (WHERE status = 'held')::bigint AS held_count,
+                        count(*) FILTER (WHERE status = 'posted')::bigint AS posted_count
+                 FROM all_events
+                 GROUP BY period
+                 ORDER BY period DESC
+                 LIMIT 36"
+            ),
             &[&tenant, &company_id],
         )
         .await?;
@@ -424,4 +701,58 @@ pub(crate) async fn get_batch(
         })
         .collect();
     Ok(Some(InventoryBatchDetail { batch, lines }))
+}
+
+pub(crate) async fn require_closed_periods_posted(
+    client: &dyn OperationClient,
+    tenant: i64,
+    company_id: i64,
+    year: &FiscalYear,
+) -> Result<()> {
+    let closed: Vec<_> = year
+        .periods
+        .iter()
+        .filter(|p| p.status != PeriodStatus::Open)
+        .map(|p| format!("{:04}-{:02}", p.start_date.year(), p.start_date.month()))
+        .collect();
+    if let Some(row) = client
+        .query_opt(
+            &format!(
+                "{RELIEF_REDIRECTS_CTE}
+                 SELECT period, count(*) AS unposted
+                 FROM (
+                   SELECT period FROM finance_ledger_inventory_events
+                   WHERE tenant_id = $1 AND company_id = $2 AND status <> 'posted'
+                     AND period = ANY($3::text[])
+                   UNION ALL
+                   SELECT w.period FROM finance_ledger_wip_relief_events w
+                   LEFT JOIN relief_redirects r ON w.effective_date BETWEEN r.start_date AND r.end_date
+                   WHERE w.tenant_id = $1 AND w.company_id = $2 AND w.status <> 'posted'
+                     AND w.period = ANY($3::text[])
+                     AND (r.redirect_date IS NULL
+                          OR r.redirect_date NOT BETWEEN $4::text::date AND $5::text::date)
+                 ) events
+                 GROUP BY period
+                 ORDER BY period
+                 LIMIT 1"
+            ),
+            &[
+                &tenant,
+                &company_id,
+                &closed,
+                &year.start_date.to_string(),
+                &year.end_date.to_string(),
+            ],
+        )
+        .await?
+    {
+        let period: String = row.get("period");
+        let month_label = crate::dates::month(parse_date(format!("{period}-01"))?);
+        return Err(LedgerError::UnpostedInventoryEvents {
+            period,
+            count: row.get("unposted"),
+            month_label,
+        });
+    }
+    Ok(())
 }

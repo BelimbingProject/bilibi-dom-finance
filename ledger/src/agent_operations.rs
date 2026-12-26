@@ -764,6 +764,8 @@ impl Write {
                     .iter()
                     .find(|a| a.retained_earnings && a.active)
                     .ok_or(LedgerError::NoRetainedEarningsAccount)?;
+                inventory_accounting::require_closed_periods_posted(client, tenant, company, year)
+                    .await?;
                 let mut inv_ready = 0_i64;
                 let mut inv_batches = 0_i64;
                 let mut inv_previews = Vec::new();

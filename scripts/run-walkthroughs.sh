@@ -63,6 +63,7 @@ WALKTHROUGHS=(
   'fixed-assets-runs|fixed-assets-runs|'
   'fixed-assets-ui|fixed-assets-ui|'
   'inventory-accounting|inventory-accounting|'
+  'wip-cost-relief|wip-cost-relief|'
   'stock-bill|stock-bill|'
   'opening-balances|opening-balances|'
   'order-invoices|order-invoices|absent'

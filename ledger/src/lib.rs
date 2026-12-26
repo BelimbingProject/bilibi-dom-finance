@@ -3853,6 +3853,8 @@ impl Ledger {
             .into_iter()
             .find(|account| account.retained_earnings && account.active)
             .ok_or(LedgerError::NoRetainedEarningsAccount)?;
+        inventory_accounting::require_closed_periods_posted(tx.sql(), tenant, company_id, &year)
+            .await?;
         for p in &open {
             let ym = format!("{:04}-{:02}", p.start_date.year(), p.start_date.month());
             let month_label = dates::month(p.start_date);
@@ -4385,7 +4387,6 @@ async fn submitted_journal(
     }
     Ok(journal)
 }
-
 /// A submitted journal the signed-in person submitted, so may take back.
 async fn withdrawable_journal(
     client: &dyn bilibi_agent_api::OperationClient,
@@ -4399,11 +4400,9 @@ async fn withdrawable_journal(
     }
     Ok(journal)
 }
-
 mod party_links;
 pub use bilibi_tenancy::PartyIdentity;
 pub use party_links::{related_parties, PartyFacts, PartyLinks, PartyRef, PartyTarget};
-
 mod party_picker;
 mod people;
 pub use people::{People, DIRECTORY as PEOPLE};
@@ -4418,7 +4417,7 @@ pub use inventory_accounting::{
     InventoryCounterpartRole, InventoryEventQuery, InventoryEventRecord, InventoryMapping,
     InventoryMappingChange, InventoryPostPreview, InventoryPostResult, InventorySummary,
     NewInventoryMapping, PeriodInventoryStatus, PlannedInventoryBatch, PlannedInventoryLine,
-    UnmappedRolePair, INVENTORY_PRINCIPAL,
+    UnmappedRolePair, INVENTORY_PRINCIPAL, WIP_COST_POSTED_EVENT, WIP_COST_SUBSCRIBER,
 };
 pub use owed::{DocumentTotals, Owed, OwedFigure, OwedSummary, PaymentStatus, Tally};
 pub use party_picker::{

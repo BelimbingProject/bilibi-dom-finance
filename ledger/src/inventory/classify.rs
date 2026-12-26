@@ -204,12 +204,10 @@ impl PostingContext {
 
         let date_rows = client
             .query(
-                "SELECT DISTINCT effective_date::text AS dt
-                 FROM finance_ledger_inventory_events
-                 WHERE tenant_id = $1 AND company_id = $2
-                   AND status IN ('pending', 'held')
-                   AND ($3::text IS NULL OR period = $3)
-                 ORDER BY dt",
+                &format!(
+                    "{RELIEF_REDIRECTS_CTE}, {STAGED_EVENTS_CTE}
+                     SELECT DISTINCT effective_date::text AS dt FROM staged_events"
+                ),
                 &[&tenant, &company_id, &period_filter],
             )
             .await?;
@@ -259,10 +257,69 @@ impl PostingContext {
     }
 }
 
+pub(super) const RELIEF_REDIRECTS_CTE: &str = "
+WITH company_periods AS (
+  SELECT start_date, end_date, finance_ledger_period_status(id) AS status
+  FROM finance_ledger_periods
+  WHERE tenant_id = $1 AND company_id = $2
+),
+period_destinations AS (
+  SELECT start_date, end_date, status,
+    min(start_date) FILTER (WHERE status = 'open') OVER (
+      ORDER BY start_date ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING
+    ) AS redirect_date
+  FROM company_periods
+),
+relief_redirects AS (
+  SELECT start_date, end_date, redirect_date
+  FROM period_destinations
+  WHERE status = 'locked' AND redirect_date IS NOT NULL
+)";
+
+pub(super) const STAGED_EVENTS_CTE: &str = "
+staged_events AS (
+  SELECT
+    'inventory'::text AS source_kind,
+    id,
+    period,
+    effective_date,
+    account_role,
+    counterpart_role,
+    amount,
+    currency_code,
+    cost_center,
+    status,
+    hold_code,
+    hold_message
+  FROM finance_ledger_inventory_events
+  WHERE tenant_id = $1 AND company_id = $2
+    AND status IN ('pending', 'held')
+    AND ($3::text IS NULL OR period = $3)
+  UNION ALL
+  SELECT
+    'wip_relief'::text AS source_kind,
+    id,
+    COALESCE(to_char(r.redirect_date, 'YYYY-MM'), w.period) AS period,
+    COALESCE(r.redirect_date, w.effective_date) AS effective_date,
+    account_role,
+    counterpart_role,
+    amount,
+    currency_code,
+    cost_center,
+    status,
+    hold_code,
+    hold_message
+  FROM finance_ledger_wip_relief_events w
+  LEFT JOIN relief_redirects r ON w.effective_date BETWEEN r.start_date AND r.end_date
+  WHERE w.tenant_id = $1 AND w.company_id = $2
+    AND status IN ('pending', 'held')
+    AND ($3::text IS NULL OR COALESCE(to_char(r.redirect_date, 'YYYY-MM'), w.period) = $3)
+)";
+
 /// Shared classification CTE classifying all `status IN ('pending', 'held')`
 /// events for `(tenant, company_id, period_filter)`.
 pub(super) const CLASSIFY_CTE: &str = "
-WITH rules AS (
+rules AS (
   SELECT * FROM unnest(
     $6::text[], $7::text[], $8::bigint[], $9::bigint[], $10::boolean[],
     $11::text[], $12::boolean[], $13::boolean[], $14::text[], $15::text[]
@@ -277,12 +334,16 @@ bad_dates AS (
 ),
 classified AS (
   SELECT
+    e.source_kind,
     e.id AS event_id,
     e.period,
     e.effective_date,
     e.account_role,
     e.counterpart_role,
     e.amount,
+    e.status AS orig_status,
+    e.hold_code AS orig_hold_code,
+    e.hold_message AS orig_hold_message,
     r.inv_acc_id,
     r.cp_acc_id,
     cv.canon_code AS norm_cc,
@@ -320,7 +381,7 @@ classified AS (
         THEN bd.msg
       ELSE NULL
     END AS new_hold_message
-  FROM finance_ledger_inventory_events e
+  FROM staged_events e
   LEFT JOIN rules r
     ON r.account_role = e.account_role AND r.counterpart_role = e.counterpart_role
   LEFT JOIN cc_vals cv
@@ -328,9 +389,6 @@ classified AS (
    AND cv.lower_code = lower(btrim(e.cost_center))
   LEFT JOIN bad_dates bd
     ON bd.dt = e.effective_date::text
-  WHERE e.tenant_id = $1 AND e.company_id = $2
-    AND e.status IN ('pending', 'held')
-    AND ($3::text IS NULL OR e.period = $3)
 )";
 
 const SUMMARISE_LINES_SQL: &str = "
@@ -419,7 +477,9 @@ pub(super) async fn query_summary_lines(
     p: &OwnedRuleParams,
 ) -> Result<Vec<SummaryLineRow>> {
     let units = i32::from(ctx.book.minor_units.get());
-    let sql = format!("{CLASSIFY_CTE}, {SUMMARISE_LINES_SQL}");
+    let sql = format!(
+        "{RELIEF_REDIRECTS_CTE}, {STAGED_EVENTS_CTE}, {CLASSIFY_CTE}, {SUMMARISE_LINES_SQL}"
+    );
     let rows = client
         .query(
             &sql,
@@ -485,7 +545,7 @@ pub(crate) async fn preview_company_on(
     let p = ctx.params();
 
     let held_sql = format!(
-        "{CLASSIFY_CTE}
+        "{RELIEF_REDIRECTS_CTE}, {STAGED_EVENTS_CTE}, {CLASSIFY_CTE}
          SELECT new_hold_code, min(new_hold_message) AS msg, count(*)::bigint AS cnt
          FROM classified
          WHERE new_hold_code IS NOT NULL
@@ -534,7 +594,7 @@ pub(crate) async fn preview_company_on(
         .collect();
 
     let unmapped_sql = format!(
-        "{CLASSIFY_CTE}
+        "{RELIEF_REDIRECTS_CTE}, {STAGED_EVENTS_CTE}, {CLASSIFY_CTE}
          SELECT account_role, counterpart_role, count(*)::bigint AS cnt
          FROM classified
          WHERE new_hold_code = 'unmapped_roles'

@@ -1,10 +1,11 @@
 //! Inventory-to-ledger accounting: idempotent staging of Factory inventory
 //! cost events (`factory/inventory.cost_posted` v1 and
-//! `factory/inventory.cost_reversed` v1), per-company `(account_role,
-//! counterpart_role)` account mappings, set-based summarised GL posting per
-//! `(company, period, effective_date, account, cost_center)`, unmapped/held
-//! exception surfacing, period-close guards, daily scheduled sweeps, and
-//! line-level drill-down for the Auditor Pack.
+//! `factory/inventory.cost_reversed` v1) and custom-job Work in Progress
+//! relief events (`factory/production_execution.wip_cost_posted` v1),
+//! per-company `(account_role, counterpart_role)` account mappings, set-based
+//! summarised GL posting per `(company, period, effective_date, account,
+//! cost_center)`, unmapped/held exception surfacing, period-close guards,
+//! daily scheduled sweeps, and line-level drill-down for the Auditor Pack.
 mod classify;
 mod mappings;
 mod operations;
@@ -12,9 +13,13 @@ mod posting;
 mod queries;
 mod schedule;
 mod subscriber;
+mod wip_relief;
+
+pub use wip_relief::{WIP_COST_POSTED_EVENT, WIP_COST_SUBSCRIBER};
 
 pub(crate) use classify::preview_period_on;
 pub(crate) use posting::post_period_on;
+pub(crate) use queries::require_closed_periods_posted;
 pub(crate) use schedule::{InventoryPostingSweep, SWEEP_SERVICE};
 
 use crate::{authorize, Ledger, LedgerError, Money, Result, MANAGE_ACCOUNTS, POST_ENTRIES, VIEW};
