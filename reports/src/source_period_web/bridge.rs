@@ -66,7 +66,7 @@ impl State {
                 "/finance/ledger/books",
             ),
             _ => (
-                "The bridge starts once the opening balances are approved.",
+                "The bridge starts once the opening balances are posted.",
                 "Go to opening balances",
                 "/finance/ledger/opening-balances",
             ),

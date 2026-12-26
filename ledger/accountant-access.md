@@ -22,7 +22,7 @@ The role contains exactly `finance.ledger.view`, `finance.ledger.journals.submit
 | --- | --- |
 | Book, chart, entries, manual journals, account totals, trial balance | Complete company ledger, including references, descriptions, payroll postings and mixed entries. No account, customer or line isolation. |
 | Management reports and drilldowns | Complete figures at the usual shared entry pin. Reports remain management reports, not statutory financial statements. |
-| Adjusting journals | Submit balanced manual lines for approval. No direct posting, rejection or approval. A separately authorized company reviewer approves through the existing duty-separation policy. The role cannot change that policy. |
+| Adjusting journals | Submit balanced manual lines for approval when the company has published a Manual journals rule on Approval rules. No direct posting, rejection or approval: when no rule is published, submission is refused until an administrator turns one on. A separately authorized company reviewer approves through the published Workflow rule, which this role cannot change. |
 | Auditor-pack button | Ledger-and-reports ZIP: general ledger, all Ledger evidence datasets, trial balance and issued reports. The page and manifest identify excluded sources. Payroll journal lines are included; Payroll sources are excluded. |
 | Payroll, receivables/payables, reconciliation, tax, fixed assets, attachments | No source-module permission from this role. These modules' own records, source evidence and downloads still require their owner's grants. |
 | Chart/settings changes, closing/reopening, control changes, report issuance | No permission from this role. |

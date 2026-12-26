@@ -112,6 +112,17 @@ fn db_error(error: LedgerError) -> Error {
         error => Error::Refused(error.to_string()),
     }
 }
+fn submission_refusal(error: Error) -> LedgerError {
+    match error {
+        Error::NotFound => LedgerError::ApprovalNotConfigured,
+        Error::Forbidden | Error::Unauthorized => LedgerError::Unauthorized,
+        Error::Conflict => LedgerError::ApprovalRefused(
+            "The company's journal approval rule changed. Review and try again.".into(),
+        ),
+        Error::Refused(message) => LedgerError::ApprovalRefused(message),
+        error => LedgerError::Failed(error),
+    }
+}
 fn refusal(error: Error) -> LedgerError {
     match error {
         Error::NotFound=>LedgerError::ApprovalNotConfigured,
@@ -263,6 +274,9 @@ impl SubjectAdapter for Owner {
     }
 }
 impl ApprovalAdapter for Owner {
+    fn optional_approval(&self, case: &str) -> bool {
+        case == CASE
+    }
     fn authorize_company<'a>(
         &'a self,
         sql: &'a Transaction<'_>,
@@ -282,7 +296,11 @@ impl ApprovalAdapter for Owner {
                 .await
                 .map_err(db_error)?;
             if !matches!(access, ApprovalAccess::Read) {
-                bilibi_company::require_writable(sql, scope, company, true)
+                let ro: String = sql
+                    .query_one("SHOW transaction_read_only", &[])
+                    .await?
+                    .get(0);
+                bilibi_company::require_writable(sql, scope, company, ro != "on")
                     .await
                     .map_err(|e| match e {
                         WriteError::NotFound => Error::NotFound,
@@ -497,16 +515,90 @@ pub(crate) async fn submit(
         .map_err(refusal)?;
     link(tx, scope, company, journal, request).await
 }
-pub(crate) async fn submission_policy(
+pub(crate) async fn optional_submission_policy(
+    sql: &Transaction<'_>,
+    scope: &Scope,
+    company: i64,
+) -> Result<Option<Value>> {
+    let policy = engine()?
+        .optional_approval_submission_policy_on(sql, scope, CASE, company)
+        .await
+        .map_err(submission_refusal)?;
+    if policy.is_none() {
+        if let Err(error) = authorize(sql, scope, company, APPROVE_JOURNALS).await {
+            return Err(match error {
+                LedgerError::Unauthorized => LedgerError::ApprovalNotConfigured,
+                other => other,
+            });
+        }
+    }
+    Ok(policy.map(|(id, rules)| json!({"policy_id":id,"rules":rules})))
+}
+pub(crate) async fn submission_state(
     sql: &Transaction<'_>,
     scope: &Scope,
     company: i64,
 ) -> Result<Value> {
-    let (id, policy) = engine()?
-        .approval_submission_policy_on(sql, scope, CASE, company)
+    let policy = engine()?
+        .optional_approval_submission_policy_on(sql, scope, CASE, company)
         .await
-        .map_err(refusal)?;
-    Ok(json!({"policy_id":id,"rules":policy}))
+        .map_err(submission_refusal)?;
+    let can_post_directly = policy.is_none()
+        && authorize(sql, scope, company, APPROVE_JOURNALS)
+            .await
+            .is_ok();
+    Ok(json!({
+        "company_id": company,
+        "requires_approval": policy.is_some(),
+        "policy_id": policy.as_ref().map(|(id, _)| *id),
+        "can_post_directly": can_post_directly,
+    }))
+}
+pub(crate) async fn journal_read(
+    client: &dyn bilibi_agent_api::OperationClient,
+    scope: &Scope,
+    company: i64,
+    journal_id: i64,
+) -> bilibi_agent_api::Result<Value> {
+    let tenant = scope.tenant();
+    let journal = journals::find(client, tenant, company, journal_id)
+        .await?
+        .ok_or(bilibi_agent_api::Error::NotFound)?;
+    let request = request_id(client, scope, company, journal_id)
+        .await
+        .map_err(agent_operations::invalid)?;
+    let mut can_approve_here = false;
+    let mut can_reject_here = false;
+    let mut decide_in_workflow = false;
+    if journal.status == JournalStatus::Submitted {
+        if let (Some(req_id), Some(sql)) = (request, client.transaction()) {
+            if authorize(sql, scope, company, APPROVE_JOURNALS)
+                .await
+                .is_ok()
+            {
+                if let Ok(item) = engine()
+                    .map_err(agent_operations::invalid)?
+                    .approval_detail_on(sql, scope, req_id)
+                    .await
+                {
+                    let one_step = single_step(&item).is_ok();
+                    can_approve_here = one_step && !item.approval_reason_required;
+                    can_reject_here = one_step;
+                    decide_in_workflow =
+                        !item.seats.is_empty() && (!one_step || item.approval_reason_required);
+                }
+            }
+        }
+    }
+    let mut record = json!(journal);
+    record["opening"] = json!(opening::is_opening(client, tenant, company, journal_id)
+        .await
+        .map_err(agent_operations::invalid)?);
+    record["approval_request_id"] = json!(request);
+    record["can_approve_here"] = json!(can_approve_here);
+    record["can_reject_here"] = json!(can_reject_here);
+    record["decide_in_workflow"] = json!(decide_in_workflow);
+    Ok(record)
 }
 const NO_SEAT: &str = "You cannot decide this journal. The approval rules need another eligible person, such as someone who did not prepare it.";
 pub(crate) async fn preview(

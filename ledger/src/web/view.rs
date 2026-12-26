@@ -254,6 +254,12 @@ pub(crate) struct Decision {
     pub occurred_at: String,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+pub(crate) struct SubmissionRule {
+    pub requires_approval: bool,
+    pub can_post_directly: bool,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub(crate) struct Journal {
     pub id: i64,
@@ -273,6 +279,14 @@ pub(crate) struct Journal {
     pub replaced_by_journal_number: Option<i64>,
     #[serde(default)]
     pub opening: bool,
+    #[serde(default)]
+    pub approval_request_id: Option<i64>,
+    #[serde(default)]
+    pub can_approve_here: bool,
+    #[serde(default)]
+    pub can_reject_here: bool,
+    #[serde(default)]
+    pub decide_in_workflow: bool,
     pub lines: Vec<Line>,
 }
 

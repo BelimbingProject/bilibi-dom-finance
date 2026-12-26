@@ -4,7 +4,8 @@
 //! or pastes a spreadsheet range into (`paste`, with the bank statement
 //! import's column step). Submitting sends the grid through
 //! `finance.ledger.opening_balances.submit`, the contract agents call, so the
-//! same validation and the separate approval apply. Steps 2 to 4 (unpaid
+//! same validation applies: it posts directly when no Manual journals rule is
+//! published, and waits for approval when one is. Steps 2 to 4 (unpaid
 //! invoices, unpaid bills, assets) are a checklist on the same page: each says
 //! what it waits for, and once the balances journal is posted links to the
 //! owner's own import. The page only links there; whether one was imported is
@@ -213,8 +214,8 @@ impl Opening {
                 Stage::Correcting
             }
             "submitted" => Stage::Waiting,
-            "approved" if p.reversed_by_entry_id.is_some() => Stage::Reversed,
-            "approved" => Stage::Posted,
+            "approved" | "posted" if p.reversed_by_entry_id.is_some() => Stage::Reversed,
+            "approved" | "posted" => Stage::Posted,
             _ => Stage::Open,
         }
     }
@@ -252,6 +253,11 @@ impl Opening {
                             }
                             self.prefill(stage, journal.as_ref(), units);
                             let can_submit = self.pages.allowed(db, scope, SUBMIT_JOURNALS).await?;
+                            let rule = if can_submit {
+                                self.pages.submission_rule(db, scope).await?
+                            } else {
+                                Ok(view::SubmissionRule::default())
+                            };
                             if let (Stage::Waiting, Some(p), Some(j)) = (stage, &progress, &journal)
                             {
                                 if can_submit && j.submitted_by_user_id == scope.user() {
@@ -263,7 +269,13 @@ impl Opening {
                                     })?);
                                 }
                             }
-                            body.push(&self.checklist(stage, progress.as_ref())?);
+                            let requires_approval =
+                                rule.as_ref().is_ok_and(|r| r.requires_approval);
+                            body.push(&self.checklist(
+                                stage,
+                                progress.as_ref(),
+                                requires_approval,
+                            )?);
                             let display = self.pages.display(db, scope).await?;
                             body.push(&self.balances(
                                 stage,
@@ -272,10 +284,11 @@ impl Opening {
                                 &accounts,
                                 units,
                                 can_submit,
+                                &rule,
                                 &display,
                             )?);
                             self.load_sources(db, scope).await?;
-                            body.push(&self.staged_card(stage, can_submit, &display)?);
+                            body.push(&self.staged_card(stage, can_submit, &rule, &display)?);
                             if let Some(review) = &self.review {
                                 body.push(&self.review_modal(review, units, &display)?);
                             }
@@ -579,14 +592,16 @@ impl Opening {
                         .await?
                     {
                         Ok(done) => {
-                            let number = done["results"][0]["result"]["result"]["record"]
-                                ["journal_number"]
-                                .as_i64();
+                            let record = &done["results"][0]["result"]["result"]["record"];
+                            let number = record["journal_number"].as_i64();
+                            let posted = record["status"] == "posted";
                             let journal = number.map_or("The opening journal".to_owned(), |n| {
                                 format!("Journal {n}")
                             });
                             self.flash.success(if recorded {
                                 format!("{journal} already holds these balances; nothing new was submitted.")
+                            } else if posted {
+                                format!("{journal} is posted.")
                             } else {
                                 format!("{journal} is submitted. It waits for another person to approve it.")
                             });

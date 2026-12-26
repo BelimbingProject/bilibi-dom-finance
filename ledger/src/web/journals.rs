@@ -228,7 +228,7 @@ impl Journals {
                                 .pages
                                 .read(db, scope, "finance.ledger.opening_balances.get", json!({}))
                                 .await?;
-                            if !matches!(opening, Read::Found(ref value) if value["opening"]["status"] == "approved")
+                            if !matches!(opening, Read::Found(ref value) if matches!(value["opening"]["status"].as_str(), Some("approved" | "posted")))
                             {
                                 actions.push(&render(Button {
                                     id: "ledger-opening-new",
@@ -261,22 +261,31 @@ impl Journals {
         if let Some(draft) = &self.draft {
             if can_submit {
                 let accounts = self.pages.chart(db, scope).await?.unwrap_or_default();
+                let rule = self.pages.submission_rule(db, scope).await?;
+                let requires_approval = rule.as_ref().is_ok_and(|r| r.requires_approval);
                 let form = draft.render_form(
                     &accounts,
                     &self.currencies,
                     &self.rate_types,
                     &self.dimension_offers,
+                    &rule,
                 )?;
-                let lines = "Total debits must equal total credits in the book currency.";
                 let (title, description) = match draft.replaces.as_ref() {
                     Some(replaces) => (
                         format!("Correct journal {}", replaces.number),
-                        format!(
-                            "Submitting withdraws journal {} and submits this journal in its place. Nothing posts until the corrected journal is approved. {lines}",
-                            replaces.number
-                        ),
+                        if requires_approval {
+                            format!(
+                                "Withdraws journal {} and sends this correction for approval.",
+                                replaces.number
+                            )
+                        } else {
+                            format!(
+                                "Withdraws journal {} and posts this correction in its place.",
+                                replaces.number
+                            )
+                        },
                     ),
-                    None => ("New manual journal".into(), lines.to_owned()),
+                    None => ("New manual journal".into(), String::new()),
                 };
                 page.push(&render(Modal {
                     id: "ledger-journal-modal",
@@ -779,16 +788,21 @@ impl Journals {
         {
             Ok(done) => {
                 let number = done["result"]["record"]["journal_number"].as_i64();
+                let posted = done["result"]["record"]["status"] == "posted";
                 let replaced = draft.replaces.as_ref().map(|replaces| replaces.number);
                 self.draft = None;
-                self.flash.success(match (number, replaced) {
-                    (Some(n), Some(old)) => format!(
+                self.flash.success(match (posted, number, replaced) {
+                    (true, _, Some(old)) => {
+                        format!("Journal {old} is withdrawn and the replacement is posted.")
+                    }
+                    (true, _, None) => "Journal posted.".into(),
+                    (false, Some(n), Some(old)) => format!(
                         "Journal {old} is withdrawn. Journal {n} is submitted in its place and awaiting approval."
                     ),
-                    (Some(n), None) => {
+                    (false, Some(n), None) => {
                         format!("Journal {n} is submitted and awaiting approval.")
                     }
-                    (None, _) => "The journal is submitted.".into(),
+                    (false, None, _) => "The journal is submitted.".into(),
                 });
             }
             Err(Failure::Refused(refusal)) => {
@@ -933,7 +947,7 @@ impl Journals {
 
 pub(super) fn status_badge(status: &str) -> Result<Html> {
     render(match status {
-        "approved" => Badge::status(BadgeKind::Success, "Posted"),
+        "approved" | "posted" => Badge::status(BadgeKind::Success, "Posted"),
         "rejected" => Badge::status(BadgeKind::Danger, "Rejected"),
         "withdrawn" => Badge::status(BadgeKind::Neutral, "Withdrawn"),
         _ => Badge::status(BadgeKind::Warning, "Submitted"),

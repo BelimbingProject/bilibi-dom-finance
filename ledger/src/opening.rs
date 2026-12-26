@@ -516,7 +516,7 @@ pub(crate) async fn prepare_shaped(
         "row_count":row_count,"rows_shown":shown.len(),"tagged_rows":tagged,
         "debit":debit,"credit":credit,
         "existing_journal":existing,"replaces_journal_id":source.replaces_journal_id,"replaces_journal_number":replaced_number,"posts":false,
-        "excluded":"This journal creates ledger balances only. After approval, import opening invoices, bills and the asset register through their own reconciled opening operations. Bank reconciliation items, source-period tax detail and historical transactions remain outside these imports. Income and expense balances appear on the conversion date; review the YTD reporting bridge with the accountant."});
+        "excluded":EXCLUDED_APPROVAL});
     if !shape.batch_starts.is_empty() {
         review["batches"] = json!(shape.batch_starts.len());
     }
@@ -525,6 +525,29 @@ pub(crate) async fn prepare_shaped(
         existing,
         review,
     })
+}
+
+pub(crate) const EXCLUDED_APPROVAL: &str = "This journal creates ledger balances only. After approval, import opening invoices, bills and the asset register through their own reconciled opening operations. Bank reconciliation items, source-period tax detail and historical transactions remain outside these imports. Income and expense balances appear on the conversion date; review the YTD reporting bridge with the accountant.";
+pub(crate) const EXCLUDED_DIRECT: &str = "This journal creates ledger balances only. After posting, import opening invoices, bills and the asset register through their own reconciled opening operations. Bank reconciliation items, source-period tax detail and historical transactions remain outside these imports. Income and expense balances appear on the conversion date; review the YTD reporting bridge with the accountant.";
+
+pub(crate) async fn apply_submission_policy(
+    sql: &tokio_postgres::Transaction<'_>,
+    scope: &Scope,
+    company: i64,
+    review: &mut Value,
+) -> Result<()> {
+    if review["existing_journal"].is_null() {
+        let policy =
+            crate::journal_approvals::optional_submission_policy(sql, scope, company).await?;
+        let direct = policy.is_none();
+        review["posts"] = json!(direct);
+        review["requires_approval"] = json!(!direct);
+        review["journal_policy"] = json!(policy);
+        if direct {
+            review["excluded"] = json!(EXCLUDED_DIRECT);
+        }
+    }
+    Ok(())
 }
 
 impl Ledger {

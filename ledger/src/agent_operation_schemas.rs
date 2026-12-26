@@ -191,7 +191,7 @@ pub(crate) fn accounts_schema() -> Value {
 pub(crate) fn journals_schema() -> Value {
     schema(
         &[],
-        json!({"status":{"type":"string","enum":["submitted","approved","rejected","withdrawn"]},"after":{"type":"integer","minimum":0},"page_size":{"type":"integer","minimum":1,"maximum":100}}),
+        json!({"status":{"type":"string","enum":["submitted","approved","posted","rejected","withdrawn"]},"after":{"type":"integer","minimum":0},"page_size":{"type":"integer","minimum":1,"maximum":100}}),
     )
 }
 pub(crate) fn journal_list_schema() -> Value {

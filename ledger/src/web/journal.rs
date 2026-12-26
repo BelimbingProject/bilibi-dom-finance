@@ -8,9 +8,9 @@ use super::{
     journals::{status_badge, INDEX},
     line_table::{render_lines_card, LineTableConfig},
     no_company, render, shell, unavailable, view, Announce, EntryLink, Failure, Flash, JournalLink,
-    Pages, Read, Refusal, Review,
+    Pages, Read, RecordLink, Refusal, Review,
 };
-use crate::{APPROVE_JOURNALS, SUBMIT_JOURNALS};
+use crate::SUBMIT_JOURNALS;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -175,8 +175,11 @@ impl Journal {
                 ],
             )
             .await?;
-        let can_decide = self.pages.allowed(db, scope, APPROVE_JOURNALS).await?;
         let can_submit = self.pages.allowed(db, scope, SUBMIT_JOURNALS).await?;
+        let can_view_workflow = self
+            .pages
+            .allowed(db, scope, "workflow.approvals.view")
+            .await?;
         let waiting = journal.status == "submitted";
         let mine = scope.user() == journal.submitted_by_user_id;
         let can_correct = waiting && mine && can_submit;
@@ -186,60 +189,39 @@ impl Journal {
             && journal.replaced_by_journal_id.is_none();
 
         let mut content = Html::EMPTY;
-        if waiting && mine {
-            let approval = "Approval follows the company's journal rules. Eligible decisions are listed in Waiting for my approval.";
+        if waiting && journal.approval_request_id.is_none() {
             content.push(&render(Alert {
                 id: "ledger-journal-own",
                 kind: StatusKind::Info,
                 class: "mb-3",
-                body: Html::text(&if can_correct {
-                    format!("You submitted this journal. {approval} To change it, use Correct: this journal is withdrawn and stays on record, and the corrected journal needs its own approval.")
+                body: Html::text(if can_correct {
+                    "Withdraw or correct this journal to submit it under the current rules."
                 } else {
-                    format!("You submitted this journal. {approval}")
+                    "Ask the submitter to withdraw or correct this journal."
                 }),
             })?);
-        } else if waiting && can_decide {
+        } else if waiting && mine && !journal.can_approve_here && !journal.decide_in_workflow {
             content.push(&render(Alert {
-                id: "ledger-journal-review-note",
+                id: "ledger-journal-own",
                 kind: StatusKind::Info,
                 class: "mb-3",
-                body: Html::text(
-                    "Nothing posts until approved. Reject with a reason to ask for a change.",
-                ),
-            })?);
-        } else if journal.replaced_by_journal_id.is_some() {
-            content.push(&render(Alert {
-                id: "ledger-journal-replaced-note",
-                kind: StatusKind::Info,
-                class: "mb-3",
-                body: Html::text("This journal was withdrawn and nothing posted from it. The corrected journal is linked under Replaced by."),
-            })?);
-        } else if journal.status == "withdrawn" {
-            content.push(&render(Alert {
-                id: "ledger-journal-withdrawn-note",
-                kind: StatusKind::Info,
-                class: "mb-3",
-                body: Html::text(if can_restart {
-                    "This journal was withdrawn and nothing posted from it. Start again from it to submit a corrected journal."
-                } else {
-                    "This journal was withdrawn and nothing posted from it."
-                }),
-            })?);
-        } else if journal.status == "rejected" && can_restart {
-            content.push(&render(Alert {
-                id: "ledger-journal-rejected-note",
-                kind: StatusKind::Info,
-                class: "mb-3",
-                body: Html::text("This journal was rejected and nothing posted from it. Start again from it to submit a corrected journal; it needs its own approval."),
+                body: Html::text("Waiting for another eligible person to approve."),
             })?);
         }
         let total: Decimal = journal.lines.iter().map(|l| view::decimal(&l.debit)).sum();
-        let mut facts = vec![
-            Fact {
+        let direct_post = journal
+            .decision
+            .as_ref()
+            .is_some_and(|d| d.event == "posted");
+        let mut facts = Vec::new();
+        if !direct_post {
+            facts.push(Fact {
                 title: "Request",
                 id: "ledger-journal-number",
                 value: Html::text(&journal.journal_number.to_string()),
-            },
+            });
+        }
+        facts.extend([
             Fact {
                 title: "Date",
                 id: "ledger-journal-date",
@@ -270,15 +252,17 @@ impl Journal {
                 id: "ledger-journal-status",
                 value: status_badge(&journal.status)?,
             },
-            Fact {
+        ]);
+        if !direct_post {
+            facts.push(Fact {
                 title: "Submitted by",
                 id: "ledger-journal-by",
                 value: Html::text(&people.who(
                     Some(journal.submitted_by_user_id),
                     journal.submitted_by_impersonator_id,
                 )),
-            },
-            Fact {
+            });
+            facts.push(Fact {
                 title: "Submitted",
                 id: "ledger-journal-at",
                 value: instant(
@@ -286,11 +270,24 @@ impl Journal {
                     &journal.submitted_at,
                     "ledger-journal-submitted-at",
                 )?,
-            },
-        ];
+            });
+        }
+        if waiting {
+            if let Some(request_id) = journal.approval_request_id.filter(|_| can_view_workflow) {
+                facts.push(Fact {
+                    title: "Approval",
+                    id: "ledger-journal-approval",
+                    value: render(RecordLink {
+                        href: &format!("/workflow/approvals/{request_id}"),
+                        label: "View approval request",
+                    })?,
+                });
+            }
+        }
         if let Some(decision) = &journal.decision {
             facts.push(Fact {
                 title: match decision.event.as_str() {
+                    "posted" => "Posted by",
                     "approved" => "Approved by",
                     "withdrawn" => "Withdrawn by",
                     _ => "Rejected by",
@@ -302,6 +299,7 @@ impl Journal {
             });
             facts.push(Fact {
                 title: match decision.event.as_str() {
+                    "posted" => "Posted",
                     "approved" => "Approved",
                     "withdrawn" => "Withdrawn",
                     _ => "Rejected",
@@ -407,7 +405,7 @@ impl Journal {
         )?);
 
         let mut actions = Html::EMPTY;
-        if waiting && can_decide {
+        if waiting && journal.can_approve_here {
             actions.push(&render(Button {
                 id: "ledger-journal-approve",
                 button_type: "button",
@@ -416,6 +414,18 @@ impl Journal {
                 body: Html::text("Approve"),
                 ..Button::default()
             })?);
+        } else if waiting && journal.decide_in_workflow && can_view_workflow {
+            if let Some(request_id) = journal.approval_request_id {
+                actions.push(&render(Button {
+                    id: "ledger-journal-workflow-decide",
+                    href: &format!("/workflow/approvals/{request_id}"),
+                    variant: ButtonVariant::Primary,
+                    body: Html::text("Decide in Workflow"),
+                    ..Button::default()
+                })?);
+            }
+        }
+        if waiting && journal.can_reject_here {
             actions.push(&render(Button {
                 id: "ledger-journal-reject",
                 button_type: "button",
@@ -481,10 +491,14 @@ impl Journal {
             Some(number) => format!("Journal #{number}"),
             None => "Draft journal".to_owned(),
         };
-        let subtitle = format!(
-            "Request #{} · {}",
-            journal.journal_number, journal.description
-        );
+        let subtitle = if direct_post {
+            journal.description.clone()
+        } else {
+            format!(
+                "Request #{} · {}",
+                journal.journal_number, journal.description
+            )
+        };
         let mut page = render(Header {
             title: Html::text(&name),
             subtitle: &subtitle,
@@ -500,7 +514,7 @@ impl Journal {
             page.push(&render(ConfirmDialog {
                 id: "ledger-journal-confirm",
                 consequence: &format!("Approve journal {}?", journal.journal_number),
-                detail: "Your decision is recorded under the journal's approval rules. The final required approval posts an immutable entry; a posted entry is corrected by reversal.",
+                detail: "Posts the journal entry once every required approval is recorded.",
                 confirm: "Approve",
                 working: "Recording…",
                 confirm_event: "approve",
@@ -522,7 +536,7 @@ impl Journal {
                 id: "ledger-journal-withdraw-modal",
                 title: "Withdraw journal",
                 cancel_event: "close_withdraw",
-                description: "Nothing posts and approval is blocked permanently (submit a correction instead).",
+                description: "Nothing posts from a withdrawn journal.",
                 body: self.reason_form(&WITHDRAW, withdrawing)?,
                 ..Modal::default()
             })?);

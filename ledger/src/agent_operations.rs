@@ -236,7 +236,7 @@ impl Write {
                 "Change the account; deactivation requires a zero balance. A new retained-earnings designation releases the previous one."
             }
             Self::Opening => {
-                "Submit opening balances for approval; no entry posts yet. With replaces_journal_id, withdraw your waiting opening journal and submit this correction in its place. Open operational items and historical transactions are excluded."
+                "A Manual journals rule is published, so these opening balances wait for approval and no entry posts until that approval. With replaces_journal_id, withdraw your waiting opening journal and submit this correction in its place. Open operational items and historical transactions are excluded."
             }
             Self::CreateGroup => {
                 "Create an account group; it takes no postings and shows the total of what is under it. Its code and account type are permanent."
@@ -253,7 +253,7 @@ impl Write {
             Self::ApplyTemplate => {
                 "Create this starter chart's core groups and accounts, and those of the optional sections chosen, in an empty chart. Sections not chosen are not created. They become the company's own, with no link to the template. A chart that already has accounts is never changed. A mounted module with settings of its own is set up from the chart's named account roles (Receivables: receivable and income accounts with standard numbering series; Payables: payable account) only where it has none yet; the review lists what would be applied or skipped."
             }
-            Self::Submit => "Submit a manual journal for approval; no entry posts yet.",
+            Self::Submit => "A Manual journals rule is published, so this submits the journal for approval and no entry posts until that approval.",
             Self::Approve => {
                 "Record an eligible approval under the journal rules. The final required approval posts the immutable entry."
             }
@@ -262,7 +262,7 @@ impl Write {
                 "Withdraw your submitted journal before it is approved; it stays on record, can no longer be approved, and no entry posts."
             }
             Self::Replace => {
-                "Withdraw your submitted journal and submit the corrected one in its place; the correction needs its own approval and no entry posts."
+                "A Manual journals rule is published, so this withdraws your submitted journal and submits the correction for a separate approval; no entry posts until that approval."
             }
             Self::ReviewLate => "Keep an independent review of the late recording, with its reason, reviewer and time. The review cannot be changed.",
             Self::Reverse => {
@@ -388,9 +388,15 @@ impl Write {
                 json!({"before":before,"after":after,"released_retained_earnings":released,"accounts":accounts})
             }
             Self::Opening => {
-                opening::prepare(client, scope, company, &opening_input(input)?)
+                let mut review = opening::prepare(client, scope, company, &opening_input(input)?)
                     .await?
-                    .review
+                    .review;
+                let sql = tx
+                    .map(|t| t.sql())
+                    .or_else(|| client.transaction())
+                    .ok_or(Error::Internal)?;
+                opening::apply_submission_policy(sql, scope, company, &mut review).await?;
+                review
             }
             Self::CreateGroup | Self::UpdateGroup => {
                 let all = accounts::list(client, tenant, company).await?;
@@ -464,14 +470,18 @@ impl Write {
                 json!({"template":{"key":preview.template.key,"name":preview.template.name,"review":preview.template.review,"notes":preview.template.notes},"sections":offered,"groups":groups,"accounts":preview.template.rows.len() - groups,"rows":preview.template.rows,"defaults":defaults})
             }
             Self::Submit | Self::Approve | Self::Reject | Self::Withdraw | Self::Replace => {
-                let journal_policy = if matches!(self, Self::Submit | Self::Replace) {
+                let (journal_policy, direct_post) = if matches!(self, Self::Submit | Self::Replace)
+                {
                     let sql = tx
                         .map(|t| t.sql())
                         .or_else(|| client.transaction())
                         .ok_or(Error::Internal)?;
-                    Some(journal_approvals::submission_policy(sql, scope, company).await?)
+                    let policy =
+                        journal_approvals::optional_submission_policy(sql, scope, company).await?;
+                    let direct = policy.is_none();
+                    (policy.unwrap_or(Value::Null), direct)
                 } else {
-                    None
+                    (Value::Null, false)
                 };
                 let current = if matches!(self, Self::Submit) {
                     None
@@ -573,7 +583,7 @@ impl Write {
                         })
                         .cloned()
                         .collect();
-                    json!({"before":current,"entry":valid,"posts_when_approval_complete":matches!(self,Self::Approve),"withdraws":matches!(self,Self::Replace),"approval":approval,"journal_policy":journal_policy,"accounts":accounts,"periods":periods})
+                    json!({"before":current,"entry":valid,"posts":direct_post,"requires_approval":matches!(self,Self::Submit|Self::Replace)&&!direct_post,"posts_when_approval_complete":matches!(self,Self::Approve),"withdraws":matches!(self,Self::Replace),"approval":approval,"journal_policy":journal_policy,"accounts":accounts,"periods":periods})
                 }
             }
             Self::ReviewLate => {
@@ -691,8 +701,14 @@ impl Write {
                 self.review_year(client, scope, company, input).await?
             }
         };
-        let mut review =
-            json!({"company_id":company,"summary":self.consequence(),"changes":changes});
+        let summary = match self {
+            Self::Submit if changes["posts"] == true => "No Manual journals rule is published, so this posts the journal directly and records an immutable entry under your name.",
+            Self::Replace if changes["posts"] == true => "No Manual journals rule is published, so this withdraws your submitted journal and posts the corrected journal in its place under your name.",
+            Self::Opening if changes["posts"] == true => "No Manual journals rule is published, so this posts the opening balances directly under your name. With replaces_journal_id, withdraw your waiting opening journal and post this correction in its place. Open operational items and historical transactions are excluded.",
+            Self::Opening if !changes["existing_journal"].is_null() => "This opening source is already recorded. An identical retry returns that journal and posts nothing new.",
+            _ => self.consequence(),
+        };
+        let mut review = json!({"company_id":company,"summary":summary,"changes":changes});
         if !matches!(
             self,
             Self::CreateAccount
@@ -945,7 +961,7 @@ impl WriteHandler for Write {
                 .map_err(invalid)?;
             fence(
                 client,
-                &json!({"action":self.consequence(),"input":input,"review":review}),
+                &json!({"action":review["summary"],"input":input,"review":review}),
                 false,
             )
             .await?;
@@ -969,7 +985,7 @@ impl WriteHandler for Write {
                 .map_err(invalid)?;
             fence(
                 tx.sql(),
-                &json!({"action":self.consequence(),"input":input,"review":review}),
+                &json!({"action":review["summary"],"input":input,"review":review}),
                 true,
             )
             .await?;
@@ -1229,6 +1245,7 @@ enum Read {
     Currencies,
     Accounts,
     Journal,
+    JournalSubmission,
     Journals,
     JournalList,
     Entry,
@@ -1244,6 +1261,9 @@ impl ReadHandler for Read {
     fn owner(&self) -> &'static str {
         MODULE
     }
+    fn requires_transaction(&self) -> bool {
+        matches!(self, Self::Journal | Self::JournalSubmission)
+    }
     fn call<'a>(
         &'a self,
         client: &'a dyn OperationClient,
@@ -1252,7 +1272,12 @@ impl ReadHandler for Read {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let company = crate::company_input::ledger_target(scope, input).map_err(invalid)?;
-            authorize_on(client, scope, company, VIEW)
+            let cap = if matches!(self, Self::JournalSubmission) {
+                SUBMIT_JOURNALS
+            } else {
+                VIEW
+            };
+            authorize_on(client, scope, company, cap)
                 .await
                 .map_err(invalid)?;
             let tenant = scope.tenant();
@@ -1312,16 +1337,19 @@ impl ReadHandler for Read {
                     json!({"records":records,"next_after_code":next})
                 }
                 Self::Journal => {
-                    let journal_id = id(input, "journal_id").map_err(invalid)?;
-                    let journal = journals::find(client, tenant, company, journal_id)
-                        .await?
-                        .ok_or(bilibi_agent_api::Error::NotFound)?;
-                    let mut record = json!(journal);
-                    record["opening"] =
-                        json!(opening::is_opening(client, tenant, company, journal_id)
-                            .await
-                            .map_err(invalid)?);
-                    record
+                    journal_approvals::journal_read(
+                        client,
+                        scope,
+                        company,
+                        id(input, "journal_id").map_err(invalid)?,
+                    )
+                    .await?
+                }
+                Self::JournalSubmission => {
+                    let sql = client.transaction().ok_or(Error::Internal)?;
+                    journal_approvals::submission_state(sql, scope, company)
+                        .await
+                        .map_err(invalid)?
                 }
                 Self::Journals => {
                     let rows = journals::list(
@@ -1370,7 +1398,7 @@ impl ReadHandler for Read {
                     .ok_or(bilibi_agent_api::Error::NotFound)?;
                     let request = client
                         .query_opt(
-                            "SELECT j.journal_number FROM finance_ledger_journal_events v JOIN finance_ledger_journals j ON j.id=v.journal_id AND j.tenant_id=v.tenant_id AND j.company_id=v.company_id WHERE v.tenant_id=$1 AND v.company_id=$2 AND v.entry_id=$3",
+                            "SELECT j.journal_number FROM finance_ledger_journal_events v JOIN finance_ledger_journals j ON j.id=v.journal_id AND j.tenant_id=v.tenant_id AND j.company_id=v.company_id WHERE v.tenant_id=$1 AND v.company_id=$2 AND v.entry_id=$3 AND v.event='approved'",
                             &[&tenant, &company, &entry.id],
                         )
                         .await?
@@ -1571,7 +1599,8 @@ inventory::submit! { Contribution::new(DEFINITIONS,"finance/ledger.operations",P
         Operation {key:"finance.ledger.book.get",title:"Read the book",summary:"Read currency, its name and standard decimal places, minor units and bookkeeping controls; book is null before opening.",keywords:&[],capability:VIEW,input:target_schema,output,handler:Handler::Read(&Read::Book),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.ledger.opening_balances.get",title:"Read opening-balance progress",summary:"Read the latest opening submission, its approval status, posted entry and reversal. opening is null before submission; this does not measure a complete accounting conversion.",keywords:&["conversion"],capability:VIEW,input:target_schema,output,handler:Handler::Read(&Read::OpeningProgress),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.ledger.book.currencies",title:"Choose the book's currency",summary:"Currencies a book may open in (every current ISO 4217 currency, with its places and whether the tenant has used it; used ones first) matching a code or name, and the proposal: the company's base currency, else the tenant's. Opening the book marks its currency used. reference is unavailable when the list was never installed (a code is accepted unchecked).",keywords:&[],capability:VIEW,input:currencies_schema,output,handler:Handler::Read(&Read::Currencies),channels:Channels::Every,step_up:&[]},
-        Operation {key:"finance.ledger.journal.get",title:"Read a journal",summary:"Read lines, submission, decision, the approved entry identifier and whether it is the book's opening balances journal.",keywords:&[],capability:VIEW,input:journal_schema,output,handler:Handler::Read(&Read::Journal),channels:Channels::Every,step_up:&[]},
+        Operation {key:"finance.ledger.journal.get",title:"Read a journal",summary:"Read lines, submission, decision, any linked approval request, posted entry identifier and whether it is the opening journal.",keywords:&[],capability:VIEW,input:journal_schema,output,handler:Handler::Read(&Read::Journal),channels:Channels::Every,step_up:&[]},
+        Operation {key:"finance.ledger.journal.submission",title:"Check journal submission rule",summary:"Read whether new manual and opening journals in this company require approval or post directly.",keywords:&[],capability:VIEW,input:target_schema,output,handler:Handler::Read(&Read::JournalSubmission),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.ledger.account.list",title:"List accounts",summary:"Read the chart by code with a bounded cursor page: accounts, and account groups marked is_group. bank_linked marks an account linked to an active bank account, the usual one to pay from or deposit to.",keywords:&[],capability:VIEW,input:accounts_schema,output,handler:Handler::Read(&Read::Accounts),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.ledger.chart_balance.get",title:"Read the chart with balances",summary:"Read every account with its own balance and every account group with the total of the accounts under it, as of a date and counted through a pinned entry number. A group never has a balance of its own.",keywords:&[],capability:VIEW,input:chart_balance_schema,output,handler:Handler::Read(&Read::ChartBalances),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.ledger.chart_template.list",title:"List starter charts",summary:"Read the starter charts a company can start from, its optional sections, how many core groups and accounts each creates, how far an accountant has reviewed it, and whether it can be applied to this company now.",keywords:&[],capability:VIEW,input:target_schema,output,handler:Handler::Read(&Read::ChartTemplates),channels:Channels::Every,step_up:&[]},
@@ -1591,11 +1620,11 @@ inventory::submit! { Contribution::new(DEFINITIONS,"finance/ledger.operations",P
         Operation {key:"finance.ledger.chart_template.save",title:"Save a reusable chart",summary:"Publish the current company's active chart as an immutable template shared within this tenant. Review exact rows. optional_group_codes makes each named group and its descendants an optional section; nested optional roots are refused. No balances or other settings are copied. Keys are unique and saved templates cannot be overwritten.",keywords:&[],capability:MANAGE_TEMPLATES,input:save_template_schema,output,handler:Handler::SafeWrite(&Write::SaveTemplate),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.ledger.chart_template.propose",title:"Propose a starter chart",summary:"Set this tenant's default starter template, or clear it with clear:true. New books offer it for a separate preview and apply; existing charts are unchanged.",keywords:&[],capability:MANAGE_TEMPLATES,input:propose_template_schema,output,handler:Handler::SafeWrite(&Write::ProposeTemplate),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.ledger.chart_template.apply",title:"Apply a starter chart",summary:"Create a starter chart's core groups and accounts, and those of the optional `sections` chosen, in a company whose chart is empty. Optional `sections` choose the conditional parts, none by default; sections not chosen are not created. The review lists every row; a chart that already has accounts or groups is refused and never changed. A mounted module with settings of its own is set up from the chart's named account roles only where it has none yet.",keywords:&[],capability:MANAGE_ACCOUNTS,input:template_schema,output,handler:Handler::SafeWrite(&Write::ApplyTemplate),channels:Channels::Every,step_up:&[]},
-        Operation {key:"finance.ledger.opening_balances.submit",title:"Submit opening balances",summary:"Map a source closing trial balance CSV to existing accounts, preview balanced opening amounts and retain source evidence in one approval journal. Identical source retries return the recorded journal; replaces_journal_id corrects your waiting opening journal; open items and history are excluded.",keywords:&["conversion", "opening balances", "CSV"],capability:SUBMIT_JOURNALS,input:opening_schema,output,handler:Handler::SafeWrite(&Write::Opening),channels:Channels::Every,step_up:&[]},
-        Operation {key:"finance.ledger.journal.submit",title:"Submit a journal",summary:"Keep balanced manual lines for approval without posting an entry. If no account fits a line, propose finance.ledger.account.create (code, name, type, group) in its own review, then use its returned ID (no $ref).",keywords:&[],capability:SUBMIT_JOURNALS,input:submit_schema,output,handler:Handler::SafeWrite(&Write::Submit),channels:Channels::Every,step_up:&[]},
+        Operation {key:"finance.ledger.opening_balances.submit",title:"Submit or post opening balances",summary:"Map a closing trial balance CSV to accounts and post the opening journal directly, or send it for approval under the company's rule.",keywords:&["conversion", "opening balances", "CSV"],capability:SUBMIT_JOURNALS,input:opening_schema,output,handler:Handler::SafeWrite(&Write::Opening),channels:Channels::Every,step_up:&[]},
+        Operation {key:"finance.ledger.journal.submit",title:"Post or submit a journal",summary:"Post balanced manual lines directly when no Manual journals rule is published, or submit them for approval under the company's rule.",keywords:&[],capability:SUBMIT_JOURNALS,input:submit_schema,output,handler:Handler::SafeWrite(&Write::Submit),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.ledger.journal.approve",title:"Approve a journal",summary:"Record the next eligible approval through Workflow; the final required approval rechecks accounts and period, then posts atomically.",keywords:&[],capability:APPROVE_JOURNALS,input:journal_schema,output,handler:Handler::SafeWrite(&Write::Approve),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.ledger.journal.withdraw",title:"Withdraw a journal",summary:"Take back your own submitted journal before approval; it stays on record and no entry posts.",keywords:&[],capability:SUBMIT_JOURNALS,input:withdraw_schema,output,handler:Handler::SafeWrite(&Write::Withdraw),channels:Channels::Every,step_up:&[]},
-        Operation {key:"finance.ledger.journal.replace",title:"Replace a journal",summary:"Withdraw your submitted journal and submit its correction, which needs its own approval.",keywords:&[],capability:SUBMIT_JOURNALS,input:replace_schema,output,handler:Handler::SafeWrite(&Write::Replace),channels:Channels::Every,step_up:&[]},
+        Operation {key:"finance.ledger.journal.replace",title:"Replace a journal",summary:"Withdraw your submitted journal and post or submit its correction under the company's current Manual journals rule.",keywords:&[],capability:SUBMIT_JOURNALS,input:replace_schema,output,handler:Handler::SafeWrite(&Write::Replace),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.ledger.journal.reject",title:"Reject a journal",summary:"Record a permanent rejection with a reason and no posting.",keywords:&[],capability:APPROVE_JOURNALS,input:reject_schema,output,handler:Handler::SafeWrite(&Write::Reject),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.ledger.entry.review_late",title:"Review a late recording",summary:"Record a permanent independent review with a reason. Refuses the poster, impersonation overlap and a second review.",keywords:&["late", "review"],capability:REVIEW_LATE_RECORDINGS,input:late_review_schema,output,handler:Handler::SafeWrite(&Write::ReviewLate),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.ledger.entry.reverse",title:"Reverse a manual entry",summary:"Post the mirror once, never reverse an owned entry or a year-end closing entry here.",keywords:&[],capability:POST_ENTRIES,input:reverse_schema,output,handler:Handler::SafeWrite(&Write::Reverse),channels:Channels::Every,step_up:&[]},
