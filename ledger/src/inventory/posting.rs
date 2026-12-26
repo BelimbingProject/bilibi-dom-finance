@@ -16,6 +16,36 @@ use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 
+const WIP_TRANSITION: &str = "
+  jsonb_build_object(
+    'id', e.id,
+    'old', jsonb_build_object(
+      'status', prior.status, 'hold_code', prior.hold_code, 'hold_message', prior.hold_message,
+      'batch_id', prior.batch_id, 'inventory_batch_line_id', prior.inventory_batch_line_id,
+      'counterpart_batch_line_id', prior.counterpart_batch_line_id, 'posted_at', prior.posted_at
+    ),
+    'new', jsonb_build_object(
+      'status', e.status, 'hold_code', e.hold_code, 'hold_message', e.hold_message,
+      'batch_id', e.batch_id, 'inventory_batch_line_id', e.inventory_batch_line_id,
+      'counterpart_batch_line_id', e.counterpart_batch_line_id, 'posted_at', e.posted_at
+    )
+  ) AS transition";
+
+fn append_wip_changes(
+    changes: &mut Vec<Change>,
+    transitions: Vec<Value>,
+) -> bilibi_database::Result<()> {
+    for mut transition in transitions {
+        changes.push(Change {
+            kind: "finance.ledger.wip_relief_event".into(),
+            id: transition["id"].as_i64().ok_or(Error::Internal)?,
+            old: transition["old"].take(),
+            new: transition["new"].take(),
+        });
+    }
+    Ok(())
+}
+
 /// Posts all ready unposted events for `(company_id, period_filter)` inside the
 /// caller's `MutationTransaction`, and updates invalid events to `held`.
 pub(crate) async fn post_company_on(
@@ -80,7 +110,6 @@ async fn post_with_book_on(
     let period_owned = period_filter.map(str::to_owned);
     let book_currency = ctx.book.currency_code.clone();
     let cc_dim_id = ctx.cc_dim_id;
-    let units = i32::from(ctx.book.minor_units.get());
 
     let (held_events, need_hold_update): (i64, i64) = {
         let count_sql = format!(
@@ -120,7 +149,6 @@ async fn post_with_book_on(
                     &p.c2,
                     &p.d0,
                     &p.d1,
-                    &units,
                 ],
             )
             .await
@@ -155,18 +183,19 @@ async fn post_with_book_on(
                        SET status = 'held',
                            hold_code = c.new_hold_code,
                            hold_message = c.new_hold_message
-                       FROM classified c
+                       FROM classified c, finance_ledger_wip_relief_events prior
                        WHERE c.source_kind = 'wip_relief'
-                         AND e.id = c.event_id
+                         AND e.id = c.event_id AND prior.id = e.id
                          AND c.new_hold_code IS NOT NULL
                          AND (e.status IS DISTINCT FROM 'held'
                               OR e.hold_code IS DISTINCT FROM c.new_hold_code
                               OR e.hold_message IS DISTINCT FROM c.new_hold_message)
-                       RETURNING c.new_hold_code
+                       RETURNING {WIP_TRANSITION}
                      )
                      SELECT
                        (SELECT count(*)::bigint FROM classified WHERE new_hold_code IS NOT NULL) AS total_held,
-                       ((SELECT count(*)::bigint FROM upd_inv) + (SELECT count(*)::bigint FROM upd_wip)) AS updated_held"
+                       ((SELECT count(*)::bigint FROM upd_inv) + (SELECT count(*)::bigint FROM upd_wip)) AS updated_held,
+                       ARRAY(SELECT transition FROM upd_wip) AS wip_transitions"
                 );
                 let row = sql
                     .query_one(
@@ -192,14 +221,13 @@ async fn post_with_book_on(
                             &p_hold.c2,
                             &p_hold.d0,
                             &p_hold.d1,
-                            &units,
                         ],
                     )
                     .await
-            .map_err(Error::from)?;
+                    .map_err(Error::from)?;
                 let total_held: i64 = row.get("total_held");
                 let updated_held: i64 = row.get("updated_held");
-                let changes = vec![Change {
+                let mut changes = vec![Change {
                     kind: "finance.ledger.inventory_events_held".into(),
                     id: company_id,
                     old: Value::Null,
@@ -210,6 +238,7 @@ async fn post_with_book_on(
                         "total_held": total_held,
                     }),
                 }];
+                append_wip_changes(&mut changes, row.get("wip_transitions"))?;
                 Ok(((), changes))
             })
         })
@@ -488,22 +517,22 @@ async fn post_with_book_on(
                              cp_bl.id AS cp_line_id
                            FROM classified c
                            JOIN finance_ledger_inventory_batch_lines inv_bl
-                             ON inv_bl.batch_id = $22
+                             ON inv_bl.batch_id = $21
                             AND inv_bl.account_id = c.inv_acc_id
                             AND inv_bl.cost_center IS NOT DISTINCT FROM c.norm_cc
                            JOIN finance_ledger_inventory_batch_lines cp_bl
-                             ON cp_bl.batch_id = $22
+                             ON cp_bl.batch_id = $21
                             AND cp_bl.account_id = c.cp_acc_id
                             AND cp_bl.cost_center IS NOT DISTINCT FROM c.norm_cc
                            WHERE c.new_hold_code IS NULL
-                             AND c.effective_date = $23::text::date
+                             AND c.effective_date = $22::text::date
                          ),
                          upd_inv AS (
                            UPDATE finance_ledger_inventory_events e
                            SET status = 'posted',
                                hold_code = NULL,
                                hold_message = NULL,
-                               batch_id = $22,
+                               batch_id = $21,
                                inventory_batch_line_id = l.inv_line_id,
                                counterpart_batch_line_id = l.cp_line_id,
                                posted_at = clock_timestamp()
@@ -516,15 +545,16 @@ async fn post_with_book_on(
                            SET status = 'posted',
                                hold_code = NULL,
                                hold_message = NULL,
-                               batch_id = $22,
+                               batch_id = $21,
                                inventory_batch_line_id = l.inv_line_id,
                                counterpart_batch_line_id = l.cp_line_id,
                                posted_at = clock_timestamp()
-                           FROM linked l
-                           WHERE l.source_kind = 'wip_relief' AND e.id = l.event_id
-                           RETURNING e.id
+                           FROM linked l, finance_ledger_wip_relief_events prior
+                           WHERE l.source_kind = 'wip_relief' AND e.id = l.event_id AND prior.id = e.id
+                           RETURNING {WIP_TRANSITION}
                          )
-                         SELECT ((SELECT count(*)::bigint FROM upd_inv) + (SELECT count(*)::bigint FROM upd_wip)) AS linked_count"
+                         SELECT ((SELECT count(*)::bigint FROM upd_inv) + (SELECT count(*)::bigint FROM upd_wip)) AS linked_count,
+                                ARRAY(SELECT transition FROM upd_wip) AS wip_transitions"
                     );
                     let period_opt = Some(period_str.clone());
                     let linked_row = sql
@@ -551,7 +581,6 @@ async fn post_with_book_on(
                                 &p_batch.c2,
                                 &p_batch.d0,
                                 &p_batch.d1,
-                                &units,
                                 &batch_id,
                                 &date_str,
                             ],
@@ -563,6 +592,7 @@ async fn post_with_book_on(
                         return Err(Error::Internal);
                     }
 
+                    append_wip_changes(&mut changes, linked_row.get("wip_transitions"))?;
                     Ok((batch_id, changes))
                 })
             })

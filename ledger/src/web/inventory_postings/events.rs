@@ -168,7 +168,6 @@ pub(super) fn held_banner(
             let reason = match b.hold_code.as_str() {
                 "unmapped_cost_center" => "cost center dimension/value missing",
                 "currency_mismatch" => "currency differs from book currency",
-                "precision_mismatch" => "amount finer than book currency precision",
                 "account_inactive" => "mapped account inactive or a group",
                 "dimension_rule_refused" => "analytical dimension rule refused",
                 "period_closed" => "period closed or outside open year",

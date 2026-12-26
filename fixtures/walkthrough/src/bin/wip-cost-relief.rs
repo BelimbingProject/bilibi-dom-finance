@@ -8,7 +8,7 @@
 //! - Deduplication by `(tenant_id, company_id, movement_id)` across identical
 //!   and distinct event keys, company scoping, conflict refusal (including
 //!   source-link discrepancies), `effective_date` vs `period` mismatch refusal,
-//!   sub-minor-unit `precision_mismatch` hold guard, and SQL immutability
+//!   sub-minor-unit posting at book precision, and SQL immutability
 //!   triggers
 //! - Sales-linked custom job: proportional partial delivery, positive-delta
 //!   sales return reversal, short-delivered `order_ended` close, and later
@@ -27,7 +27,7 @@ use bilibi_base::events::{
 use bilibi_database::Error;
 use bilibi_finance_ledger::{
     AccountType, InventoryAccountRole, InventoryCounterpartRole, Ledger, LedgerError, NewAccount,
-    NewInventoryMapping, WipReliefEventQuery, WIP_COST_POSTED_EVENT, WIP_COST_SUBSCRIBER,
+    NewInventoryMapping, YearClose, WIP_COST_POSTED_EVENT, WIP_COST_SUBSCRIBER,
 };
 use bilibi_finance_walkthrough_fixture::{
     commit_write_operation, install, preview_write_operation, sign_in, without_step_up, COMPANY,
@@ -223,6 +223,7 @@ async fn main() -> Outcome<()> {
     let admin = sign_in(db, services, 1, 4).await?;
     let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
     let events = services.get::<Events>(EVENTS_SERVICE)?;
+    let contracts = services.get::<PageContracts>(bilibi_agent_api::page::SERVICE)?;
 
     println!("== 1. Distinct subscribers & inventory role accounts");
     let catalog = services.catalog()?;
@@ -585,55 +586,6 @@ async fn main() -> Outcome<()> {
     .await;
     assert!(matches!(date_period_mismatch, Err(Error::Invalid)));
 
-    // Sub-minor-unit WIP relief amount (-10.005 on a 2-decimal MYR book) stages cleanly
-    // and is held as precision_mismatch rather than rounding differently by batch cadence.
-    let sub_minor_staged = deliver_event(
-        db,
-        wip_sub,
-        &sys_scope,
-        9,
-        WIP_COST_POSTED_EVENT,
-        &format!("production_order:{COMPANY}:199"),
-        "wip_relief:99",
-        wip_relief_payload(
-            COMPANY,
-            99,
-            199,
-            "JOB-SUBMINOR-99",
-            "cost_adjustment",
-            "-10.005",
-            "10.005",
-            "MYR",
-            "2026-03-10",
-            "2026-03",
-            None,
-            None,
-            None,
-            None,
-        ),
-    )
-    .await?;
-    assert_eq!(sub_minor_staged, 1);
-    let mar_post = ledger
-        .post_inventory_events(db, &manager, COMPANY, Some("2026-03"))
-        .await?;
-    assert_eq!(mar_post.posted_events, 0);
-    assert_eq!(mar_post.held_events, 1);
-    let mar_held = ledger
-        .list_wip_relief_events(
-            db,
-            &viewer,
-            COMPANY,
-            &WipReliefEventQuery {
-                period: Some("2026-03".into()),
-                ..WipReliefEventQuery::default()
-            },
-        )
-        .await?;
-    assert_eq!(mar_held.len(), 1);
-    assert_eq!(mar_held[0].status, "held");
-    assert_eq!(mar_held[0].hold_code.as_deref(), Some("precision_mismatch"));
-
     // Different company in same tenant with its own movement wip_relief:1 and distinct event_key -> stages cleanly.
     let other_company_stage = deliver_event(
         db,
@@ -665,23 +617,23 @@ async fn main() -> Outcome<()> {
 
     // PostgreSQL freeze trigger refuses UPDATE and DELETE on posted WIP relief rows.
     {
-        let staged = ledger
-            .list_wip_relief_events(
+        let staged = contracts
+            .read(
                 db,
                 &viewer,
-                COMPANY,
-                &WipReliefEventQuery {
-                    order_id: Some(101),
-                    ..WipReliefEventQuery::default()
-                },
+                "finance.ledger.inventory.cost_event.list",
+                &json!({"company_id": COMPANY, "order_id": 101, "status": "posted"}),
             )
             .await?;
-        assert_eq!(staged.len(), 1);
-        let posted_id = staged[0].id;
+        let rows = staged["result"]["records"]
+            .as_array()
+            .expect("cost records");
+        assert_eq!(rows.len(), 1);
+        let posted_id = rows[0]["id"].as_i64().expect("posted relief ID");
         let client = db.get().await?;
         assert!(client
             .execute(
-                "UPDATE finance_ledger_wip_relief_events SET amount = -1 WHERE id = $1",
+                "UPDATE finance_ledger_wip_relief_events SET amount = -1, relieved_amount = 1 WHERE id = $1",
                 &[&posted_id],
             )
             .await
@@ -693,6 +645,15 @@ async fn main() -> Outcome<()> {
             )
             .await
             .is_err());
+        let unchanged = client
+            .query_one(
+                "SELECT amount::text, relieved_amount::text
+                 FROM finance_ledger_wip_relief_events WHERE id = $1",
+                &[&posted_id],
+            )
+            .await?;
+        assert_eq!(unchanged.get::<_, String>(0), "-400.000000000000");
+        assert_eq!(unchanged.get::<_, String>(1), "400.000000000000");
     }
 
     println!("== 4. Sales-linked custom job: partial delivery, return, close & later revaluation");
@@ -996,20 +957,46 @@ async fn main() -> Outcome<()> {
         Some(901),
         None,
     );
-    let retained_event_id: i64 = {
+    let late_payload = wip_relief_payload(
+        COMPANY,
+        11,
+        303,
+        "JOB-RETAINED-03",
+        "cost_adjustment",
+        "-1.00",
+        "1.00",
+        "MYR",
+        "2026-02-28",
+        "2026-02",
+        None,
+        None,
+        None,
+        None,
+    );
+    let [retained_event_id, late_event_id] = {
         let client = db.get().await?;
         let subject = format!("production_order:{COMPANY}:303");
-        client
-            .query_one(
-                "INSERT INTO base_events (
-                   tenant_id, publisher, name, version, subject, event_key, payload, trace_id
-                 ) VALUES (
-                   1, 'factory/production_execution', $1, 1, $2, 'wip_relief:10', $3, 'retained-pre-mount'
-                 ) RETURNING id",
-                &[&WIP_COST_POSTED_EVENT, &subject, &retained_payload],
-            )
-            .await?
-            .get(0)
+        let mut ids = [0_i64; 2];
+        for (index, (key, payload)) in [
+            ("wip_relief:10", retained_payload),
+            ("wip_relief:11", late_payload),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            ids[index] = client
+                .query_one(
+                    "INSERT INTO base_events (
+                       tenant_id, publisher, name, version, subject, event_key, payload, trace_id
+                     ) VALUES (
+                       1, 'factory/production_execution', $1, 1, $2, $3, $4, 'retained-pre-mount'
+                     ) RETURNING id",
+                    &[&WIP_COST_POSTED_EVENT, &subject, &key, &payload],
+                )
+                .await?
+                .get(0);
+        }
+        ids
     };
     db.release();
 
@@ -1022,7 +1009,7 @@ async fn main() -> Outcome<()> {
             .find(|s| s.subscriber == WIP_COST_SUBSCRIBER)
             .expect("wip_costs state");
         assert!(wip_state.mounted);
-        assert_eq!(wip_state.missed, 1);
+        assert_eq!(wip_state.missed, 2);
         assert_eq!(wip_state.first_missed, Some(retained_event_id));
     }
     db.release();
@@ -1037,8 +1024,8 @@ async fn main() -> Outcome<()> {
             100,
         )
         .await?;
-    assert_eq!(first_replay.created, 1);
-    assert_eq!(first_replay.pending, 1);
+    assert_eq!(first_replay.created, 2);
+    assert_eq!(first_replay.pending, 2);
 
     let executor = Executor::from_services(
         services,
@@ -1054,23 +1041,31 @@ async fn main() -> Outcome<()> {
     let worker = tokio::spawn(executor.run(shutdown));
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
-            let staged = ledger
-                .list_wip_relief_events(
+            let staged = contracts
+                .read(
                     db,
                     &viewer,
-                    COMPANY,
-                    &WipReliefEventQuery {
-                        order_id: Some(303),
-                        ..WipReliefEventQuery::default()
-                    },
+                    "finance.ledger.inventory.cost_event.list",
+                    &json!({"company_id": COMPANY, "order_id": 303, "source_kind": "wip_relief"}),
                 )
                 .await?;
-            if !staged.is_empty() {
-                assert_eq!(staged.len(), 1);
-                assert_eq!(staged[0].base_event_id, retained_event_id);
-                assert_eq!(staged[0].order_code, "JOB-RETAINED-03");
-                assert_eq!(staged[0].delivery_id, Some(901));
-                assert_eq!(staged[0].status, "pending");
+            let rows = staged["result"]["records"]
+            .as_array()
+            .expect("cost records");
+            if rows.len() == 2 {
+                let retained = rows
+                    .iter()
+                    .find(|r| r["base_event_id"] == retained_event_id)
+                    .expect("retained April relief");
+                assert_eq!(retained["order_code"], "JOB-RETAINED-03");
+                assert_eq!(retained["delivery_id"], 901);
+                assert_eq!(retained["status"], "pending");
+                let late = rows
+                    .iter()
+                    .find(|r| r["base_event_id"] == late_event_id)
+                    .expect("retained February relief");
+                assert_eq!(late["period"], "2026-02");
+                assert_eq!(late["status"], "pending");
                 break;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -1134,8 +1129,71 @@ async fn main() -> Outcome<()> {
         Decimal::from_str("970.00")?
     );
 
+    let close_input = json!({"company_id": COMPANY, "fiscal_year_id": years[0].id});
+    let close_plan = preview_write_operation(
+        db,
+        services,
+        &manager,
+        "finance.ledger.fiscal_year.close",
+        &close_input,
+    )
+    .await?;
+    assert_eq!(close_plan["valid"], false);
+    assert!(close_plan["results"][0]["error"]
+        .to_string()
+        .contains("February 2026 still has 1 unposted inventory event"));
+    assert!(matches!(
+        ledger
+            .close_fiscal_year(db, &manager, COMPANY, years[0].id, &YearClose::default())
+            .await,
+        Err(LedgerError::UnpostedInventoryEvents { period, count: 1, .. }) if period == "2026-02"
+    ));
+
+    let sub_minor_staged = deliver_event(
+        db,
+        wip_sub,
+        &sys_scope,
+        9,
+        WIP_COST_POSTED_EVENT,
+        &format!("production_order:{COMPANY}:199"),
+        "wip_relief:99",
+        wip_relief_payload(
+            COMPANY,
+            99,
+            199,
+            "JOB-SUBMINOR-99",
+            "cost_adjustment",
+            "-10.005",
+            "10.005",
+            "MYR",
+            "2026-03-10",
+            "2026-03",
+            None,
+            None,
+            None,
+            None,
+        ),
+    )
+    .await?;
+    assert_eq!(sub_minor_staged, 1);
+    let mar_post = ledger
+        .post_inventory_events(db, &manager, COMPANY, Some("2026-03"))
+        .await?;
+    assert_eq!(mar_post.posted_events, 1);
+    assert_eq!(mar_post.held_events, 0);
+    assert_eq!(mar_post.posted_batches.len(), 1);
+    let rounded = Decimal::from_str("10.01")?;
+    assert_eq!(mar_post.posted_batches[0].total_credit.amount(), rounded);
+    assert_eq!(
+        account_debit_minus_credit(&ledger, db, &viewer, acc_wip).await?,
+        -rounded
+    );
+    assert_eq!(
+        account_debit_minus_credit(&ledger, db, &viewer, acc_cogs).await?,
+        Decimal::from_str("980.01")?
+    );
+
     println!("== 6. Agent reads, exact Auditor Pack evidence oracle & live UI HTML assertions");
-    let contracts = services.get::<PageContracts>(bilibi_agent_api::page::SERVICE)?;
     let login = services
         .get::<bilibi_core::user::UserService>("core/user.accounts")?
         .login(db, "manager@example.test", PASSWORD)
@@ -1145,29 +1203,48 @@ async fn main() -> Outcome<()> {
         .read(
             db,
             &viewer,
-            "finance.ledger.inventory.wip_relief.list",
+            "finance.ledger.inventory.cost_event.list",
             &json!({"company_id": COMPANY, "order_id": 202}),
         )
         .await?;
     let wip_records = wip_list["result"]["records"]
         .as_array()
-        .expect("wip_relief.list records");
+        .expect("cost_event.list records");
     assert_eq!(wip_records.len(), 5);
     assert!(wip_records
         .iter()
         .all(|r| r["order_code"] == "JOB-SALES-02" && r["status"] == "posted"));
 
-    let combined_list = contracts
+    let physical_list = contracts
         .read(
             db,
             &viewer,
             "finance.ledger.inventory.event.list",
+            &json!({"company_id": COMPANY, "status": "posted"}),
+        )
+        .await?;
+    let physical_records = physical_list["result"]["records"]
+        .as_array()
+        .expect("event.list records");
+    assert!(physical_records.iter().any(|r| r["cost_entry_id"] == 1));
+    assert!(physical_records.iter().all(|r| {
+        r["sku"].is_string()
+            && r["quantity"].is_string()
+            && r["cost_entry_id"].is_i64()
+            && r.get("source_kind").is_none()
+    }));
+
+    let combined_list = contracts
+        .read(
+            db,
+            &viewer,
+            "finance.ledger.inventory.cost_event.list",
             &json!({"company_id": COMPANY, "search": "JOB-SALES-02"}),
         )
         .await?;
     let combined_records = combined_list["result"]["records"]
         .as_array()
-        .expect("event.list records");
+        .expect("cost_event.list records");
     assert_eq!(combined_records.len(), 5);
     for rec in combined_records {
         assert_eq!(rec["source_kind"], "wip_relief");
@@ -1184,8 +1261,8 @@ async fn main() -> Outcome<()> {
     let ev_page = ledger
         .evidence_page(db, &viewer, COMPANY, "wip_relief_event", None, None)
         .await?;
-    // COMPANY has 8 rows: wip_relief:1..6 (Feb), wip_relief:99 (Mar held), wip_relief:10 (Apr replayed).
-    assert_eq!(ev_page.rows.len(), 8);
+    // COMPANY has 9 rows: wip_relief:1..6 (Feb), wip_relief:99 (Mar), wip_relief:10 (Apr), and late February relief.
+    assert_eq!(ev_page.rows.len(), 9);
     assert!(ev_page.fields.contains(&"relieved_amount"));
     let ev_1 = ev_page
         .rows
@@ -1253,7 +1330,6 @@ async fn main() -> Outcome<()> {
         "wip_relief · return · SO-5001",
         "-400.00 MYR",
         "41.67 MYR",
-        "amount finer than book currency precision (1)",
     ] {
         assert!(
             events_html.contains(needle),

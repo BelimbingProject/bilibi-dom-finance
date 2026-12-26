@@ -357,7 +357,7 @@ impl InventoryPage {
                     &self.pages,
                     db,
                     scope,
-                    "finance.ledger.inventory.event.list",
+                    "finance.ledger.inventory.cost_event.list",
                     input,
                     "after_id",
                     "next_after_id",

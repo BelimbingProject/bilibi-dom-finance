@@ -15,13 +15,11 @@ mod schedule;
 mod subscriber;
 mod wip_relief;
 
-pub use queries::StagedCostEvent;
-pub use wip_relief::{
-    WipReliefEventQuery, WipReliefEventRecord, WIP_COST_POSTED_EVENT, WIP_COST_SUBSCRIBER,
-};
+pub use wip_relief::{WIP_COST_POSTED_EVENT, WIP_COST_SUBSCRIBER};
 
 pub(crate) use classify::preview_period_on;
 pub(crate) use posting::post_period_on;
+pub(crate) use queries::require_closed_periods_posted;
 pub(crate) use schedule::{InventoryPostingSweep, SWEEP_SERVICE};
 
 use crate::{authorize, Ledger, LedgerError, Money, Result, MANAGE_ACCOUNTS, POST_ENTRIES, VIEW};
@@ -491,19 +489,6 @@ impl Ledger {
         let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company_id, VIEW).await?;
         queries::list_events(&**client, scope.tenant(), company_id, query).await
-    }
-
-    /// Lists staged custom-job Work in Progress relief movements (`finance.ledger.view`).
-    pub async fn list_wip_relief_events(
-        &self,
-        db: &Db,
-        scope: &Scope,
-        company_id: i64,
-        query: &WipReliefEventQuery,
-    ) -> Result<Vec<WipReliefEventRecord>> {
-        let client = db.get().await.map_err(Error::from)?;
-        authorize(&**client, scope, company_id, VIEW).await?;
-        wip_relief::list_events(&**client, scope.tenant(), company_id, query).await
     }
 
     /// Reads company inventory staging summary (`finance.ledger.view`).

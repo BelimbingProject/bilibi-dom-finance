@@ -4,31 +4,31 @@ use super::{
     valid_period_str, wip_relief, HeldSummary, InventoryAccountRole, InventoryBatch,
     InventoryBatchDetail, InventoryBatchLine, InventoryCounterpartRole, InventoryEventQuery,
     InventoryEventRecord, InventorySummary, PeriodInventoryStatus, UnmappedRolePair,
-    WipReliefEventRecord,
 };
-use crate::{books, LedgerError, Money, Result};
+use crate::{books, FiscalYear, LedgerError, Money, PeriodStatus, Result};
 use bilibi_agent_api::OperationClient;
 use bilibi_database::Error;
 use jiff::{civil::Date, Timestamp};
 use rust_decimal::Decimal;
 use serde::Serialize;
 use tokio_postgres::Row;
+use wip_relief::WipReliefEventRecord;
 
 const DEFAULT_LIMIT: u32 = 100;
 const MAX_LIMIT: u32 = 500;
 const ISO_TS: &str = "YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"";
 
-/// One staged cost movement returned by `finance.ledger.inventory.event.list`:
+/// One staged cost movement returned by `finance.ledger.inventory.cost_event.list`:
 /// either a physical inventory cost event or a custom-job WIP relief movement.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "source_kind", rename_all = "snake_case")]
-pub enum StagedCostEvent {
+pub(super) enum StagedCostEvent {
     Inventory(InventoryEventRecord),
     WipRelief(WipReliefEventRecord),
 }
 
 impl StagedCostEvent {
-    pub fn id(&self) -> i64 {
+    fn id(&self) -> i64 {
         match self {
             Self::Inventory(r) => r.id,
             Self::WipRelief(r) => r.id,
@@ -202,11 +202,19 @@ pub(crate) async fn list_events(
     rows.iter().map(event_from_row).collect()
 }
 
-pub(crate) async fn list_combined_events(
+pub(super) struct CostEventFilters {
+    pub source_kind: Option<String>,
+    pub order_id: Option<i64>,
+    pub order_code: Option<String>,
+    pub reason: Option<String>,
+}
+
+pub(super) async fn list_combined_events(
     client: &dyn OperationClient,
     tenant: i64,
     company_id: i64,
     query: &InventoryEventQuery,
+    filters: &CostEventFilters,
 ) -> Result<(Vec<StagedCostEvent>, Option<i64>)> {
     let limit = query.limit.unwrap_or(DEFAULT_LIMIT);
     if !(1..=MAX_LIMIT).contains(&limit)
@@ -247,6 +255,11 @@ pub(crate) async fn list_combined_events(
         .filter(|s| !s.is_empty());
     let after = query.after_id.unwrap_or(i64::MAX);
 
+    let order_code = filters
+        .order_code
+        .as_deref()
+        .map(str::trim)
+        .filter(|code| !code.is_empty());
     let key_rows = client
         .query(
             "WITH matched AS (
@@ -254,6 +267,8 @@ pub(crate) async fn list_combined_events(
                FROM finance_ledger_inventory_events e
                WHERE e.tenant_id = $1 AND e.company_id = $2
                  AND e.id < $3
+                 AND ($13::text IS NULL OR $13 = 'inventory')
+                 AND $14::bigint IS NULL AND $15::text IS NULL AND $16::text IS NULL
                  AND ($4::text IS NULL OR e.period = $4)
                  AND ($5::text IS NULL OR e.status = $5)
                  AND ($6::text IS NULL OR e.hold_code = $6)
@@ -282,6 +297,10 @@ pub(crate) async fn list_combined_events(
                FROM finance_ledger_wip_relief_events w
                WHERE w.tenant_id = $1 AND w.company_id = $2
                  AND w.id < $3
+                 AND ($13::text IS NULL OR $13 = 'wip_relief')
+                 AND ($14::bigint IS NULL OR w.order_id = $14)
+                 AND ($15::text IS NULL OR w.order_code = $15)
+                 AND ($16::text IS NULL OR w.reason = $16)
                  AND ($4::text IS NULL OR w.period = $4)
                  AND ($5::text IS NULL OR w.status = $5)
                  AND ($6::text IS NULL OR w.hold_code = $6)
@@ -324,6 +343,10 @@ pub(crate) async fn list_combined_events(
                 &query.entry_line_id,
                 &search,
                 &i64::from(limit),
+                &filters.source_kind,
+                &filters.order_id,
+                &order_code,
+                &filters.reason,
             ],
         )
         .await?;
@@ -677,4 +700,46 @@ pub(crate) async fn get_batch(
         })
         .collect();
     Ok(Some(InventoryBatchDetail { batch, lines }))
+}
+
+pub(crate) async fn require_closed_periods_posted(
+    client: &dyn OperationClient,
+    tenant: i64,
+    company_id: i64,
+    year: &FiscalYear,
+) -> Result<()> {
+    let closed: Vec<_> = year
+        .periods
+        .iter()
+        .filter(|p| p.status != PeriodStatus::Open)
+        .map(|p| format!("{:04}-{:02}", p.start_date.year(), p.start_date.month()))
+        .collect();
+    if let Some(row) = client
+        .query_opt(
+            "SELECT period, count(*) AS unposted
+             FROM (
+               SELECT period FROM finance_ledger_inventory_events
+               WHERE tenant_id = $1 AND company_id = $2 AND status <> 'posted'
+                 AND period = ANY($3::text[])
+               UNION ALL
+               SELECT period FROM finance_ledger_wip_relief_events
+               WHERE tenant_id = $1 AND company_id = $2 AND status <> 'posted'
+                 AND period = ANY($3::text[])
+             ) events
+             GROUP BY period
+             ORDER BY period
+             LIMIT 1",
+            &[&tenant, &company_id, &closed],
+        )
+        .await?
+    {
+        let period: String = row.get("period");
+        let month_label = crate::dates::month(parse_date(format!("{period}-01"))?);
+        return Err(LedgerError::UnpostedInventoryEvents {
+            period,
+            count: row.get("unposted"),
+            month_label,
+        });
+    }
+    Ok(())
 }

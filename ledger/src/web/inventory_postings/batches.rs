@@ -287,7 +287,7 @@ impl BatchDetail {
             &self.pages,
             db,
             scope,
-            "finance.ledger.inventory.event.list",
+            "finance.ledger.inventory.cost_event.list",
             ev_in,
             "after_id",
             "next_after_id",

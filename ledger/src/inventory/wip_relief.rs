@@ -8,7 +8,6 @@
 //! later cost adjustments without coupling to Factory crates or tables.
 use super::{valid_period_str, InventoryAccountRole, InventoryCounterpartRole};
 use crate::{LedgerError, Result, MODULE};
-use bilibi_agent_api::OperationClient;
 use bilibi_authz::SystemScope;
 use bilibi_database::{Change, Error, Result as DbResult};
 use bilibi_events::{Event, On, Subscribe, Subscriber, SubscriberFuture, SUBSCRIBERS};
@@ -27,9 +26,6 @@ pub const WIP_COST_POSTED_EVENT: &str = "factory/production_execution.wip_cost_p
 /// Durable subscriber key for custom-job Work in Progress relief intake.
 pub const WIP_COST_SUBSCRIBER: &str = "finance/ledger.wip_costs";
 
-const DEFAULT_LIMIT: u32 = 100;
-const MAX_LIMIT: u32 = 500;
-const ISO_TS: &str = "YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"";
 
 inventory::submit! {
     Contribution::new(
@@ -52,7 +48,7 @@ inventory::submit! {
 
 /// One staged Factory custom-job Work in Progress relief movement.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct WipReliefEventRecord {
+pub(super) struct WipReliefEventRecord {
     pub id: i64,
     pub base_event_id: i64,
     pub event_key: String,
@@ -87,24 +83,6 @@ pub struct WipReliefEventRecord {
     pub received_at: Timestamp,
     #[serde(serialize_with = "crate::as_optional_text")]
     pub posted_at: Option<Timestamp>,
-}
-
-/// Filter and pagination options for [`crate::Ledger::list_wip_relief_events`].
-#[derive(Clone, Debug, Default)]
-pub struct WipReliefEventQuery {
-    pub order_id: Option<i64>,
-    pub order_code: Option<String>,
-    pub reason: Option<String>,
-    pub period: Option<String>,
-    pub status: Option<String>,
-    pub hold_code: Option<String>,
-    pub batch_id: Option<i64>,
-    pub batch_line_id: Option<i64>,
-    pub entry_id: Option<i64>,
-    pub entry_line_id: Option<i64>,
-    pub search: Option<String>,
-    pub after_id: Option<i64>,
-    pub limit: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -473,7 +451,7 @@ fn parse_date(raw: String) -> Result<Date> {
         .map_err(|_| LedgerError::Failed(Error::Internal))
 }
 
-pub(crate) fn wip_event_from_row(row: &Row) -> Result<WipReliefEventRecord> {
+pub(super) fn wip_event_from_row(row: &Row) -> Result<WipReliefEventRecord> {
     let posted_at: Option<String> = row.get("posted_at");
     Ok(WipReliefEventRecord {
         id: row.get("id"),
@@ -509,160 +487,5 @@ pub(crate) fn wip_event_from_row(row: &Row) -> Result<WipReliefEventRecord> {
         counterpart_batch_line_id: row.get("counterpart_batch_line_id"),
         received_at: parse_ts(row.get("received_at"))?,
         posted_at: posted_at.map(parse_ts).transpose()?,
-    })
-}
-
-pub(crate) async fn list_events(
-    client: &dyn OperationClient,
-    tenant: i64,
-    company_id: i64,
-    query: &WipReliefEventQuery,
-) -> Result<Vec<WipReliefEventRecord>> {
-    let limit = query.limit.unwrap_or(DEFAULT_LIMIT);
-    if !(1..=MAX_LIMIT).contains(&limit)
-        || query.after_id.is_some_and(|id| id < 0)
-        || query.order_id.is_some_and(|id| id <= 0)
-        || query.batch_id.is_some_and(|id| id <= 0)
-        || query.batch_line_id.is_some_and(|id| id <= 0)
-        || query.entry_id.is_some_and(|id| id <= 0)
-        || query.entry_line_id.is_some_and(|id| id <= 0)
-    {
-        return Err(LedgerError::InvalidOption);
-    }
-    let period = query
-        .period
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| valid_period_str(s).ok_or(LedgerError::InvalidOption))
-        .transpose()?;
-    let status = query
-        .status
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| match s {
-            "pending" | "held" | "posted" => Ok(s),
-            _ => Err(LedgerError::InvalidOption),
-        })
-        .transpose()?;
-    let reason = query
-        .reason
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| {
-            if valid_wip_reason(s) {
-                Ok(s)
-            } else {
-                Err(LedgerError::InvalidOption)
-            }
-        })
-        .transpose()?;
-    let order_code = query
-        .order_code
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let hold_code = query
-        .hold_code
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let search = query
-        .search
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let after = query.after_id.unwrap_or(i64::MAX);
-
-    let rows = client
-        .query(
-            &format!(
-                "SELECT e.id, e.base_event_id, e.event_key, e.event_name, e.movement_id,
-                        e.wip_relief_id, e.order_id, e.order_code,
-                        e.sales_order_id, e.sales_order_number, e.sales_order_line_number,
-                        e.delivery_id, e.return_id, e.movement_kind, e.reason,
-                        e.amount::text AS amount, e.relieved_amount::text AS relieved_amount,
-                        e.currency_code, e.effective_date::text AS effective_date, e.period,
-                        e.account_role, e.counterpart_role, e.cost_center,
-                        e.status, e.hold_code, e.hold_message,
-                        e.batch_id, e.inventory_batch_line_id, e.counterpart_batch_line_id,
-                        to_char(e.received_at AT TIME ZONE 'UTC', '{ISO_TS}') AS received_at,
-                        to_char(e.posted_at AT TIME ZONE 'UTC', '{ISO_TS}') AS posted_at
-                 FROM finance_ledger_wip_relief_events e
-                 WHERE e.tenant_id = $1 AND e.company_id = $2
-                   AND e.id < $3
-                   AND ($4::bigint IS NULL OR e.order_id = $4)
-                   AND ($5::text IS NULL OR e.order_code = $5)
-                   AND ($6::text IS NULL OR e.reason = $6)
-                   AND ($7::text IS NULL OR e.period = $7)
-                   AND ($8::text IS NULL OR e.status = $8)
-                   AND ($9::text IS NULL OR e.hold_code = $9)
-                   AND ($10::bigint IS NULL OR e.batch_id = $10)
-                   AND ($11::bigint IS NULL OR e.inventory_batch_line_id = $11 OR e.counterpart_batch_line_id = $11)
-                   AND ($12::bigint IS NULL OR e.batch_id IN (
-                         SELECT b.id FROM finance_ledger_inventory_batches b
-                         WHERE b.tenant_id = $1 AND b.company_id = $2 AND b.entry_id = $12
-                       ))
-                   AND ($13::bigint IS NULL OR e.inventory_batch_line_id IN (
-                         SELECT bl.id FROM finance_ledger_inventory_batch_lines bl
-                         WHERE bl.tenant_id = $1 AND bl.company_id = $2 AND bl.entry_line_id = $13
-                       ) OR e.counterpart_batch_line_id IN (
-                         SELECT bl.id FROM finance_ledger_inventory_batch_lines bl
-                         WHERE bl.tenant_id = $1 AND bl.company_id = $2 AND bl.entry_line_id = $13
-                       ))
-                   AND ($14::text IS NULL
-                        OR position(lower($14) in lower(e.order_code)) > 0
-                        OR position(lower($14) in lower(e.movement_id)) > 0
-                        OR position(lower($14) in lower(e.reason)) > 0
-                        OR position(lower($14) in lower(COALESCE(e.sales_order_number, ''))) > 0
-                        OR position(lower($14) in lower(COALESCE(e.cost_center, ''))) > 0
-                        OR position(lower($14) in lower(COALESCE(e.hold_message, ''))) > 0)
-                 ORDER BY e.id DESC
-                 LIMIT $15"
-            ),
-            &[
-                &tenant,
-                &company_id,
-                &after,
-                &query.order_id,
-                &order_code,
-                &reason,
-                &period,
-                &status,
-                &hold_code,
-                &query.batch_id,
-                &query.batch_line_id,
-                &query.entry_id,
-                &query.entry_line_id,
-                &search,
-                &i64::from(limit),
-            ],
-        )
-        .await?;
-    rows.iter().map(wip_event_from_row).collect()
-}
-
-pub(super) fn wip_list_schema() -> Value {
-    json!({
-        "type": "object",
-        "required": [],
-        "properties": {
-            "company_id": {"type": "integer", "minimum": 1, "nullable": true},
-            "order_id": {"type": "integer", "minimum": 1, "nullable": true},
-            "order_code": {"type": "string", "maxLength": 255, "nullable": true},
-            "reason": {"type": "string", "enum": ["delivery", "return", "order_ended", "cost_adjustment"], "nullable": true},
-            "period": {"type": "string", "maxLength": 7, "nullable": true},
-            "status": {"type": "string", "enum": ["pending", "held", "posted"], "nullable": true},
-            "hold_code": {"type": "string", "maxLength": 64, "nullable": true},
-            "batch_id": {"type": "integer", "minimum": 1, "nullable": true},
-            "batch_line_id": {"type": "integer", "minimum": 1, "nullable": true},
-            "entry_id": {"type": "integer", "minimum": 1, "nullable": true},
-            "entry_line_id": {"type": "integer", "minimum": 1, "nullable": true},
-            "search": {"type": "string", "maxLength": 100, "nullable": true},
-            "after_id": {"type": "integer", "minimum": 1, "nullable": true},
-            "page_size": {"type": "integer", "minimum": 1, "maximum": 100, "nullable": true}
-        }
     })
 }

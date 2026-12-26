@@ -1,8 +1,8 @@
 //! Agent API operations and AI Connect parity for inventory-to-ledger
 //! mappings, staged events, batches, and summarised journal posting.
 use super::{
-    classify, mappings, posting, queries, wip_relief, InventoryAccountRole,
-    InventoryCounterpartRole, InventoryEventQuery, NewInventoryMapping, WipReliefEventQuery,
+    classify, mappings, posting, queries, InventoryAccountRole,
+    InventoryCounterpartRole, InventoryEventQuery, NewInventoryMapping,
 };
 use crate::{
     agent_operations::{authorize_on, fence, invalid},
@@ -63,7 +63,7 @@ enum ReadOp {
     Mappings,
     MappingChanges,
     Events,
-    WipReliefs,
+    CostEvents,
     Batches,
     Batch,
 }
@@ -129,7 +129,7 @@ impl ReadHandler for ReadOp {
                         .flatten();
                     json!({"records": rows, "next_after": next_after})
                 }
-                Self::Events => {
+                Self::Events | Self::CostEvents => {
                     let query = InventoryEventQuery {
                         period: opt_text(input, "period").map_err(invalid)?,
                         status: opt_text(input, "status").map_err(invalid)?,
@@ -142,35 +142,27 @@ impl ReadHandler for ReadOp {
                         after_id: opt_id(input, "after_id").map_err(invalid)?,
                         limit: Some(page_size),
                     };
-                    let (rows, next_after_id) =
-                        queries::list_combined_events(client, tenant, company, &query)
+                    if matches!(self, Self::CostEvents) {
+                        let filters = queries::CostEventFilters {
+                            source_kind: opt_text(input, "source_kind").map_err(invalid)?,
+                            order_id: opt_id(input, "order_id").map_err(invalid)?,
+                            order_code: opt_text(input, "order_code").map_err(invalid)?,
+                            reason: opt_text(input, "reason").map_err(invalid)?,
+                        };
+                        let (rows, next_after_id) =
+                            queries::list_combined_events(client, tenant, company, &query, &filters)
+                                .await
+                                .map_err(invalid)?;
+                        json!({"records": rows, "next_after_id": next_after_id})
+                    } else {
+                        let rows = queries::list_events(client, tenant, company, &query)
                             .await
                             .map_err(invalid)?;
-                    json!({"records": rows, "next_after_id": next_after_id})
-                }
-                Self::WipReliefs => {
-                    let query = WipReliefEventQuery {
-                        order_id: opt_id(input, "order_id").map_err(invalid)?,
-                        order_code: opt_text(input, "order_code").map_err(invalid)?,
-                        reason: opt_text(input, "reason").map_err(invalid)?,
-                        period: opt_text(input, "period").map_err(invalid)?,
-                        status: opt_text(input, "status").map_err(invalid)?,
-                        hold_code: opt_text(input, "hold_code").map_err(invalid)?,
-                        batch_id: opt_id(input, "batch_id").map_err(invalid)?,
-                        batch_line_id: opt_id(input, "batch_line_id").map_err(invalid)?,
-                        entry_id: opt_id(input, "entry_id").map_err(invalid)?,
-                        entry_line_id: opt_id(input, "entry_line_id").map_err(invalid)?,
-                        search: opt_text(input, "search").map_err(invalid)?,
-                        after_id: opt_id(input, "after_id").map_err(invalid)?,
-                        limit: Some(page_size),
-                    };
-                    let rows = wip_relief::list_events(client, tenant, company, &query)
-                        .await
-                        .map_err(invalid)?;
-                    let next_after_id = (rows.len() as u32 == page_size)
-                        .then(|| rows.last().map(|r| r.id))
-                        .flatten();
-                    json!({"records": rows, "next_after_id": next_after_id})
+                        let next_after_id = (rows.len() as u32 == page_size)
+                            .then(|| rows.last().map(|r| r.id))
+                            .flatten();
+                        json!({"records": rows, "next_after_id": next_after_id})
+                    }
                 }
                 Self::Batches => {
                     let period = opt_text(input, "period").map_err(invalid)?;
@@ -449,6 +441,20 @@ fn events_schema() -> Value {
         }),
     )
 }
+fn cost_events_schema() -> Value {
+    let mut schema = events_schema();
+    let props = schema["properties"].as_object_mut().expect("event properties");
+    props.extend([
+        ("source_kind".into(), json!({"type": "string", "enum": ["inventory", "wip_relief"]})),
+        ("order_id".into(), identifier()),
+        ("order_code".into(), string(255)),
+        ("reason".into(), json!({"type": "string", "enum": ["delivery", "return", "order_ended", "cost_adjustment"]})),
+    ]);
+    for property in props.values_mut() {
+        property["nullable"] = json!(true);
+    }
+    schema
+}
 fn batches_schema() -> Value {
     schema(
         &[],
@@ -543,8 +549,8 @@ inventory::submit! {
                 Operation {
                     key: "finance.ledger.inventory.event.list",
                     title: "List staged inventory events",
-                    summary: "List staged Factory inventory cost and custom-job Work in Progress relief events with filters for status, period, hold reason, batch, entry or entry line.",
-                    keywords: &["inventory", "events", "held", "drill-down", "wip_relief"],
+                    summary: "List staged Factory inventory cost events with filters for status, period, hold reason, batch, entry or entry line.",
+                    keywords: &["inventory", "events", "held", "drill-down"],
                     capability: VIEW,
                     input: events_schema,
                     output,
@@ -553,14 +559,14 @@ inventory::submit! {
                     step_up: &[],
                 },
                 Operation {
-                    key: "finance.ledger.inventory.wip_relief.list",
-                    title: "List custom-job WIP relief events",
-                    summary: "List staged and posted custom-job Work in Progress cost relief movements with filters for order, reason, period, status or batch.",
+                    key: "finance.ledger.inventory.cost_event.list",
+                    title: "List staged cost events",
+                    summary: "List staged Factory inventory cost and custom-job Work in Progress relief events with filters for source, order, reason, period, status, batch or entry.",
                     keywords: &["inventory", "wip", "wip_relief", "cogs", "production"],
                     capability: VIEW,
-                    input: wip_relief::wip_list_schema,
+                    input: cost_events_schema,
                     output,
-                    handler: Handler::Read(&ReadOp::WipReliefs),
+                    handler: Handler::Read(&ReadOp::CostEvents),
                     channels: Channels::Every,
                     step_up: &[],
                 },
@@ -631,7 +637,7 @@ inventory::submit! {
                 summary: "Map Factory inventory roles to GL accounts, inspect held exceptions and post summarised daily/period-close inventory journals.",
                 keywords: &["inventory", "cost_posted", "cost_reversed", "wip_cost_posted"],
                 capability: VIEW,
-                body: "Factory inventory cost and custom-job Work in Progress relief events arrive idempotently into staging. Read finance.ledger.inventory.summary.get, finance.ledger.inventory.event.list (status=held) and finance.ledger.inventory.wip_relief.list to see unmapped role pairs or cost-center exceptions. Configure active asset inventory accounts and counterpart accounts via finance.ledger.inventory.mapping.set, ensure any required cost_center dimension values exist in finance.ledger.dimension.value.create, and post summarised entries per (period, effective_date, account, cost_center) with finance.ledger.inventory.post. Events recorded while finance/ledger.wip_costs was not yet mounted and still retained in base/events can be replayed once with base.events.replay; older pre-retention relief history is adjusted through a reviewed manual journal. Period close posts mapped events automatically and refuses if any held events remain for that period.",
+                body: "Factory inventory cost and custom-job Work in Progress relief events arrive idempotently into staging. Read finance.ledger.inventory.summary.get, finance.ledger.inventory.cost_event.list (status=held) to see unmapped role pairs or cost-center exceptions. Configure active asset inventory accounts and counterpart accounts via finance.ledger.inventory.mapping.set, ensure any required cost_center dimension values exist in finance.ledger.dimension.value.create, and post summarised entries per (period, effective_date, account, cost_center) with finance.ledger.inventory.post. Events recorded while finance/ledger.wip_costs was not yet mounted and still retained in base/events can be replayed once with base.events.replay; older pre-retention relief history is adjusted through a reviewed manual journal. Period close posts mapped events automatically and refuses if any held events remain for that period.",
             }],
         },
     )
