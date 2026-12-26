@@ -846,7 +846,7 @@ impl Payables {
             )
             .await?;
             if !lines.iter().all(|l| l.exceptions.is_empty())
-                && !matching::covered(&approved_lines(&d), &lines)
+                && !matching::covered(&approved_lines(&d), &lines, &d, units)
             {
                 return Ok(PreparedPosting::Held(d, lines));
             }
@@ -1150,7 +1150,7 @@ impl Payables {
         if order_line_ids.iter().any(|id| *id < 1) || order_line_ids.len() > 500 {
             return Err(PayablesError::InvalidOption);
         }
-        Ok(matching::billed_quantities(&**c, s.tenant(), company, order_line_ids).await?)
+        Ok(matching::billed_quantities(&**c, s.tenant(), company, order_line_ids, None).await?)
     }
     pub async fn get_document(
         &self,

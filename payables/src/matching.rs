@@ -60,13 +60,13 @@ pub(crate) async fn evaluate(
         .filter(|l| l.order_line_id.is_some())
         .collect();
     let ids: Vec<i64> = lines.iter().filter_map(|l| l.order_line_id).collect();
-    let mut billed = billed_positions(c, tenant, company, &ids, Some(document.id)).await?;
+    let mut billed = billed_quantities(c, tenant, company, &ids, Some(document.id)).await?;
     let mut results = Vec::new();
     for line in lines {
         let (Some(id), Some(quantity)) = (line.order_line_id, line.quantity) else {
             continue;
         };
-        let position = billed.entry(id).or_default();
+        let previously = billed.get(&id).copied().unwrap_or_default();
         let mut result = MatchLine {
             line_number: line.line_number,
             order_line_id: id,
@@ -74,7 +74,7 @@ pub(crate) async fn evaluate(
             billed_quantity: quantity,
             billed_unit_price: (line.amount.amount() / quantity)
                 .round_dp_with_strategy(4, RoundingStrategy::MidpointAwayFromZero),
-            previously_billed_quantity: position.quantity,
+            previously_billed_quantity: previously,
             ordered_quantity: None,
             ordered_unit_price: None,
             received_quantity: None,
@@ -108,13 +108,7 @@ pub(crate) async fn evaluate(
             check_quantities(&mut result, &order);
             // A currency mismatch already says the prices cannot be compared.
             if same_currency {
-                check_price(
-                    &mut result,
-                    &order,
-                    line.amount.amount(),
-                    units,
-                    position.price_carry,
-                );
+                check_price(&mut result, &order, line.amount.amount(), units);
             }
         } else {
             exception(
@@ -123,8 +117,7 @@ pub(crate) async fn evaluate(
                 "the order source has no such order line".into(),
             );
         }
-        position.quantity += quantity;
-        position.price_carry = Decimal::ZERO;
+        *billed.entry(id).or_default() += quantity;
         results.push(result);
     }
     Ok(results)
@@ -196,23 +189,23 @@ fn check_quantities(line: &mut MatchLine, order: &orders::OrderLine) {
         exception(line, "quantity_exceeds_received", detail);
     }
 }
+/// Apply the tolerance only to this bill's quantity. Earlier quantities
+/// contribute their rounding remainder at the agreed price.
 fn check_price(
     line: &mut MatchLine,
     order: &orders::OrderLine,
     billed: Decimal,
     units: MinorUnits,
-    price_carry: Decimal,
 ) {
     let ordered = order.unit_price;
     let allowance = allowance(&line.price_tolerance, ordered);
-    let at = amounts(
-        line.previously_billed_quantity,
-        ordered,
-        line.billed_quantity,
-        units,
-        price_carry,
-    );
-    if billed < at(ordered - allowance) || billed > at(ordered + allowance) {
+    if !price_gap(line, billed, units).is_zero() {
+        let at = amounts(
+            line.previously_billed_quantity,
+            ordered,
+            line.billed_quantity,
+            units,
+        );
         let detail = format!(
             "{} billed for {} against {} at the ordered price of {}{}",
             text(billed),
@@ -224,19 +217,20 @@ fn check_price(
         exception(line, "price_differs", detail);
     }
 }
+/// Round the cumulative quantities at the order price (ADR 48).
+/// Only this part can vary within tolerance. What a supplier actually
+/// charged on an earlier bill cannot change the next bill's price.
 pub(crate) fn amounts(
     previously: Decimal,
     ordered: Decimal,
     quantity: Decimal,
     units: MinorUnits,
-    price_carry: Decimal,
 ) -> impl Fn(Decimal) -> Decimal {
     let round = move |amount| bilibi_locale::round_money(amount, u32::from(units.get()));
     let prior = previously.saturating_mul(ordered);
-    let taken = round(prior.saturating_sub(price_carry));
-    move |price| round(prior.saturating_add(quantity.saturating_mul(price))).saturating_sub(taken)
+    let before = round(prior);
+    move |price| round(prior.saturating_add(quantity.saturating_mul(price))).saturating_sub(before)
 }
-
 /// A tolerance is a percentage of the ordered figure or an amount in its
 /// unit; none means an exact match.
 pub(crate) fn allowance(tolerance: &Option<Tolerance>, base: Decimal) -> Decimal {
@@ -266,7 +260,12 @@ fn text(value: Decimal) -> String {
 /// Whether an approval covers a fresh match: `approved` is the match lines of
 /// the hold that was approved, `lines` the fresh results. Each exception must
 /// be one the approved line had, with figures no worse than the approver saw.
-pub(crate) fn covered(approved: &[MatchLine], lines: &[MatchLine]) -> bool {
+pub(crate) fn covered(
+    approved: &[MatchLine],
+    lines: &[MatchLine],
+    bill: &Document,
+    units: MinorUnits,
+) -> bool {
     lines.iter().all(|line| {
         match approved.iter().find(|seen| {
             seen.line_number == line.line_number && seen.order_line_id == line.order_line_id
@@ -277,7 +276,14 @@ pub(crate) fn covered(approved: &[MatchLine], lines: &[MatchLine]) -> bool {
                     && match x.code.as_str() {
                         "quantity_exceeds_ordered" => overrun(line) <= overrun(seen),
                         "quantity_exceeds_received" => shortfall(line) <= shortfall(seen),
-                        "price_differs" => price_gap(line) <= price_gap(seen),
+                        "price_differs" => bill
+                            .lines
+                            .iter()
+                            .find(|l| l.line_number == line.line_number)
+                            .is_some_and(|l| {
+                                let billed = l.amount.amount();
+                                price_gap(line, billed, units) <= price_gap(seen, billed, units)
+                            }),
                         _ => true,
                     }
             }),
@@ -292,74 +298,50 @@ fn shortfall(line: &MatchLine) -> Decimal {
     line.previously_billed_quantity + line.billed_quantity
         - line.received_quantity.unwrap_or_default()
 }
-fn price_gap(line: &MatchLine) -> Decimal {
-    (line.billed_unit_price - line.ordered_unit_price.unwrap_or_default()).abs()
+// Use the immutable amount, since a rounded unit price can hide a larger
+// difference after another bill posts against the same order line.
+fn price_gap(line: &MatchLine, billed: Decimal, units: MinorUnits) -> Decimal {
+    let ordered = line.ordered_unit_price.unwrap_or_default();
+    let allowance = allowance(&line.price_tolerance, ordered);
+    let at = amounts(
+        line.previously_billed_quantity,
+        ordered,
+        line.billed_quantity,
+        units,
+    );
+    (billed - billed.clamp(at(ordered - allowance), at(ordered + allowance))).abs()
 }
 
 /// The quantity billed against each order line, by ID. Count the order's pre-entry
 /// quantity once, even with no local bills or several posted lines.
-/// Posted bills add to it and posted debit notes take away from it.
+/// Posted bills add to it and posted debit notes take away from it. `except` leaves out the document being matched.
 pub(crate) async fn billed_quantities(
     c: &dyn OperationClient,
     tenant: i64,
     company: i64,
     ids: &[i64],
-) -> bilibi_database::Result<BTreeMap<i64, Decimal>> {
-    Ok(billed_positions(c, tenant, company, ids, None)
-        .await?
-        .into_iter()
-        .map(|(id, position)| (id, position.quantity))
-        .collect())
-}
-
-#[derive(Default)]
-struct BilledPosition {
-    quantity: Decimal,
-    price_carry: Decimal,
-}
-
-async fn billed_positions(
-    c: &dyn OperationClient,
-    tenant: i64,
-    company: i64,
-    ids: &[i64],
     except: Option<i64>,
-) -> bilibi_database::Result<BTreeMap<i64, BilledPosition>> {
+) -> bilibi_database::Result<BTreeMap<i64, Decimal>> {
     if ids.is_empty() {
         return Ok(BTreeMap::new());
     }
     Ok(c.query(
-        "SELECT order_line_id, sum(billed), COALESCE(sum(price_carry),0) FROM (
-            SELECT order_line_id, already_billed_quantity AS billed, 0::numeric AS price_carry
+        "SELECT order_line_id, sum(billed) FROM (
+            SELECT order_line_id, already_billed_quantity AS billed
             FROM finance_payables_order_lines
             WHERE tenant_id=$1 AND company_id=$2 AND order_line_id=ANY($3) AND already_billed_quantity>0
             UNION ALL
-            SELECT l.order_line_id,
-                CASE WHEN d.document_type='bill' THEN l.quantity ELSE -l.quantity END,
-                CASE WHEN d.currency_code=o.currency_code THEN
-                    (CASE WHEN d.document_type='bill' THEN 1 ELSE -1 END)
-                        * (l.quantity * o.unit_price - l.amount)
-                END
+            SELECT l.order_line_id, CASE WHEN d.document_type='bill' THEN l.quantity ELSE -l.quantity END
             FROM finance_payables_document_lines l
             JOIN finance_payables_documents d ON d.id=l.document_id AND d.tenant_id=l.tenant_id
-            LEFT JOIN finance_payables_order_lines o ON o.tenant_id=l.tenant_id
-                AND o.company_id=l.company_id AND o.order_line_id=l.order_line_id
             WHERE l.tenant_id=$1 AND l.company_id=$2 AND l.order_line_id=ANY($3)
               AND d.status='posted' AND ($4::bigint IS NULL OR l.document_id<>$4)
-         ) positions GROUP BY order_line_id",
+         ) quantities GROUP BY order_line_id",
         &[&tenant, &company, &ids, &except],
     )
     .await?
     .iter()
-    .map(|r| {
-        (
-            r.get(0),
-            BilledPosition {
-                quantity: r.get::<_, Decimal>(1).normalize(),
-                price_carry: r.get(2),
-            },
-        )
-    })
+    .map(|r| (r.get(0), r.get::<_, Decimal>(1).normalize()))
     .collect())
 }
 

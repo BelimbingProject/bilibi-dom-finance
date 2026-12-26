@@ -171,7 +171,7 @@ Every attempt is an append-only match event (`held`, `exception_approved`, `post
 
 `billed_quantities` counts the quantity billed before order entry once per line, adds posted bills and subtracts posted debit notes. The company lock serializes postings. Billing history belongs to the order line and gives no individual bill extra credit. Quantity matching alone cannot identify a duplicate invoice that fits within the remaining balance. A debit note line may name an order line its bill names, with the quantity credited back within what the bill billed less earlier posted notes, checked when recorded (a field refusal) and when posted (`ExceedsBilledQuantity`).
 
-The bill form and posting match round the order price for the cumulative quantity, then subtract what has been billed net of credits. For 3 kg at 0.33 in a two-decimal currency, the first 1.5 kg costs 0.50 and the next 1.5 kg costs 0.49. If a debit note takes back the first 0.50, the remaining 0.49 leaves 0.50 to bill again. A price tolerance applies only to the new quantity. Quantity billed before the order was entered or posted in another currency is valued at the order price for this calculation. The order line's `price_carry` gives the signed difference between the unrounded order value and the net posted amount for quantities billed in the order currency.
+The bill form and the match both price a split by rounding the cumulative quantity at the order price, then subtracting the rounded value of the earlier net quantity at the same price. For 3 kg at 0.33 in a two-decimal currency, the first 1.5 kg costs 0.50 and the next 1.5 kg costs 0.49. A price tolerance applies only to the new quantity. An earlier price difference never changes the price of the next bill.
 
 ### Billing an order
 
