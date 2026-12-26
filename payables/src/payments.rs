@@ -238,6 +238,7 @@ impl Payables {
         value["already_paid"] = json!(input.already_paid);
         value["needs_paid_review"] = json!(false);
         value["bank_review_resolved"] = json!(false);
+        value["legacy_paid_review"] = json!(false);
         value["submitted_by_user_id"] = json!(s.user());
         value["submitted_by_impersonator_id"] = json!(s.impersonator().map(|p| p.user()));
         let allocations = input.allocations.clone();
