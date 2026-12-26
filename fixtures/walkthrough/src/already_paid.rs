@@ -409,6 +409,12 @@ async fn upgrade(
         ).await?;
         payments.push(expense.payment.id);
     }
+    receipt.party_document_number = "OLD-CORRECTED".into();
+    let corrected = p
+        .record_direct_expense(db, ctx.manager, COMPANY, &receipt)
+        .await?;
+    p.set_payment_already_paid(db, ctx.admin, COMPANY, corrected.payment_request.id, false)
+        .await?;
     let batch = |payment_ids| NewPaymentBatch {
         payment_date: date(2026, 11, 12),
         paid_from_account_id: ctx.cash,
@@ -420,6 +426,23 @@ async fn upgrade(
     let draft = p
         .create_payment_batch(db, ctx.admin, COMPANY, &batch(vec![waiting, payments[1]]))
         .await?;
+    let first_attempt = p
+        .create_payment_batch(db, ctx.admin, COMPANY, &batch(vec![payments[4]]))
+        .await?;
+    p.export_payment_batch(db, ctx.admin, COMPANY, first_attempt.id)
+        .await?;
+    p.confirm_payment_batch(
+        db,
+        ctx.admin,
+        COMPANY,
+        first_attempt.id,
+        &bilibi_finance_payables::BatchConfirmationInput {
+            file_name: "first-return.csv".into(),
+            content_type: Some("text/csv".into()),
+            bytes: b"line_number,status,bank_reference\r\n1,rejected,BNK-FIRST\r\n".to_vec(),
+        },
+    )
+    .await?;
     let old = p
         .create_payment_batch(
             db,
@@ -464,6 +487,25 @@ async fn upgrade(
     .await?;
     sql.batch_execute("DROP VIEW pg_temp.bilibi_migrations, pg_temp.base_audit_mutations")
         .await?;
+    let corrected_request = p
+        .get_payment_request(db, ctx.admin, COMPANY, corrected.payment_request.id)
+        .await?;
+    assert!(!corrected_request.already_paid && !corrected_request.needs_paid_review);
+    let draft_request = draft
+        .items
+        .iter()
+        .find(|item| item.payment_id == payments[1])
+        .unwrap();
+    assert!(matches!(
+        p.set_payment_already_paid(db, ctx.admin, COMPANY, draft_request.request_id, false)
+            .await,
+        Err(PayablesError::PaymentInBatch)
+    ));
+    assert!(matches!(
+        p.undo_batch_rejection(db, ctx.admin, COMPANY, old.id, payments[2])
+            .await,
+        Err(PayablesError::RejectionUndoBlocked(_))
+    ));
     let unknown: i64 = sql.query_one(
         "SELECT id FROM finance_payables_payment_requests
          WHERE company_id=$1 AND reference='OLD-UNKNOWN' AND NOT already_paid AND needs_paid_review",

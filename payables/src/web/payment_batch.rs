@@ -418,7 +418,10 @@ impl BatchPage {
                 None
             } else if item.status == "exported" {
                 Some(("x-circle", "Rejected by the bank", "reject"))
-            } else if item.rejected_by_user_id.is_some() && !item.reversed {
+            } else if item.rejected_by_user_id.is_some()
+                && !item.reversed
+                && !item.blocks_standalone_undo()
+            {
                 Some(("arrow-uturn-left", "Undo rejection", "undo_reject"))
             } else {
                 None

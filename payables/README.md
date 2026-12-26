@@ -381,7 +381,7 @@ Payables participates in same-party Ledger contra settlements through `CONTRA_PA
 
 For an authorized company, bind the tenant and company IDs to find ambiguous pre-024 payments and affected files. When the audit month is missing, a full payment made by the same person who recorded, approved and posted its bill may need a bank check. Such a request stays out of batches until a decision. Cancel an unsent draft first. Check the statement, then use `finance.payables.payment.set_already_paid` with the request ID and `already_paid` true for paid or false for unpaid. The decision is audited.
 
-Check the marked lines with the bank before sending any payment. Keep the original export for reconciliation and import the bank’s confirmation. A bank file can replace a rejection recorded by hand while the payment is still unreversed and has no newer batch. A bank outcome clears the hold and keeps the request out of future payment files, including when the bank rejected it. Investigate any duplicate transfer. Cancel an unsent export only after confirming the bank will not process it.
+Check the marked lines with the bank before sending any payment. Keep the original export for reconciliation and import the bank’s confirmation. A bank file can replace a rejection recorded by hand for an affected pre-upgrade payment on its current attempt, while the payment is still unreversed. A bank outcome clears the hold and keeps the request out of future payment files, including when the bank rejected it. Investigate any duplicate transfer. Cancel an unsent export only after confirming the bank will not process it.
 
 ```sql
 SELECT r.id AS request_id, r.reference, r.amount, r.currency_code, r.needs_paid_review,

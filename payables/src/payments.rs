@@ -296,7 +296,7 @@ impl Payables {
             if p.reversed_by_payment_id.is_some() {
                 return Err(PayablesError::AlreadyReversed);
             }
-            if already_paid || r.needs_paid_review {
+            if already_paid || r.already_paid || r.needs_paid_review {
                 crate::payment_batch_store::ensure_payment_reversible(
                     c,
                     s.tenant(),
@@ -328,7 +328,7 @@ impl Payables {
             Box::pin(async move {
                 let before = store::raw(sql, Table::Requests, tenant, company, id).await?;
                 sql.execute(
-                    "UPDATE finance_payables_payment_requests SET already_paid=$4, needs_paid_review=false \
+                    "UPDATE finance_payables_payment_requests SET already_paid=$4, needs_paid_review=false, legacy_paid_review=false \
                      WHERE tenant_id=$1 AND company_id=$2 AND id=$3",
                     &[&tenant, &company, &id, &already_paid],
                 )

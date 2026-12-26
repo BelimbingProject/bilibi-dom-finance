@@ -175,7 +175,7 @@ impl Payables {
         for item in batch
             .items
             .iter()
-            .filter(|i| i.rejected_by_user_id.is_some())
+            .filter(|i| i.rejected_by_user_id.is_some() && !i.can_replace_manual_rejection())
         {
             if let Some(why) = bstore::rejection_undo_blocker(c, s.tenant(), company, item).await? {
                 undo_blockers.insert(item.id, why);
@@ -304,28 +304,12 @@ impl Payables {
         staged: Option<&StagedArtifact>,
     ) -> Result<PaymentBatch> {
         join(tx, s, company, POST_PAYMENTS).await?;
-        let (mut batch, preview) = self
+        let (batch, preview) = self
             .evaluate_confirmation_on(tx.sql(), s, company, batch_id, input)
             .await?;
         if let Some(staged) = staged {
             if staged.sha256 != preview.sha256 {
                 return Err(PayablesError::Failed(Error::Conflict));
-            }
-        }
-        for outcome in &preview.items {
-            let index = batch
-                .items
-                .iter()
-                .position(|item| item.id == outcome.item_id)
-                .ok_or(Error::Internal)?;
-            let item = &batch.items[index];
-            if item.can_replace_manual_rejection() {
-                remove_rejection(tx, s, company, &batch, item.id).await?;
-                let rejected = batch.rejected_count.unwrap_or(0) - 1;
-                let settled = batch.accepted_count.unwrap_or(0) + rejected > 0;
-                batch.accepted_count = batch.accepted_count.filter(|_| settled);
-                batch.rejected_count = settled.then_some(rejected);
-                batch.items[index].status = "exported".into();
             }
         }
         let conf_record = json!({
@@ -558,8 +542,13 @@ async fn record_outcomes(
         .filter(|o| o.outcome == BatchConfirmationOutcome::Accepted)
         .count() as i32;
     let rejected = outcomes.len() as i32 - accepted;
+    let replaces = |item: &PaymentBatchItem| {
+        item.can_replace_manual_rejection() && outcomes.iter().any(|o| o.item_id == item.id)
+    };
+    let replaced_count = batch.items.iter().filter(|item| replaces(item)).count() as i32;
+    let was_confirmed = batch.status == "confirmed";
     let total_accepted = settled("accepted") + accepted;
-    let total_rejected = settled("rejected") + rejected;
+    let total_rejected = settled("rejected") + rejected - replaced_count;
     let next_status = if total_accepted + total_rejected == batch.item_count {
         "confirmed"
     } else {
@@ -572,8 +561,7 @@ async fn record_outcomes(
             .items
             .iter()
             .filter(|item| {
-                !item.bank_review_resolved
-                    && item.needs_bank_reconciliation()
+                item.needs_bank_reconciliation()
                     && outcomes.iter().any(|outcome| outcome.item_id == item.id)
             })
             .map(|item| item.request_id)
@@ -581,6 +569,12 @@ async fn record_outcomes(
     } else {
         Vec::new()
     };
+    let replaced_ids: Vec<i64> = batch
+        .items
+        .iter()
+        .filter(|item| replaces(item))
+        .map(|item| item.id)
+        .collect();
     record["tenant_id"] = json!(tenant);
     record["company_id"] = json!(company);
     record["batch_id"] = json!(batch_id);
@@ -597,6 +591,23 @@ async fn record_outcomes(
             for u in outcomes {
                 let before_item =
                     store::raw(sql, Table::PaymentBatchItems, tenant, company, u.item_id).await?;
+                if replaced_ids.contains(&u.item_id) {
+                    sql.execute(
+                        "UPDATE finance_payables_payment_batch_items
+                         SET status='exported', bank_reference=NULL, confirmation_detail=NULL
+                         WHERE tenant_id=$1 AND company_id=$2 AND id=$3",
+                        &[&tenant, &company, &u.item_id],
+                    ).await?;
+                    let removed = sql.query_one(
+                        "DELETE FROM finance_payables_payment_batch_confirmations c
+                         WHERE tenant_id=$1 AND company_id=$2 AND rejected_item_id=$3
+                         RETURNING c.id, to_jsonb(c)",
+                        &[&tenant, &company, &u.item_id],
+                    ).await?;
+                    changes.push(store::update_change(
+                        Table::PaymentBatchConfirmations, removed.get(0), removed.get(1), Value::Null,
+                    ));
+                }
                 sql.execute(
                     "UPDATE finance_payables_payment_batch_items \
                      SET status=$4, bank_reference=$5, confirmation_detail=$6 \
@@ -638,6 +649,14 @@ async fn record_outcomes(
             }));
             let before_batch =
                 store::raw(sql, Table::PaymentBatches, tenant, company, batch_id).await?;
+            if was_confirmed {
+                sql.execute(
+                    "UPDATE finance_payables_payment_batches
+                     SET status='exported', confirmed_by_user_id=NULL, confirmed_by_impersonator_id=NULL
+                     WHERE tenant_id=$1 AND company_id=$2 AND id=$3",
+                    &[&tenant, &company, &batch_id],
+                ).await?;
+            }
             sql.execute(
                 "UPDATE finance_payables_payment_batches \
                  SET status=$4, accepted_count=$5, rejected_count=$6, \
@@ -878,14 +897,6 @@ fn match_confirmation_rows(
                     item.line_number
                 ),
             ));
-        }
-        if replaces_rejection {
-            if let Some(why) = undo_blockers.get(&item.id) {
-                return Err(invalid(
-                    "content",
-                    format!("Batch line {}. {why}", item.line_number),
-                ));
-            }
         }
         if item.status != "exported" && !marked_rejected {
             return Err(invalid(
