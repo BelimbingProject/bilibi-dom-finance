@@ -204,11 +204,20 @@ impl PostingContext {
 
         let date_rows = client
             .query(
-                "SELECT DISTINCT effective_date::text AS dt
-                 FROM finance_ledger_inventory_events
-                 WHERE tenant_id = $1 AND company_id = $2
-                   AND status IN ('pending', 'held')
-                   AND ($3::text IS NULL OR period = $3)
+                "SELECT DISTINCT dt
+                 FROM (
+                   SELECT effective_date::text AS dt
+                   FROM finance_ledger_inventory_events
+                   WHERE tenant_id = $1 AND company_id = $2
+                     AND status IN ('pending', 'held')
+                     AND ($3::text IS NULL OR period = $3)
+                   UNION
+                   SELECT effective_date::text AS dt
+                   FROM finance_ledger_wip_relief_events
+                   WHERE tenant_id = $1 AND company_id = $2
+                     AND status IN ('pending', 'held')
+                     AND ($3::text IS NULL OR period = $3)
+                 ) s
                  ORDER BY dt",
                 &[&tenant, &company_id, &period_filter],
             )
@@ -275,14 +284,55 @@ cc_vals AS (
 bad_dates AS (
   SELECT * FROM unnest($19::text[], $20::text[]) AS b(dt, msg)
 ),
+staged_events AS (
+  SELECT
+    'inventory'::text AS source_kind,
+    id,
+    period,
+    effective_date,
+    account_role,
+    counterpart_role,
+    amount,
+    currency_code,
+    cost_center,
+    status,
+    hold_code,
+    hold_message
+  FROM finance_ledger_inventory_events
+  WHERE tenant_id = $1 AND company_id = $2
+    AND status IN ('pending', 'held')
+    AND ($3::text IS NULL OR period = $3)
+  UNION ALL
+  SELECT
+    'wip_relief'::text AS source_kind,
+    id,
+    period,
+    effective_date,
+    account_role,
+    counterpart_role,
+    amount,
+    currency_code,
+    cost_center,
+    status,
+    hold_code,
+    hold_message
+  FROM finance_ledger_wip_relief_events
+  WHERE tenant_id = $1 AND company_id = $2
+    AND status IN ('pending', 'held')
+    AND ($3::text IS NULL OR period = $3)
+),
 classified AS (
   SELECT
+    e.source_kind,
     e.id AS event_id,
     e.period,
     e.effective_date,
     e.account_role,
     e.counterpart_role,
     e.amount,
+    e.status AS orig_status,
+    e.hold_code AS orig_hold_code,
+    e.hold_message AS orig_hold_message,
     r.inv_acc_id,
     r.cp_acc_id,
     cv.canon_code AS norm_cc,
@@ -320,7 +370,7 @@ classified AS (
         THEN bd.msg
       ELSE NULL
     END AS new_hold_message
-  FROM finance_ledger_inventory_events e
+  FROM staged_events e
   LEFT JOIN rules r
     ON r.account_role = e.account_role AND r.counterpart_role = e.counterpart_role
   LEFT JOIN cc_vals cv
@@ -328,9 +378,6 @@ classified AS (
    AND cv.lower_code = lower(btrim(e.cost_center))
   LEFT JOIN bad_dates bd
     ON bd.dt = e.effective_date::text
-  WHERE e.tenant_id = $1 AND e.company_id = $2
-    AND e.status IN ('pending', 'held')
-    AND ($3::text IS NULL OR e.period = $3)
 )";
 
 const SUMMARISE_LINES_SQL: &str = "

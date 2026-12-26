@@ -498,11 +498,15 @@ impl BatchDetail {
                     )
                     .slot(
                         "quantity",
-                        figure(&format!(
-                            "{} {}",
-                            format_signed_decimal(&ev.quantity),
-                            ev.native_unit_code
-                        ))?,
+                        if ev.quantity.is_empty() {
+                            figure("—")?
+                        } else {
+                            figure(&format!(
+                                "{} {}",
+                                format_signed_decimal(&ev.quantity),
+                                ev.native_unit_code
+                            ))?
+                        },
                     )
                     .slot(
                         "amount",

@@ -130,15 +130,22 @@ impl InventoryPostingSweep {
             let rows = fence
                 .sql()
                 .query(
-                    "SELECT DISTINCT e.company_id
-                     FROM finance_ledger_inventory_events e
+                    "SELECT DISTINCT s.company_id
+                     FROM (
+                       SELECT tenant_id, company_id
+                       FROM finance_ledger_inventory_events
+                       WHERE tenant_id = $1 AND status IN ('pending', 'held')
+                       UNION
+                       SELECT tenant_id, company_id
+                       FROM finance_ledger_wip_relief_events
+                       WHERE tenant_id = $1 AND status IN ('pending', 'held')
+                     ) s
                      JOIN companies c
-                       ON c.tenant_id = e.tenant_id
-                      AND c.id = e.company_id
+                       ON c.tenant_id = s.tenant_id
+                      AND c.id = s.company_id
                       AND c.deleted_at IS NULL
                       AND c.status <> 'archived'
-                     WHERE e.tenant_id = $1 AND e.status IN ('pending', 'held')
-                     ORDER BY e.company_id",
+                     ORDER BY s.company_id",
                     &[&tenant],
                 )
                 .await

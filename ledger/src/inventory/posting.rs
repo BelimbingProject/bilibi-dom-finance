@@ -88,13 +88,9 @@ async fn post_with_book_on(
                count(*) FILTER (WHERE classified.new_hold_code IS NOT NULL)::bigint AS total_held,
                count(*) FILTER (
                  WHERE classified.new_hold_code IS NOT NULL
-                   AND EXISTS (
-                     SELECT 1 FROM finance_ledger_inventory_events orig
-                     WHERE orig.id = classified.event_id
-                       AND (orig.status IS DISTINCT FROM 'held'
-                            OR orig.hold_code IS DISTINCT FROM classified.new_hold_code
-                            OR orig.hold_message IS DISTINCT FROM classified.new_hold_message)
-                   )
+                   AND (classified.orig_status IS DISTINCT FROM 'held'
+                        OR classified.orig_hold_code IS DISTINCT FROM classified.new_hold_code
+                        OR classified.orig_hold_message IS DISTINCT FROM classified.new_hold_message)
                )::bigint AS need_update
              FROM classified"
         );
@@ -138,13 +134,28 @@ async fn post_with_book_on(
             Box::pin(async move {
                 let hold_sql = format!(
                     "{CLASSIFY_CTE},
-                     upd AS (
+                     upd_inv AS (
                        UPDATE finance_ledger_inventory_events e
                        SET status = 'held',
                            hold_code = c.new_hold_code,
                            hold_message = c.new_hold_message
                        FROM classified c
-                       WHERE e.id = c.event_id
+                       WHERE c.source_kind = 'inventory'
+                         AND e.id = c.event_id
+                         AND c.new_hold_code IS NOT NULL
+                         AND (e.status IS DISTINCT FROM 'held'
+                              OR e.hold_code IS DISTINCT FROM c.new_hold_code
+                              OR e.hold_message IS DISTINCT FROM c.new_hold_message)
+                       RETURNING c.new_hold_code
+                     ),
+                     upd_wip AS (
+                       UPDATE finance_ledger_wip_relief_events e
+                       SET status = 'held',
+                           hold_code = c.new_hold_code,
+                           hold_message = c.new_hold_message
+                       FROM classified c
+                       WHERE c.source_kind = 'wip_relief'
+                         AND e.id = c.event_id
                          AND c.new_hold_code IS NOT NULL
                          AND (e.status IS DISTINCT FROM 'held'
                               OR e.hold_code IS DISTINCT FROM c.new_hold_code
@@ -153,7 +164,7 @@ async fn post_with_book_on(
                      )
                      SELECT
                        (SELECT count(*)::bigint FROM classified WHERE new_hold_code IS NOT NULL) AS total_held,
-                       (SELECT count(*)::bigint FROM upd) AS updated_held"
+                       ((SELECT count(*)::bigint FROM upd_inv) + (SELECT count(*)::bigint FROM upd_wip)) AS updated_held"
                 );
                 let row = sql
                     .query_one(
@@ -465,58 +476,88 @@ async fn post_with_book_on(
                     }
 
                     let link_sql = format!(
-                        "{CLASSIFY_CTE}
-                         UPDATE finance_ledger_inventory_events e
-                         SET status = 'posted',
-                             hold_code = NULL,
-                             hold_message = NULL,
-                             batch_id = $21,
-                             inventory_batch_line_id = inv_bl.id,
-                             counterpart_batch_line_id = cp_bl.id,
-                             posted_at = clock_timestamp()
-                         FROM classified c
-                         JOIN finance_ledger_inventory_batch_lines inv_bl
-                           ON inv_bl.batch_id = $21
-                          AND inv_bl.account_id = c.inv_acc_id
-                          AND inv_bl.cost_center IS NOT DISTINCT FROM c.norm_cc
-                         JOIN finance_ledger_inventory_batch_lines cp_bl
-                           ON cp_bl.batch_id = $21
-                          AND cp_bl.account_id = c.cp_acc_id
-                          AND cp_bl.cost_center IS NOT DISTINCT FROM c.norm_cc
-                         WHERE e.id = c.event_id
-                           AND c.new_hold_code IS NULL
-                           AND c.effective_date = $22::text::date"
+                        "{CLASSIFY_CTE},
+                         linked AS (
+                           SELECT
+                             c.source_kind,
+                             c.event_id,
+                             inv_bl.id AS inv_line_id,
+                             cp_bl.id AS cp_line_id
+                           FROM classified c
+                           JOIN finance_ledger_inventory_batch_lines inv_bl
+                             ON inv_bl.batch_id = $21
+                            AND inv_bl.account_id = c.inv_acc_id
+                            AND inv_bl.cost_center IS NOT DISTINCT FROM c.norm_cc
+                           JOIN finance_ledger_inventory_batch_lines cp_bl
+                             ON cp_bl.batch_id = $21
+                            AND cp_bl.account_id = c.cp_acc_id
+                            AND cp_bl.cost_center IS NOT DISTINCT FROM c.norm_cc
+                           WHERE c.new_hold_code IS NULL
+                             AND c.effective_date = $22::text::date
+                         ),
+                         upd_inv AS (
+                           UPDATE finance_ledger_inventory_events e
+                           SET status = 'posted',
+                               hold_code = NULL,
+                               hold_message = NULL,
+                               batch_id = $21,
+                               inventory_batch_line_id = l.inv_line_id,
+                               counterpart_batch_line_id = l.cp_line_id,
+                               posted_at = clock_timestamp()
+                           FROM linked l
+                           WHERE l.source_kind = 'inventory' AND e.id = l.event_id
+                           RETURNING e.id
+                         ),
+                         upd_wip AS (
+                           UPDATE finance_ledger_wip_relief_events e
+                           SET status = 'posted',
+                               hold_code = NULL,
+                               hold_message = NULL,
+                               batch_id = $21,
+                               inventory_batch_line_id = l.inv_line_id,
+                               counterpart_batch_line_id = l.cp_line_id,
+                               posted_at = clock_timestamp()
+                           FROM linked l
+                           WHERE l.source_kind = 'wip_relief' AND e.id = l.event_id
+                           RETURNING e.id
+                         )
+                         SELECT ((SELECT count(*)::bigint FROM upd_inv) + (SELECT count(*)::bigint FROM upd_wip)) AS linked_count"
                     );
                     let period_opt = Some(period_str.clone());
-                    sql.execute(
-                        &link_sql,
-                        &[
-                            &tenant,
-                            &company_id,
-                            &period_opt,
-                            &bc,
-                            &cc_dim_id,
-                            &p_batch.r0,
-                            &p_batch.r1,
-                            &p_batch.r2,
-                            &p_batch.r3,
-                            &p_batch.r4,
-                            &p_batch.r5,
-                            &p_batch.r6,
-                            &p_batch.r7,
-                            &p_batch.r8,
-                            &p_batch.r9,
-                            &p_batch.c0,
-                            &p_batch.c1,
-                            &p_batch.c2,
-                            &p_batch.d0,
-                            &p_batch.d1,
-                            &batch_id,
-                            &date_str,
-                        ],
-                    )
-                    .await
-            .map_err(Error::from)?;
+                    let linked_row = sql
+                        .query_one(
+                            &link_sql,
+                            &[
+                                &tenant,
+                                &company_id,
+                                &period_opt,
+                                &bc,
+                                &cc_dim_id,
+                                &p_batch.r0,
+                                &p_batch.r1,
+                                &p_batch.r2,
+                                &p_batch.r3,
+                                &p_batch.r4,
+                                &p_batch.r5,
+                                &p_batch.r6,
+                                &p_batch.r7,
+                                &p_batch.r8,
+                                &p_batch.r9,
+                                &p_batch.c0,
+                                &p_batch.c1,
+                                &p_batch.c2,
+                                &p_batch.d0,
+                                &p_batch.d1,
+                                &batch_id,
+                                &date_str,
+                            ],
+                        )
+                        .await
+                        .map_err(Error::from)?;
+                    let linked_count: i64 = linked_row.get("linked_count");
+                    if linked_count != batch_event_count {
+                        return Err(Error::Internal);
+                    }
 
                     Ok((batch_id, changes))
                 })

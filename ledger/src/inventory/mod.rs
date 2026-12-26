@@ -1,17 +1,29 @@
 //! Inventory-to-ledger accounting: idempotent staging of Factory inventory
 //! cost events (`factory/inventory.cost_posted` v1 and
-//! `factory/inventory.cost_reversed` v1), per-company `(account_role,
-//! counterpart_role)` account mappings, set-based summarised GL posting per
-//! `(company, period, effective_date, account, cost_center)`, unmapped/held
-//! exception surfacing, period-close guards, daily scheduled sweeps, and
-//! line-level drill-down for the Auditor Pack.
+//! `factory/inventory.cost_reversed` v1) and custom-job Work in Progress
+//! relief events (`factory/production_execution.wip_cost_posted` v1),
+//! per-company `(account_role, counterpart_role)` account mappings, set-based
+//! summarised GL posting per `(company, period, effective_date, account,
+//! cost_center)`, per-job/per-currency relief history reconciliation,
+//! unmapped/held exception surfacing, period-close guards, daily scheduled
+//! sweeps, and line-level drill-down for the Auditor Pack.
 mod classify;
 mod mappings;
 mod operations;
 mod posting;
 mod queries;
+mod reconcile;
 mod schedule;
 mod subscriber;
+mod wip_relief;
+
+pub use reconcile::{
+    FactoryWipReliefInput, ManualWipLedgerEntry, WipReliefOrderReconciliation,
+    WipReliefReconciliationOptions, WipReliefReconciliationPreview, WipReliefReconciliationResult,
+};
+pub use wip_relief::{
+    WipReliefEventQuery, WipReliefEventRecord, WIP_COST_POSTED_EVENT, WIP_COST_SUBSCRIBER,
+};
 
 pub(crate) use classify::preview_period_on;
 pub(crate) use posting::post_period_on;
@@ -484,6 +496,62 @@ impl Ledger {
         let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company_id, VIEW).await?;
         queries::list_events(&**client, scope.tenant(), company_id, query).await
+    }
+
+    /// Lists staged custom-job Work in Progress relief movements (`finance.ledger.view`).
+    pub async fn list_wip_relief_events(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+        query: &WipReliefEventQuery,
+    ) -> Result<Vec<WipReliefEventRecord>> {
+        let client = db.get().await.map_err(Error::from)?;
+        authorize(&**client, scope, company_id, VIEW).await?;
+        wip_relief::list_events(&**client, scope.tenant(), company_id, query).await
+    }
+
+    /// Previews per-job and per-currency reconciliation of Factory's append-only
+    /// custom-job Work in Progress relief history against staged/posted Finance
+    /// records and manual ledger entries (`finance.ledger.view`).
+    pub async fn preview_wip_relief_reconciliation(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+        entries: &[FactoryWipReliefInput],
+        options: WipReliefReconciliationOptions,
+    ) -> Result<WipReliefReconciliationPreview> {
+        let client = db.get().await.map_err(Error::from)?;
+        authorize(&**client, scope, company_id, VIEW).await?;
+        reconcile::preview_on(&**client, scope.tenant(), company_id, entries, options).await
+    }
+
+    /// Reconciles custom-job Work in Progress relief history per job and currency,
+    /// stages missing movements (including entries older than `base/events`
+    /// retention), and optionally posts ready batches in one audited transaction
+    /// (`finance.ledger.entries.post`).
+    pub async fn reconcile_wip_reliefs(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company_id: i64,
+        entries: &[FactoryWipReliefInput],
+        options: WipReliefReconciliationOptions,
+    ) -> Result<WipReliefReconciliationResult> {
+        let client = db.get_mut().await.map_err(Error::from)?;
+        let mut tx = self
+            .write(
+                client,
+                scope,
+                company_id,
+                &[POST_ENTRIES],
+                "finance.ledger.reconcile_wip_reliefs",
+            )
+            .await?;
+        let result = reconcile::reconcile_on(&mut tx, scope, company_id, entries, options).await?;
+        tx.commit().await?;
+        Ok(result)
     }
 
     /// Reads company inventory staging summary (`finance.ledger.view`).
