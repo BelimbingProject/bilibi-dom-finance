@@ -158,7 +158,7 @@ A bill line may name an order line of the order source with `order_line_id` and 
 | --- | --- |
 | `quantity_exceeds_ordered` | the total billed quantity including this bill exceeds the ordered quantity |
 | `quantity_exceeds_received` | the total billed quantity including this bill exceeds net receipts after reversals and purchase returns |
-| `price_differs` | the line's amount differs, either way, from the billed quantity times the ordered unit price rounded to the bill currency's decimals; a price tolerance widens that to the amounts its lowest and highest prices give |
+| `price_differs` | the amount differs from the order price for this part of the line, after rounding and any price tolerance |
 | `order_not_open` | the order is not approved, sent, partially received or closed |
 | `order_line_superseded` | an amendment replaced the line |
 | `currency_mismatch` | the order's currency does not match the bill's currency, so the prices are not compared |
@@ -170,6 +170,8 @@ A tolerance is `percent` of the ordered figure or an `amount` per unit; none mea
 Every attempt is an append-only match event (`held`, `exception_approved`, `posted`) with the actor, impersonator and database time, and for a hold or a posting one match line per bill line with the billed quantity and price, what was billed before, the ordered quantity and price, the received quantity, the tolerances and the exceptions with their detail. Documents carry `match_events`, `match_reviews` and `match_status` (`MATCH_STATUSES`: `pending`, `held`, `exception_approved`, `matched`, `posted_with_exceptions`, `review_needed`). When a later order snapshot leaves total billed quantity (pre-entry billing plus posted bills less posted debit notes) exceeding net `received_quantity` plus tolerance, Payables records an open `finance_payables_match_reviews` flag (`match_status = "review_needed"`) on each affected bill until a debit note, new receipt or updated billing history covers the difference. PostgreSQL refuses a bill naming order lines posting without its `posted` match record in the same transaction, a held bill posting over exceptions without an approval later than its last hold, an approval not naming the last hold, a match event on anything but an approved or held bill, a match line or exception added to a recorded event, and any change to a match record.
 
 `billed_quantities` counts the quantity billed before order entry once per line, adds posted bills and subtracts posted debit notes. The company lock serializes postings. Billing history belongs to the order line and gives no individual bill extra credit. Quantity matching alone cannot identify a duplicate invoice that fits within the remaining balance. A debit note line may name an order line its bill names, with the quantity credited back within what the bill billed less earlier posted notes, checked when recorded (a field refusal) and when posted (`ExceedsBilledQuantity`).
+
+The bill form and the match both carry the rounding remainder from earlier billed quantities at the order price. For 3 kg at 0.33 in a two-decimal currency, the first 1.5 kg costs 0.50 and the next 1.5 kg costs 0.49. A price tolerance applies only to the new quantity. An earlier price difference never changes the price of the next bill.
 
 ### Billing an order
 

@@ -11,17 +11,17 @@ impl Walkthrough<'_> {
     ) -> Result<()> {
         let (services, manager, admin) = (self.services, self.manager, self.admin);
         let po = write(
-        self.db,
-        services,
-        manager,
-        "supply_chain.purchasing.order.create",
-        json!({
-            "company_id": COMPANY, "supplier_id": supplier_id, "currency_code": "MYR",
-            "lines": [{"description": "Sealant", "quantity": "3", "unit": "kg", "unit_price": "0.33"},
-                      {"description": "Resin", "quantity": "3", "unit": "kg", "unit_price": "0.33"}]
-        }),
-    )
-    .await?;
+            self.db,
+            services,
+            manager,
+            "supply_chain.purchasing.order.create",
+            json!({
+                "company_id": COMPANY, "supplier_id": supplier_id, "currency_code": "MYR",
+                "lines": [{"description": "Sealant", "quantity": "3", "unit": "kg", "unit_price": "0.33"},
+                          {"description": "Resin", "quantity": "3", "unit": "kg", "unit_price": "0.33"}]
+            }),
+        )
+        .await?;
         let other = po["record"]["lines"][1]["id"].as_i64().unwrap();
         let po_id = po["record"]["id"].as_i64().unwrap();
         let line_id = po["record"]["lines"][0]["id"].as_i64().unwrap();

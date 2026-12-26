@@ -201,7 +201,10 @@ impl BillForm {
                     .attr("inputmode", "decimal")
                     .attr("data-debounce", "400")
                     .required()
-                    .hint(l.amount_note(doc_currency, units).unwrap_or_default()),
+                    .hint(
+                        l.amount_note(doc_currency, units, &d.lines[..index])
+                            .unwrap_or_default(),
+                    ),
                 dimensions: self
                     .dimensions
                     .iter()

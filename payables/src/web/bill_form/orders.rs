@@ -84,16 +84,32 @@ impl Line {
             .and_then(|q| Decimal::from_str_exact(&q).ok())
             .filter(|q| *q > Decimal::ZERO && q.normalize().scale() <= 4)
     }
-    /// What the order asks for the quantity on this line.
-    fn ordered_amount(&self, units: MinorUnits) -> Option<Decimal> {
-        let order = self.order.as_ref()?;
-        let quantity = self.typed_quantity()?;
-        Some(matching::amount_at(quantity, order.unit_price, units))
+    pub(super) fn earlier_quantity(&self, earlier: &[Line]) -> Decimal {
+        earlier
+            .iter()
+            .filter(|line| line.order_line == self.order_line)
+            .filter_map(Line::typed_quantity)
+            .sum()
+    }
+    fn amounts(
+        &self,
+        order: &BillableLine,
+        units: MinorUnits,
+        earlier: &[Line],
+    ) -> Option<impl Fn(Decimal) -> Decimal> {
+        Some(matching::amounts(
+            order.billed_quantity + self.earlier_quantity(earlier),
+            order.unit_price,
+            self.typed_quantity()?,
+            units,
+        ))
     }
     /// Puts the order's amount in `amount`, and remembers it did.
-    pub(super) fn fill_amount(&mut self, units: Option<MinorUnits>) {
+    pub(super) fn fill_amount(&mut self, units: Option<MinorUnits>, earlier: &[Line]) {
         let amount = units.and_then(|units| {
-            let amount = self.ordered_amount(units)?;
+            let order = self.order.as_ref()?;
+            let at = self.amounts(order, units, earlier)?;
+            let amount = at(order.unit_price);
             Some(Money::new(amount, units).ok()?.shown(units))
         });
         self.amount = amount.unwrap_or_default();
@@ -119,12 +135,8 @@ impl Line {
             return Some(format!("{why}, so this bill will be held."));
         }
         let quantity = self.typed_quantity()?;
-        let taken: Decimal = earlier
-            .iter()
-            .filter(|line| line.order_line == self.order_line)
-            .filter_map(Line::typed_quantity)
-            .sum();
-        let open = (order.quantity_without_hold - taken).max(Decimal::ZERO);
+        let open =
+            (order.quantity_without_hold - self.earlier_quantity(earlier)).max(Decimal::ZERO);
         if quantity > open {
             let why = if order.billed_quantity >= order.ordered_quantity {
                 "Already billed in full".to_owned()
@@ -147,7 +159,12 @@ impl Line {
         })
     }
     /// Said beside the amount when it is not what the order comes to.
-    pub(super) fn amount_note(&self, currency: &str, units: MinorUnits) -> Option<String> {
+    pub(super) fn amount_note(
+        &self,
+        currency: &str,
+        units: MinorUnits,
+        earlier: &[Line],
+    ) -> Option<String> {
         let order = self.order.as_ref()?;
         if order.currency_code != currency {
             return Some(format!(
@@ -156,13 +173,12 @@ impl Line {
                 order.currency_code
             ));
         }
-        let quantity = self.typed_quantity()?;
         let billed = Money::parse(&self.amount, units).ok()?.amount();
-        let ordered = self.ordered_amount(units)?;
+        let at = self.amounts(order, units, earlier)?;
+        let ordered = at(order.unit_price);
         if billed == ordered {
             return None;
         }
-        let at = |price| matching::amount_at(quantity, price, units);
         let within =
             billed >= at(order.lowest_unit_price) && billed <= at(order.highest_unit_price);
         Some(format!(
@@ -274,10 +290,12 @@ impl BillForm {
                 .named_order_lines(db, scope, &ids, self.correcting)
                 .await;
             let units = self.doc_units();
-            for line in &mut self.draft.lines {
+            for i in 0..self.draft.lines.len() {
+                let (earlier, rest) = self.draft.lines.split_at_mut(i);
+                let line = &mut rest[0];
                 line.order = line.order_line.and_then(|id| named.get(&id).cloned());
                 let typed = std::mem::take(&mut line.amount);
-                line.fill_amount(units);
+                line.fill_amount(units, earlier);
                 if line.amount != typed {
                     line.filled_amount.clear();
                     line.amount = typed;
@@ -366,7 +384,7 @@ impl BillForm {
             }
             line.order_line = Some(order.order_line_id);
             line.order = Some(order);
-            line.fill_amount(units);
+            line.fill_amount(units, &[]);
         }
         if left_out > 0 {
             self.notice = Some(format!(

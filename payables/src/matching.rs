@@ -189,10 +189,8 @@ fn check_quantities(line: &mut MatchLine, order: &orders::OrderLine) {
         exception(line, "quantity_exceeds_received", detail);
     }
 }
-/// A bill line's amount is already rounded to its currency, so it is compared
-/// with the billed quantity at the ordered price, rounded the same way: 0.50
-/// for 1.5 at 0.33 agrees, though 0.50 / 1.5 is not 0.33. A tolerance widens
-/// that to the amounts its lowest and highest prices give.
+/// Apply the tolerance only to this bill's quantity. Earlier quantities
+/// contribute their rounding remainder at the agreed price.
 fn check_price(
     line: &mut MatchLine,
     order: &orders::OrderLine,
@@ -201,7 +199,12 @@ fn check_price(
 ) {
     let ordered = order.unit_price;
     let allowance = allowance(&line.price_tolerance, ordered);
-    let at = |price: Decimal| amount_at(line.billed_quantity, price, units);
+    let at = amounts(
+        line.previously_billed_quantity,
+        ordered,
+        line.billed_quantity,
+        units,
+    );
     if billed < at(ordered - allowance) || billed > at(ordered + allowance) {
         let detail = format!(
             "{} billed for {} against {} at the ordered price of {}{}",
@@ -214,12 +217,19 @@ fn check_price(
         exception(line, "price_differs", detail);
     }
 }
-/// What `quantity` comes to at `price`, rounded to the currency's decimals.
-pub(crate) fn amount_at(quantity: Decimal, price: Decimal, units: MinorUnits) -> Decimal {
-    quantity.saturating_mul(price).round_dp_with_strategy(
-        u32::from(units.get()),
-        RoundingStrategy::MidpointAwayFromZero,
-    )
+/// Price each part as the rounded amount due so far less the rounded
+/// amount due before it (ADR 48). The order price, never a prior supplier
+/// price variance, determines the fraction carried to the next bill.
+pub(crate) fn amounts(
+    previously: Decimal,
+    ordered: Decimal,
+    quantity: Decimal,
+    units: MinorUnits,
+) -> impl Fn(Decimal) -> Decimal {
+    let round = move |amount| bilibi_locale::round_money(amount, u32::from(units.get()));
+    let prior = previously.saturating_mul(ordered);
+    let remainder = prior - round(prior);
+    move |price| round(quantity.saturating_mul(price).saturating_add(remainder))
 }
 /// A tolerance is a percentage of the ordered figure or an amount in its
 /// unit; none means an exact match.

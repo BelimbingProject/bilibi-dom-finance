@@ -488,8 +488,10 @@ impl BillForm {
         if any_line {
             let before = std::mem::take(&mut d.lines);
             d.lines = lines.into_values().collect();
-            for line in &mut d.lines {
-                if let Some(old) = before.iter().find(|o| o.id == line.id) {
+            for i in 0..d.lines.len() {
+                let (earlier, rest) = d.lines.split_at_mut(i);
+                let line = &mut rest[0];
+                if let Some((pos, old)) = before.iter().enumerate().find(|(_, o)| o.id == line.id) {
                     line.filled_account = old.filled_account.clone();
                     line.filled_tax = old.filled_tax.clone();
                     line.filled_amount = old.filled_amount.clone();
@@ -498,11 +500,13 @@ impl BillForm {
                     line.external = old.external.clone();
                     // The amount follows the quantity until the person types one.
                     if line.order.is_some()
-                        && line.quantity != old.quantity
+                        && (line.quantity != old.quantity
+                            || line.earlier_quantity(earlier)
+                                != old.earlier_quantity(&before[..pos]))
                         && line.amount == old.amount
                         && (line.amount.is_empty() || line.amount == line.filled_amount)
                     {
-                        line.fill_amount(units);
+                        line.fill_amount(units, earlier);
                     }
                 }
             }
