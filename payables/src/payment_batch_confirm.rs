@@ -452,8 +452,8 @@ impl Payables {
         bstore::fetch_batch(tx.sql(), &self.formats, s.tenant(), company, batch_id).await
     }
 
-    /// Records that the bank rejected one payment of an exported batch, as a
-    /// return file would, and releases it for a new batch or a reversal.
+    /// Records a manual bank rejection and releases the active batch line.
+    /// A new batch still checks the payment against current eligibility rules.
     pub async fn reject_batch_payment(
         &self,
         db: &mut Db,
