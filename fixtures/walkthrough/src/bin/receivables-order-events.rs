@@ -1256,7 +1256,7 @@ async fn main() -> Outcome<()> {
         .await?
         .into_iter()
         .find(|r| r.return_id == 3081)
-        .unwrap()
+        .expect("copied two-unit return")
         .id;
     for choice in [None, Some(fitting_draft.id), Some(issued.id)] {
         let result = ar
@@ -1333,13 +1333,13 @@ async fn main() -> Outcome<()> {
     let first = ar
         .credit_sales_return(db, &manager, COMPANY, split, None, None)
         .await?;
-    let ids = first.sales_return.as_ref().unwrap().document_ids.clone();
+    let ids = first.sales_return.expect("linked draft").document_ids;
     assert_eq!(ids.len(), 2);
     assert_eq!(ids[0], first.id);
     let retry = ar
         .credit_sales_return(db, &manager, COMPANY, split, None, None)
         .await?;
-    assert_eq!(retry.sales_return.unwrap().document_ids, ids);
+    assert_eq!(retry.sales_return.expect("linked retry").document_ids, ids);
     // The first two invoices are reserved even while both notes are drafts.
     deliver(
         db,
@@ -1356,20 +1356,30 @@ async fn main() -> Outcome<()> {
         .await?
         .into_iter()
         .find(|r| r.return_id == 3082)
-        .unwrap()
+        .expect("copied last return")
         .id;
-    let series = ar.create_series(db,&manager,COMPANY,&json!({"code":"RP","name":"Receipts","kind":"payment","prefix":"RP-","number_width":4})).await?;
-    let payment = ar.record_payment(db,&manager,COMPANY,&json!({
+    let series = ar.create_series(
+        db, &manager, COMPANY,
+        &json!({"code":"RP","name":"Receipts","kind":"payment","prefix":"RP-","number_width":4}),
+    ).await?;
+    let payment = ar.record_payment(
+        db, &manager, COMPANY,
+        &json!({
         "series_id":series.id,"customer_id":billed[2].customer_id,"payment_date":"2026-03-10",
         "amount":"1.33","deposit_account_id":account("1000"),
         "allocations":[{"document_id":billed[2].id,"amount":"1.33"}]
-    })).await?;
+    }),).await?;
     let refusal = ar
         .credit_sales_return(db, &manager, COMPANY, last, None, None)
         .await
         .unwrap_err();
+    let reference = billed[2]
+        .document_reference
+        .as_deref()
+        .expect("issued invoice");
     assert!(
-        matches!(&refusal, ReceivableError::Invalid(fields) if fields.iter().any(|f|f.message.contains("MYR 1.33") && f.message.contains(billed[2].document_reference.as_ref().unwrap()))),
+        matches!(&refusal, ReceivableError::Invalid(fields) if fields.iter().any(|f|
+            f.message.contains("MYR 1.33") && f.message.contains(reference))),
         "{refusal:?}"
     );
     ar.reverse_payment(
@@ -1377,17 +1387,18 @@ async fn main() -> Outcome<()> {
         &manager,
         COMPANY,
         payment.id,
-        &json!({"reversal_date":"2026-03-10","reason":"Customer returned the goods"}),
+        &json!({"reversal_date":"2026-03-11","reason":"Customer returned the goods"}),
     )
     .await?;
     let third = ar
         .credit_sales_return(db, &manager, COMPANY, last, None, None)
         .await?;
+    assert_eq!(third.issue_date.as_deref(), Some("2026-03-11"));
     for (index, id) in [ids[0], ids[1], third.id].into_iter().enumerate() {
         let credit = ar.issue_document(db, &manager, COMPANY, id).await?;
         assert_eq!(credit.credited_document_id, Some(billed[index].id));
         assert_eq!(
-            credit.sales_return.unwrap().id,
+            credit.sales_return.expect("linked credit").id,
             if index == 2 { last } else { split }
         );
         assert_eq!(

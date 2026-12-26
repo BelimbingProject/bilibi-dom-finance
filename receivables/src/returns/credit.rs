@@ -274,7 +274,7 @@ impl Receivables {
                 documents::DraftSource::Ordinary,
                 documents::DraftSource::CounterCredit,
             );
-            let prepared = self
+            let mut prepared = self
                 .prepare_part(client, scope, company, None, &draft_attrs, source)
                 .await?;
             let units = MinorUnits::new(
@@ -284,8 +284,10 @@ impl Receivables {
             )
             .ok_or(Error::Internal)?;
             let total: Money = store::decode(prepared.after["total"].clone())?;
-            let balance =
-                crate::settlements::lowest(client, tenant, company, invoice_id, issue_date).await?;
+            let (available_on, balance) = crate::settlements::return_balance(
+                client, tenant, company, invoice_id, issue_date, total, units,
+            )
+            .await?;
             if total > balance {
                 let reference = credited_doc["document_reference"]
                     .as_str()
@@ -295,6 +297,11 @@ impl Receivables {
                     ret.currency_code,
                     (total - balance).display(units)
                 ));
+            } else if available_on != issue {
+                draft_attrs["issue_date"] = json!(available_on);
+                prepared = self
+                    .prepare_part(client, scope, company, None, &draft_attrs, source)
+                    .await?;
             }
             credits.push(json!({
                 "credited_invoice": credited_doc,
