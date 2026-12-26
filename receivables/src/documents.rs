@@ -21,6 +21,7 @@ use serde_json::{json, Value};
 pub(super) enum DraftSource<'a> {
     Ordinary,
     Delivery(i64),
+    Return(&'a [Value]),
     CounterCredit(&'a Document),
 }
 
@@ -100,6 +101,7 @@ impl Receivables {
             .await?;
         let tenant = scope.tenant();
         let old = draft(tx.sql(), tenant, company, id).await?;
+        let linked_return = crate::returns::linked_return(tx.sql(), tenant, company, id).await?;
         let mut data = old.clone();
         data["status"] = json!("discarded");
         data["discarded_by_user_id"] = json!(scope.user());
@@ -116,6 +118,20 @@ impl Receivables {
                     &mut changes,
                 )
                 .await?;
+                if let Some(old) = linked_return.filter(|row| row["document_id"].is_number()) {
+                    let mut after = old.clone();
+                    after["document_id"] = Value::Null;
+                    store::save(
+                        sql,
+                        crate::returns::RETURNS,
+                        tenant,
+                        company,
+                        Some(old),
+                        after,
+                        &mut changes,
+                    )
+                    .await?;
+                }
                 Ok(((), changes))
             })
         })
@@ -287,6 +303,23 @@ impl Receivables {
         if data["kind"] == "credit_note" {
             data = v::merge(Some(&data), attrs, &["credited_document_id"])?;
             v::integer(&mut data, "credited_document_id", true)?;
+        }
+        if let Some(old) = old.as_ref() {
+            let doc_id = old["id"].as_i64().ok_or(Error::Internal)?;
+            if data["kind"] == "credit_note"
+                && (!attrs["lines"].is_null()
+                    || ["credited_document_id", "customer_id", "currency_code"]
+                        .iter()
+                        .any(|key| data[*key] != old[*key]))
+                && crate::returns::linked_return(client, tenant, company, doc_id)
+                    .await?
+                    .is_some()
+            {
+                return Err(invalid(
+                    "lines",
+                    "Delete this draft and raise it again to change the return credit's invoice or lines.",
+                ));
+            }
         }
         if id.is_none() {
             if data["kind"] != "invoice"
@@ -586,11 +619,27 @@ impl Receivables {
                 .and_then(|d| d.sales_delivery.as_ref())
                 .map(|d| d.order_id),
         };
+        let positions = if let DraftSource::Return(quantities) = source {
+            Some(
+                quantities
+                    .iter()
+                    .map(|line| {
+                        line["invoice_line_number"]
+                            .as_u64()
+                            .and_then(|n| usize::try_from(n).ok())
+                            .ok_or(Error::Internal)
+                    })
+                    .collect::<std::result::Result<Vec<_>, _>>()?,
+            )
+        } else {
+            None
+        };
         let whole = match (source, credited, order) {
             (DraftSource::CounterCredit(_), _, _) => None,
-            (_, Some(invoice), _) => {
-                Some(parts::of_invoice(client, tenant, company, invoice, id).await?)
-            }
+            (_, Some(invoice), _) => Some(
+                parts::invoice_whole(client, tenant, company, invoice, id, positions.is_some())
+                    .await?,
+            ),
             (_, None, Some(order)) => {
                 Some(parts::of_order(client, tenant, company, order, id, txn_units.places()).await?)
             }
@@ -638,6 +687,7 @@ impl Receivables {
                 &tax_codes,
                 txn_units,
                 whole.as_ref(),
+                positions.as_deref(),
             )?;
             computed_func_tax = apply_functional_taxes(
                 &mut taxes,
@@ -662,6 +712,7 @@ impl Receivables {
                 &tax_codes,
                 txn_units,
                 whole.as_ref(),
+                positions.as_deref(),
             )?;
             computed_func_tax = apply_functional_taxes(
                 &mut taxes,

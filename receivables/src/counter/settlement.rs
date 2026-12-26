@@ -300,7 +300,6 @@ impl Receivables {
                 Err(e) => return Err(e),
             }
         }
-        live_link(tx, crate::returns::RETURNS, tenant, company, id).await?;
         let credit = self
             .credit_return_on(
                 tx,

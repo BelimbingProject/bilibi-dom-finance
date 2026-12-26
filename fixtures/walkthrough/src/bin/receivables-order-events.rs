@@ -1340,6 +1340,31 @@ async fn main() -> Outcome<()> {
         .credit_sales_return(db, &manager, COMPANY, split, None, None)
         .await?;
     assert_eq!(retry.sales_return.expect("linked retry").document_ids, ids);
+    for attrs in [
+        json!({"credited_document_id": billed[1].id}),
+        json!({"lines": [{"description": "Rounded delivery", "quantity": "2", "unit_price": "1.25"}]}),
+    ] {
+        let refusal = ar
+            .update_draft(db, &manager, COMPANY, first.id, &attrs)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(refusal, ReceivableError::Invalid(fields) if fields.iter().any(|field|
+            field.message.contains("Delete this draft and raise it again")))
+        );
+    }
+    ar.discard_draft(db, &manager, COMPANY, ids[1]).await?;
+    let replacement = ar
+        .credit_sales_return(db, &manager, COMPANY, split, None, None)
+        .await?;
+    assert_ne!(replacement.id, ids[1]);
+    assert_eq!(replacement.credited_document_id, Some(billed[1].id));
+    assert_eq!(replacement.lines[0].quantity.normalize().to_string(), "1");
+    assert!(replacement
+        .sales_return
+        .expect("linked replacement")
+        .document_ids
+        .contains(&first.id));
     // The first two invoices are reserved even while both notes are drafts.
     deliver(
         db,
@@ -1394,7 +1419,7 @@ async fn main() -> Outcome<()> {
         .credit_sales_return(db, &manager, COMPANY, last, None, None)
         .await?;
     assert_eq!(third.issue_date.as_deref(), Some("2026-03-11"));
-    for (index, id) in [ids[0], ids[1], third.id].into_iter().enumerate() {
+    for (index, id) in [first.id, replacement.id, third.id].into_iter().enumerate() {
         let credit = ar.issue_document(db, &manager, COMPANY, id).await?;
         assert_eq!(credit.credited_document_id, Some(billed[index].id));
         assert_eq!(

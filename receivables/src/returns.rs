@@ -56,6 +56,20 @@ pub(crate) const RETURNS: Table = Table {
     timestamps: false,
 };
 
+pub(super) async fn linked_return(
+    client: &dyn OperationClient,
+    tenant: i64,
+    company: i64,
+    document: i64,
+) -> Result<Option<Value>> {
+    Ok(client.query_opt(
+        "SELECT to_jsonb(r) FROM finance_receivables_return_credits c
+         JOIN finance_receivables_sales_returns r ON r.id=c.sales_return_id AND r.tenant_id=$1 AND r.company_id=$2
+         WHERE c.tenant_id=$1 AND c.company_id=$2 AND c.document_id=$3",
+        &[&tenant, &company, &document],
+    ).await?.map(|row| row.get(0)))
+}
+
 const RETURN_PARTS: Table = Table {
     name: "finance_receivables_sales_return_parts",
     kind: "finance.receivables.sales_return_part",

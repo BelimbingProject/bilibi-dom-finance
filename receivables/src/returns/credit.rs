@@ -1,5 +1,5 @@
 //! Return credit note review, draft preparation, and queue worker.
-use super::allocation::{self, Allocation, CREDITS};
+use super::allocation::{self, CREDITS};
 use super::{header, return_snapshot, RETURNS, RETURN_JOB_SERVICE, RETURN_WORKER};
 use crate::{
     documents, invalid, orders::PRINCIPAL, store, Document, ReceivableError as R, Receivables,
@@ -155,23 +155,36 @@ impl Receivables {
             }
         }
 
-        let allocations = allocation::allocate(
-            client,
-            tenant,
-            customer_id,
-            &ret,
-            attrs.get("credited_document_id").and_then(Value::as_i64),
-            lines,
-        )
-        .await?;
+        let reserved = client.query(
+            "SELECT q.order_line_number, sum(q.quantity)
+             FROM finance_receivables_return_credits c
+             JOIN finance_receivables_documents d ON d.id=c.document_id AND d.tenant_id=$1 AND d.company_id=$2 AND d.status<>'discarded'
+             CROSS JOIN LATERAL jsonb_to_recordset(c.quantities) q(order_line_number integer,quantity numeric)
+             WHERE c.tenant_id=$1 AND c.company_id=$2 AND c.sales_return_id=$3
+             GROUP BY q.order_line_number",
+            &[&tenant, &company, &id],
+        ).await?;
+        for reservation in reserved {
+            let number: i32 = reservation.get(0);
+            let mut taken: Decimal = reservation.get(1);
+            for (_, remaining, _) in lines.iter_mut().filter(|(line, _, _)| *line == number) {
+                let qty = taken.min(*remaining);
+                *remaining -= qty;
+                taken -= qty;
+            }
+        }
+        let explicit = attrs.get("credited_document_id").and_then(Value::as_i64);
+        let candidates =
+            allocation::candidates(client, tenant, customer_id, &ret, explicit).await?;
         let mut credits = Vec::new();
         let mut shortages = Vec::new();
-        for Allocation {
-            invoice: credited_doc,
-            mut lines,
-            quantities,
-        } in allocations
-        {
+        for candidate in candidates {
+            let mut remaining = lines.clone();
+            let (mut candidate_lines, quantities) = candidate.allocate(&mut remaining);
+            if candidate_lines.is_empty() {
+                continue;
+            }
+            let credited_doc = candidate.invoice;
             let invoice_id = credited_doc["id"].as_i64().ok_or(Error::Internal)?;
             let counter_invoice = if client
                 .query_opt(
@@ -184,14 +197,14 @@ impl Receivables {
                 .is_some()
             {
                 let invoice = documents::read(client, tenant, company, invoice_id).await?;
-                crate::commerce_invoice::verify_lines(&json!(lines), &invoice)
+                crate::commerce_invoice::verify_lines(&json!(candidate_lines), &invoice)
                     .is_ok()
                     .then_some(invoice)
             } else {
                 None
             };
             if counter_invoice.is_none() {
-                for line in &mut lines {
+                for line in &mut candidate_lines {
                     let tax_code_id = crate::orders::resolve_event_tax_code(
                         &codes,
                         line["tax_code"].as_str(),
@@ -263,7 +276,7 @@ impl Receivables {
                 "currency_code": ret.currency_code,
                 "issue_date": issue,
                 "description": description,
-                "lines": lines,
+                "lines": candidate_lines,
             });
             if let Some(rate) = explicit_rate {
                 draft_attrs["exchange_rate"] = json!(rate.to_string());
@@ -271,7 +284,7 @@ impl Receivables {
                 draft_attrs["rate_type"] = json!(rt);
             }
             let source = counter_invoice.as_ref().map_or(
-                documents::DraftSource::Ordinary,
+                documents::DraftSource::Return(&quantities),
                 documents::DraftSource::CounterCredit,
             );
             let mut prepared = self
@@ -297,12 +310,15 @@ impl Receivables {
                     ret.currency_code,
                     (total - balance).display(units)
                 ));
-            } else if available_on != issue {
+                continue;
+            }
+            if available_on != issue {
                 draft_attrs["issue_date"] = json!(available_on);
                 prepared = self
                     .prepare_part(client, scope, company, None, &draft_attrs, source)
                     .await?;
             }
+            lines = remaining;
             credits.push(json!({
                 "credited_invoice": credited_doc,
                 "counter_invoice_id": counter_invoice.as_ref().map(|invoice| invoice.id),
@@ -314,14 +330,22 @@ impl Receivables {
                 "balance": balance,
             }));
         }
-        if !shortages.is_empty() {
-            return Err(invalid(
-                "credited_document_id",
+        if let Some((line, qty, _)) = lines.iter().find(|(_, qty, _)| !qty.is_zero()) {
+            let message = if !shortages.is_empty() {
                 format!(
                     "Check receipts for {} to reverse the settlement or arrange a refund.",
                     shortages.join(", ")
-                ),
-            ));
+                )
+            } else if explicit.is_some() {
+                format!("Clear the invoice choice to match line {line} across invoices.")
+            } else {
+                format!(
+                    "Check issued invoices and credits for order {} line {line} before crediting the remaining {} units.",
+                    ret.order_number,
+                    qty.normalize()
+                )
+            };
+            return Err(invalid("credited_document_id", message));
         }
         Ok(json!({"sales_return": row, "credits": credits}))
     }
@@ -338,19 +362,21 @@ impl Receivables {
             .return_review(tx.sql(), scope, company, id, attrs)
             .await?;
         let old = review["sales_return"].clone();
-        if let Some(document) = old["document_id"].as_i64() {
+        let Some(credits) = review["credits"].as_array() else {
+            let document = old["document_id"].as_i64().ok_or(Error::Internal)?;
             return documents::read(tx.sql(), scope.tenant(), company, document).await;
-        }
+        };
         let mut links = Vec::new();
-        for credit in review["credits"].as_array().ok_or(Error::Internal)? {
+        for credit in credits {
             let draft_attrs = &credit["attrs"];
             let counter_invoice = if let Some(invoice) = credit["counter_invoice_id"].as_i64() {
                 Some(documents::read(tx.sql(), scope.tenant(), company, invoice).await?)
             } else {
                 None
             };
+            let quantities = credit["quantities"].as_array().ok_or(Error::Internal)?;
             let source = counter_invoice.as_ref().map_or(
-                documents::DraftSource::Ordinary,
+                documents::DraftSource::Return(quantities),
                 documents::DraftSource::CounterCredit,
             );
             let draft = self

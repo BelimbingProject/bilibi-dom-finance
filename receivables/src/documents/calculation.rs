@@ -51,6 +51,7 @@ pub(super) fn calculate(
     codes: &[Value],
     units: MinorUnits,
     whole: Option<&Whole>,
+    positions: Option<&[usize]>,
 ) -> Result<Calculation> {
     let inputs = match input {
         Value::Null => Vec::new(),
@@ -72,7 +73,7 @@ pub(super) fn calculate(
         );
     }
     if let Some(whole) = whole {
-        share(&mut lines, units, whole)?;
+        share(&mut lines, units, whole, positions)?;
     }
     let mut taxes: BTreeMap<(String, String), Value> = BTreeMap::new();
     let mut subtotal = Money::ZERO;
@@ -124,7 +125,12 @@ pub(super) fn calculate(
 }
 
 /// Turns each line's own amount and tax into its share of the whole.
-fn share(lines: &mut [Value], units: MinorUnits, whole: &Whole) -> Result<()> {
+fn share(
+    lines: &mut [Value],
+    units: MinorUnits,
+    whole: &Whole,
+    positions: Option<&[usize]>,
+) -> Result<()> {
     let mut parts = lines
         .iter()
         .map(|line| {
@@ -139,7 +145,7 @@ fn share(lines: &mut [Value], units: MinorUnits, whole: &Whole) -> Result<()> {
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    whole.share(units.places(), &mut parts);
+    whole.share_lines(units.places(), &mut parts, positions);
     for (line, part) in lines.iter_mut().zip(parts) {
         line["amount"] = json!(money(part.amount, units, "amount")?);
         line["tax_amount"] = json!(money(part.tax, units, "total")?);

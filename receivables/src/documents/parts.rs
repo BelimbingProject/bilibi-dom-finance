@@ -96,7 +96,12 @@ pub struct Whole {
 }
 
 impl Whole {
-    fn new(kind: &str, whole: &[Part], taken: &[Part]) -> Self {
+    fn new(
+        kind: &str,
+        whole: &[Part],
+        taken: &[Part],
+        positions: Option<&[Option<usize>]>,
+    ) -> Self {
         let mut lines: Vec<WholeLine> = Vec::new();
         let mut taxes: Vec<WholeTax> = Vec::new();
         for (index, part) in whole.iter().enumerate() {
@@ -115,7 +120,7 @@ impl Whole {
                     }),
                 }
             }
-            if whole[..index].iter().any(|earlier| earlier.same(part)) {
+            if positions.is_none() && whole[..index].iter().any(|earlier| earlier.same(part)) {
                 continue;
             }
             let mut line = WholeLine {
@@ -130,15 +135,29 @@ impl Whole {
                 taken_amount: Decimal::ZERO,
                 taken_tax_amount: Decimal::ZERO,
             };
-            for same in whole.iter().filter(|other| other.same(part)) {
-                line.quantity += same.quantity;
-                line.amount += same.amount;
-                line.tax_amount += same.tax;
+            if positions.is_some() {
+                line.quantity = part.quantity;
+                line.amount = part.amount;
+                line.tax_amount = part.tax;
+            } else {
+                for same in whole.iter().filter(|other| other.same(part)) {
+                    line.quantity += same.quantity;
+                    line.amount += same.amount;
+                    line.tax_amount += same.tax;
+                }
             }
-            for same in taken.iter().filter(|other| other.same(part)) {
-                line.taken_quantity += same.quantity;
-                line.taken_amount += same.amount;
-                line.taken_tax_amount += same.tax;
+            let match_unidentified =
+                positions.is_none() || whole.iter().filter(|other| other.same(part)).count() == 1;
+            for (taken_index, same) in taken.iter().enumerate() {
+                let matches = match positions.and_then(|positions| positions[taken_index]) {
+                    Some(position) => position == index + 1,
+                    None => match_unidentified && same.same(part),
+                };
+                if matches {
+                    line.taken_quantity += same.quantity;
+                    line.taken_amount += same.amount;
+                    line.taken_tax_amount += same.tax;
+                }
             }
             lines.push(line);
         }
@@ -162,9 +181,25 @@ impl Whole {
     /// share of the whole. A part of no line of the whole, or beyond its
     /// quantity, keeps its own.
     pub(crate) fn share(&self, places: Places, parts: &mut [Part]) {
+        self.share_lines(places, parts, None);
+    }
+
+    pub(super) fn share_lines(
+        &self,
+        places: Places,
+        parts: &mut [Part],
+        positions: Option<&[usize]>,
+    ) {
         let mut lines = self.lines.clone();
-        for part in parts.iter_mut() {
-            let Some(line) = lines.iter_mut().find(|line| line.is(part)) else {
+        for (index, part) in parts.iter_mut().enumerate() {
+            let line = if let Some(positions) = positions {
+                positions[index]
+                    .checked_sub(1)
+                    .and_then(|position| lines.get_mut(position))
+            } else {
+                lines.iter_mut().find(|line| line.is(part))
+            };
+            let Some(line) = line else {
                 continue;
             };
             line.taken_quantity += part.quantity;
@@ -221,8 +256,7 @@ impl Whole {
     }
 }
 
-const PART: &str =
-    "l.description,l.unit_price,l.tax_code_id,l.quantity,l.amount,l.tax_amount,l.price_includes_tax";
+const PART: &str = "l.description,l.unit_price,l.tax_code_id,l.quantity,l.amount,l.tax_amount,l.price_includes_tax";
 
 /// The issued invoice `invoice` with what its credit notes took, drafts
 /// included and `except` left out.
@@ -233,6 +267,17 @@ pub(crate) async fn of_invoice(
     invoice: i64,
     except: Option<i64>,
 ) -> Result<Whole> {
+    invoice_whole(client, tenant, company, invoice, except, false).await
+}
+
+pub(super) async fn invoice_whole(
+    client: &dyn OperationClient,
+    tenant: i64,
+    company: i64,
+    invoice: i64,
+    except: Option<i64>,
+    identified: bool,
+) -> Result<Whole> {
     let whole: Vec<Part> = client
         .query(
             &format!("SELECT {PART} FROM finance_receivables_document_lines l WHERE l.tenant_id=$1 AND l.company_id=$2 AND l.document_id=$3 ORDER BY l.line_number"),
@@ -242,16 +287,31 @@ pub(crate) async fn of_invoice(
         .iter()
         .map(Part::of)
         .collect();
-    let taken: Vec<Part> = client
+    let rows = client
         .query(
-            &format!("SELECT {PART} FROM finance_receivables_document_lines l JOIN finance_receivables_documents d ON d.id=l.document_id AND d.tenant_id=$1 AND d.company_id=$2 WHERE l.tenant_id=$1 AND l.company_id=$2 AND d.credited_document_id=$3 AND d.kind='credit_note' AND d.status<>'discarded' AND d.id<>COALESCE($4::bigint,0) ORDER BY l.id"),
-            &[&tenant, &company, &invoice, &except],
+            &format!("SELECT {PART}, CASE WHEN $5 THEN (c.quantities->(l.line_number-1)->>'invoice_line_number')::integer END
+                FROM finance_receivables_document_lines l
+                JOIN finance_receivables_documents d ON d.id=l.document_id AND d.tenant_id=$1 AND d.company_id=$2
+                LEFT JOIN finance_receivables_return_credits c ON $5 AND c.document_id=d.id AND c.tenant_id=$1 AND c.company_id=$2
+                WHERE l.tenant_id=$1 AND l.company_id=$2 AND d.credited_document_id=$3 AND d.kind='credit_note'
+                  AND d.status<>'discarded' AND d.id<>COALESCE($4::bigint,0) ORDER BY l.id"),
+            &[&tenant, &company, &invoice, &except, &identified],
         )
-        .await?
+        .await?;
+    let taken: Vec<_> = rows.iter().map(Part::of).collect();
+    let positions: Vec<_> = rows
         .iter()
-        .map(Part::of)
+        .map(|row| {
+            row.get::<_, Option<i32>>(7)
+                .and_then(|n| usize::try_from(n).ok())
+        })
         .collect();
-    Ok(Whole::new("invoice", &whole, &taken))
+    Ok(Whole::new(
+        "invoice",
+        &whole,
+        &taken,
+        identified.then_some(positions.as_slice()),
+    ))
 }
 
 /// The confirmed sales order `order` with what its deliveries' invoices took,
@@ -286,7 +346,7 @@ pub(crate) async fn of_order(
         .iter()
         .map(Part::of)
         .collect();
-    Ok(Whole::new("sales_order", &whole, &taken))
+    Ok(Whole::new("sales_order", &whole, &taken, None))
 }
 
 /// An order line as the invoice line it becomes, its amount and tax worked

@@ -150,11 +150,34 @@ pub(super) async fn settlement_date(
     field: &str,
 ) -> Result<()> {
     crate::opening::settlement_date(client, scope, company, document, day).await?;
-    if client.query_opt("SELECT EXISTS(SELECT 1 FROM finance_receivables_write_offs w JOIN finance_receivables_write_off_events e ON e.write_off_id=w.id AND e.tenant_id=$1 AND e.company_id=$2 WHERE w.tenant_id=$1 AND w.company_id=$2 AND w.document_id=$3 AND e.event IN ('approved','reversed') AND e.effective_date>$4::text::date)", &[&scope.tenant(),&company,&document,&day.to_string()]).await?.ok_or(Error::Internal)?.get(0) {
-        return Err(invalid(field,"cannot precede a write-off or its reversal; use a later settlement date"));
+    if settlement_floor(client, scope.tenant(), company, document, day).await? > day {
+        return Err(invalid(
+            field,
+            "cannot precede a write-off or its reversal; use a later settlement date",
+        ));
     }
     Ok(())
 }
+
+pub(super) async fn settlement_floor(
+    client: &dyn OperationClient,
+    tenant: i64,
+    company: i64,
+    document: i64,
+    day: Date,
+) -> Result<Date> {
+    let row = client.query_opt(
+        "SELECT greatest($4::text::date, max(e.effective_date))::text
+         FROM finance_receivables_write_offs w
+         JOIN finance_receivables_write_off_events e ON e.write_off_id=w.id AND e.tenant_id=$1 AND e.company_id=$2
+         WHERE w.tenant_id=$1 AND w.company_id=$2 AND w.document_id=$3 AND e.event IN ('approved','reversed')",
+        &[&tenant, &company, &document, &day.to_string()],
+    ).await?.ok_or(Error::Internal)?;
+    row.get::<_, &str>(0)
+        .parse()
+        .map_err(|_| Error::Internal.into())
+}
+
 pub(super) async fn eligible_offsets(
     client: &dyn OperationClient,
     service: &Receivables,

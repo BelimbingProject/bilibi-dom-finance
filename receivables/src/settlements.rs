@@ -64,6 +64,7 @@ pub(super) async fn return_balance(
     credit: Money,
     units: bilibi_finance_ledger::MinorUnits,
 ) -> Result<(String, Money)> {
+    let since = crate::write_offs::settlement_floor(c, tenant, company, invoice, since).await?;
     let sql = format!(
         "SELECT balance_day::text, available FROM (
            SELECT balance_day,
