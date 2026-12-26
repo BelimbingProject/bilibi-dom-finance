@@ -182,7 +182,10 @@ pub async fn prove(db: &mut bilibi_database::Db, ctx: AlreadyPaidContext<'_>) ->
         .collect();
     assert_eq!(
         added,
-        vec![(corrected, money("250.00")), (waiting.id, money("3,000.00"))]
+        vec![
+            (corrected, money("250.00")),
+            (waiting.id, money("3,000.00"))
+        ]
     );
     assert!(!after
         .iter()
