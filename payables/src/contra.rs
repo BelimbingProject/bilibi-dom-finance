@@ -137,6 +137,10 @@ impl ContraPayablesSide for Side {
                      WHERE d.tenant_id = $1 AND d.company_id = $2 \
                        AND d.document_type = 'bill' AND d.status = 'posted' \
                        AND NOT EXISTS ( \
+                         SELECT 1 FROM finance_payables_bill_supplier_issues x \
+                         WHERE x.tenant_id=d.tenant_id AND x.company_id=d.company_id AND x.document_id=d.id \
+                       ) \
+                       AND NOT EXISTS ( \
                          SELECT 1 FROM finance_payables_opening_items i \
                          JOIN finance_payables_opening_decisions x \
                            ON x.replaces_batch_id = i.batch_id AND x.tenant_id = $1 AND x.company_id = $2 \
@@ -203,6 +207,10 @@ impl ContraPayablesSide for Side {
                        AND v.record_kind = $3 AND v.record_id = $4 \
                        AND d.document_type = 'bill' AND d.status = 'posted' \
                        AND d.payable_account_id IS NOT NULL \
+                       AND NOT EXISTS ( \
+                         SELECT 1 FROM finance_payables_bill_supplier_issues x \
+                         WHERE x.tenant_id=d.tenant_id AND x.company_id=d.company_id AND x.document_id=d.id \
+                       ) \
                        AND NOT EXISTS ( \
                          SELECT 1 FROM finance_payables_opening_items i \
                          JOIN finance_payables_opening_decisions x \
@@ -275,6 +283,15 @@ impl ContraPayablesSide for Side {
                     )])
                 })?;
 
+            crate::orders::check_settlement_supplier(
+                client,
+                tenant,
+                company_id,
+                document_id,
+                "payable_document_id",
+            )
+            .await
+            .map_err(to_ledger)?;
             crate::opening::settlement_date(
                 client,
                 tenant,

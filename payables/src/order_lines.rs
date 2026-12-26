@@ -82,7 +82,7 @@ struct Query {
 pub(crate) fn schema_props() -> Value {
     let id = json!({"type":"integer","minimum":1});
     json!({
-        "vendor_id": {"type":"integer","minimum":1,"description":"Leaves out orders known to be another supplier's. supplier_known is false where the order's supplier is not known here."},
+        "vendor_id": {"type":"integer","minimum":1,"description":"Only orders verified for this supplier."},
         "order_id": id,
         "order_line_ids": {"type":"array","items":id,"description":"These lines whatever their order's status, instead of the open ones."},
         "except_document_id": {"type":"integer","minimum":1,"description":"A draft you are about to replace: its own quantities are not counted as waiting."},
@@ -149,13 +149,11 @@ async fn read(
                     GREATEST(l.received_quantity,0) AS received,
                     l.already_billed_quantity+COALESCE(b.posted,0) AS billed,
                     COALESCE(b.waiting,0) AS waiting,
-                    owner.id IS NOT NULL AS known
+                    owner.vendor_id IS NOT NULL AS known
                 FROM finance_payables_order_lines l
-                LEFT JOIN LATERAL (
-                    SELECT v.id FROM finance_payables_vendors v
-                    WHERE v.tenant_id=$1 AND v.company_id=$2 AND v.order_supplier_id=l.supplier_id
-                    ORDER BY (v.id=$3) DESC NULLS LAST,v.id LIMIT 1
-                ) owner ON true
+                JOIN finance_payables_order_owners owner
+                  ON owner.tenant_id=l.tenant_id AND owner.company_id=l.company_id
+                 AND owner.order_line_id=l.order_line_id
                 LEFT JOIN LATERAL (
                     SELECT sum(CASE WHEN d.document_type='bill' THEN x.quantity ELSE -x.quantity END)
                             FILTER (WHERE d.status='posted') AS posted,
@@ -166,7 +164,7 @@ async fn read(
                     WHERE x.tenant_id=$1 AND x.company_id=$2 AND x.order_line_id=l.order_line_id
                 ) b ON true
                 WHERE l.tenant_id=$1 AND l.company_id=$2 AND l.order_event_key IS NOT NULL
-                  AND ($3::bigint IS NULL OR owner.id IS NULL OR owner.id=$3)
+                  AND ($3::bigint IS NULL OR owner.vendor_id=$3)
                   AND ($4::bigint IS NULL OR l.order_id=$4)
                   AND CASE WHEN $5::bigint[] IS NULL
                       THEN l.superseded_by_amendment_id IS NULL AND l.order_status=ANY($7)

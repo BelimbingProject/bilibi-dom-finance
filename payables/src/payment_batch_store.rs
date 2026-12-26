@@ -42,6 +42,15 @@ pub(crate) async fn rejection_undo_blocker(
     company: i64,
     item: &PaymentBatchItem,
 ) -> Result<Option<String>> {
+    if item.blocks_standalone_undo() {
+        return Ok(Some(if item.needs_paid_review {
+            "Check the bank statement before changing this payment."
+        } else if item.bank_review_resolved {
+            "This payment has already been reconciled with the bank."
+        } else {
+            "This payment is marked as already paid outside a payment file. If that is wrong, update the payment request first."
+        }.into()));
+    }
     let reversed = c
         .query_opt(
             "SELECT id FROM finance_payables_payments \
@@ -52,19 +61,6 @@ pub(crate) async fn rejection_undo_blocker(
     if reversed.is_some() {
         return Ok(Some(
             "This payment has been reversed, so the rejection cannot be undone. Check with your bank"
-                .into(),
-        ));
-    }
-    let paid = c
-        .query_opt(
-            "SELECT 1 FROM finance_payables_payment_requests \
-             WHERE tenant_id=$1 AND company_id=$2 AND id=$3 AND already_paid",
-            &[&tenant, &company, &item.request_id],
-        )
-        .await?;
-    if paid.is_some() {
-        return Ok(Some(
-            "This payment is marked as already paid outside a payment file, so the rejection cannot be undone. If that is wrong, turn off Already paid on its payment request first"
                 .into(),
         ));
     }
@@ -185,7 +181,9 @@ pub(crate) async fn candidates(
                ON r.id=e.request_id AND r.tenant_id=p.tenant_id AND r.company_id=p.company_id \
              WHERE p.tenant_id=$1 AND p.company_id=$2 \
                AND p.reverses_payment_id IS NULL \
-               AND NOT r.already_paid \
+               AND NOT r.already_paid AND NOT r.needs_paid_review AND NOT r.bank_review_resolved \
+               AND NOT EXISTS (SELECT 1 FROM finance_payables_request_supplier_issues x \
+                 WHERE x.tenant_id=r.tenant_id AND x.company_id=r.company_id AND x.request_id=r.id) \
                AND ($3::bigint IS NULL OR p.paid_from_account_id=$3) \
                AND NOT EXISTS ( \
                  SELECT 1 FROM finance_payables_payments rev \
@@ -334,7 +332,12 @@ pub(crate) async fn fetch_batch(
                         c.imported_by_user_id, c.imported_by_impersonator_id, \
                         EXISTS (SELECT 1 FROM finance_payables_payments rev \
                                 WHERE rev.tenant_id=i.tenant_id AND rev.company_id=i.company_id \
-                                  AND rev.reverses_payment_id=i.payment_id) \
+                                  AND rev.reverses_payment_id=i.payment_id), \
+                        r.already_paid, r.needs_paid_review, r.bank_review_resolved, \
+                        EXISTS (SELECT 1 FROM finance_payables_request_supplier_issues x \
+                                WHERE x.tenant_id=r.tenant_id AND x.company_id=r.company_id AND x.request_id=r.id), \
+                        r.legacy_paid_review, EXISTS (SELECT 1 FROM finance_payables_current_batch_attempt a \
+                            WHERE a.tenant_id=i.tenant_id AND a.company_id=i.company_id AND a.id=i.id) \
                  FROM finance_payables_payment_batch_items i \
                  JOIN finance_payables_payment_requests r \
                    ON r.id=i.request_id AND r.tenant_id=i.tenant_id AND r.company_id=i.company_id \
@@ -375,6 +378,12 @@ pub(crate) async fn fetch_batch(
             rejected_by_user_id: ir.get(18),
             rejected_by_impersonator_id: ir.get(19),
             reversed: ir.get(20),
+            already_paid: ir.get(21),
+            needs_paid_review: ir.get(22),
+            bank_review_resolved: ir.get(23),
+            supplier_check: ir.get(24),
+            legacy_paid_review: ir.get(25),
+            current_attempt: ir.get(26),
         });
     }
 
@@ -562,7 +571,17 @@ pub(crate) async fn page_batches(
             "SELECT b.id, b.batch_number, b.payment_date::text, b.paid_from_account_id, \
                     b.currency_code, b.format_key, b.status, b.reference, b.item_count, \
                     b.total_amount, b.functional_total_amount, b.accepted_count, \
-                    b.rejected_count, b.export_artifact_id IS NOT NULL \
+                    b.rejected_count, b.export_artifact_id IS NOT NULL, \
+                    b.export_artifact_id IS NOT NULL AND EXISTS ( \
+                      SELECT 1 FROM finance_payables_payment_batch_items i \
+                      JOIN finance_payables_payment_requests r \
+                        ON r.tenant_id=i.tenant_id AND r.company_id=i.company_id AND r.id=i.request_id \
+                      WHERE i.tenant_id=b.tenant_id AND i.company_id=b.company_id AND i.batch_id=b.id \
+                        AND (r.already_paid OR r.needs_paid_review OR r.bank_review_resolved OR EXISTS ( \
+                          SELECT 1 FROM finance_payables_request_supplier_issues x \
+                          WHERE x.tenant_id=r.tenant_id AND x.company_id=r.company_id AND x.request_id=r.id \
+                        )) \
+                    ) \
              FROM finance_payables_payment_batches b \
              WHERE b.tenant_id=$1 AND b.company_id=$2 \
                AND ($3::text IS NULL OR b.status=$3) \
@@ -612,6 +631,7 @@ pub(crate) async fn page_batches(
             accepted_count: r.get(11),
             rejected_count: r.get(12),
             has_export: r.get(13),
+            affected_export: r.get(14),
         });
     }
     Ok(PaymentBatchPage {

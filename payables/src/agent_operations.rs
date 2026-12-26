@@ -720,6 +720,7 @@ impl Write {
                     if d.status != "draft" {
                         return Err(PayablesError::NotDraft);
                     }
+                    orders::check_bill(c, s.tenant(), company, &d).await?;
                     let approval = p
                         .ledger
                         .preview_approval_on(c, s, company, &documents::approval(&d))

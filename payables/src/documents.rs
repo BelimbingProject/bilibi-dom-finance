@@ -435,22 +435,14 @@ impl Payables {
         let quantity_capacity = if let Some(b) = &original {
             matching::within_billed(c, tenant, company, b, &named, None).await?
         } else {
-            let ids: Vec<i64> = named.iter().filter_map(|n| n.1).collect();
-            let known = orders::known(c, tenant, company, &ids).await?;
-            let missing: Vec<FieldError> = named
-                .iter()
-                .filter(|n| n.1.is_some_and(|id| !known.contains(&id)))
-                .map(|n| FieldError {
-                    line: Some(n.0),
-                    ..FieldError::new(
-                        "order_line_id",
-                        "is not an order line of this company in the order source",
-                    )
-                })
-                .collect();
-            if !missing.is_empty() {
-                return Err(PayablesError::Invalid(missing));
-            }
+            orders::require_supplier(
+                c,
+                tenant,
+                company,
+                input.vendor_id,
+                named.iter().filter_map(|n| Some((n.0, n.1?))),
+            )
+            .await?;
             Default::default()
         };
         let mut stated = std::collections::BTreeMap::new();
@@ -686,6 +678,7 @@ impl Payables {
         if d.status != "draft" {
             return Err(PayablesError::NotDraft);
         }
+        orders::check_bill(tx.sql(), s.tenant(), company, &d).await?;
         self.ledger
             .check_approval(tx, s, company, &approval(&d))
             .await?;
@@ -1258,6 +1251,7 @@ async fn held_for_approval(
     if approval.held_event_id != held.id {
         return Err(PayablesError::StaleHold);
     }
+    orders::check_bill(c, s.tenant(), company, &d).await?;
     Ok((d, held, reason))
 }
 

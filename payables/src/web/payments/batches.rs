@@ -64,7 +64,13 @@ impl Payments {
                 true,
             );
             let mut row_actions = Vec::new();
-            if b.has_export {
+            if b.affected_export {
+                row_actions.push(RecordAction::local(
+                    "arrow-down-tray",
+                    "Review payment file",
+                    format!("/finance/payables/payment-batches/{}", b.id),
+                ));
+            } else if b.has_export {
                 row_actions.push(RecordAction::local(
                     "arrow-down-tray",
                     "Download payment file",

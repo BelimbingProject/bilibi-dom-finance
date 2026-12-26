@@ -58,6 +58,8 @@ struct OrderSnapshot {
     order_number: i64,
     #[serde(default)]
     supplier_id: Option<i64>,
+    supplier_party_kind: Option<String>,
+    supplier_party_id: Option<i64>,
     lines: Vec<OrderLineFacts>,
 }
 #[derive(Deserialize)]
@@ -100,6 +102,22 @@ impl Subscribe for PurchaseOrders {
             )
             .await?;
             let mut changes = Vec::new();
+            if let (Some(supplier), Some(kind), Some(id)) = (
+                order.supplier_id,
+                order.supplier_party_kind,
+                order.supplier_party_id,
+            ) {
+                changes = party_sync::link(
+                    tx,
+                    tenant,
+                    order.company_id,
+                    &kind,
+                    id,
+                    Some(supplier),
+                    false,
+                )
+                .await?;
+            }
             for line in &order.lines {
                 let ordered = quantity(&line.quantity)?;
                 let received = line
@@ -663,19 +681,92 @@ pub(crate) async fn order_line(
         received_quantity: r.get::<_, Decimal>(6).max(Decimal::ZERO),
     }))
 }
-/// The order lines among `ids` the copy knows in the company, from any event.
-pub(crate) async fn known(
+
+pub(crate) async fn check_settlement_supplier(
     c: &dyn OperationClient,
     tenant: i64,
     company: i64,
-    ids: &[i64],
-) -> DbResult<Vec<i64>> {
-    Ok(c.query(
-        "SELECT order_line_id FROM finance_payables_order_lines WHERE tenant_id=$1 AND company_id=$2 AND order_line_id=ANY($3)",
-        &[&tenant, &company, &ids],
+    document_id: i64,
+    field: &'static str,
+) -> Result<()> {
+    if c.query_opt(
+        "SELECT 1 FROM finance_payables_bill_supplier_issues
+         WHERE tenant_id=$1 AND company_id=$2 AND document_id=$3 LIMIT 1",
+        &[&tenant, &company, &document_id],
     )
     .await?
-    .iter()
-    .map(|r| r.get(0))
-    .collect())
+    .is_some()
+    {
+        return Err(invalid(
+            field,
+            "Check the supplier on this bill against the purchase order before settling it.",
+        ));
+    }
+    Ok(())
+}
+
+/// An approval exception may cover price or quantity, never the payee.
+/// Debit notes are checked against their own bill by within_billed instead.
+pub(crate) async fn check_bill(
+    c: &dyn OperationClient,
+    tenant: i64,
+    company: i64,
+    d: &Document,
+) -> Result<()> {
+    if d.document_type == "bill" {
+        require_supplier(
+            c,
+            tenant,
+            company,
+            d.vendor_id,
+            d.lines
+                .iter()
+                .filter_map(|l| Some((l.line_number as usize, l.order_line_id?))),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn require_supplier(
+    c: &dyn OperationClient,
+    tenant: i64,
+    company: i64,
+    vendor: Option<i64>,
+    lines: impl Iterator<Item = (usize, i64)>,
+) -> Result<()> {
+    let (numbers, ids): (Vec<_>, Vec<_>) = lines.unzip();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let owners: std::collections::BTreeMap<i64, Option<i64>> = c
+        .query(
+            "SELECT order_line_id,vendor_id FROM finance_payables_order_owners
+         WHERE tenant_id=$1 AND company_id=$2 AND order_line_id=ANY($3)",
+            &[&tenant, &company, &ids],
+        )
+        .await?
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect();
+    let mut errors = Vec::new();
+    for (line, id) in numbers.into_iter().zip(ids) {
+        let message = match owners.get(&id) {
+            Some(Some(owner)) if Some(*owner) == vendor => continue,
+            Some(Some(_)) => "Choose an order for the supplier on this bill.",
+            Some(None) => {
+                "Ask your administrator to update Purchasing and refresh order suppliers."
+            }
+            None => "is not an order line of this company in the order source",
+        };
+        errors.push(FieldError {
+            line: Some(line),
+            ..FieldError::new("order_line_id", message)
+        });
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(PayablesError::Invalid(errors))
+    }
 }

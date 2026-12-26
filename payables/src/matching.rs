@@ -53,6 +53,7 @@ pub(crate) async fn evaluate(
     units: MinorUnits,
     source: bool,
 ) -> Result<Vec<MatchLine>> {
+    orders::check_bill(c, tenant, company, document).await?;
     let lines: Vec<_> = document
         .lines
         .iter()

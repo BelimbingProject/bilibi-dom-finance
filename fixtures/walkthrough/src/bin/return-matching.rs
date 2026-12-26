@@ -131,6 +131,7 @@ async fn drain_events(
                     "finance/payables.purchase_orders"
                         | "finance/payables.goods_receipts"
                         | "finance/payables.supplier_registered"
+                        | "supply_chain/purchasing.vendor_registered"
                 )
             });
             if !pending {
@@ -460,7 +461,11 @@ async fn main() -> Result<()> {
     .await?;
     let supplier_id = supplier["record"]["id"].as_i64().unwrap();
     drain_events(&pool, db, services, &admin).await?;
-    let vendor_id = bilibi_finance_walkthrough_fixture::vendors::vendor(
+    let vendor_id: i64 = db.get().await?.query_one(
+        "SELECT id FROM finance_payables_vendors WHERE tenant_id=1 AND company_id=$1 AND order_supplier_id=$2",
+        &[&COMPANY, &supplier_id],
+    ).await?.get(0);
+    let stranger = bilibi_finance_walkthrough_fixture::vendors::vendor(
         db,
         services,
         &manager,
@@ -749,7 +754,8 @@ async fn main() -> Result<()> {
     );
     println!("PASS 1.5 at 0.33 billed 0.50 matches; 0.51 is held: {held:?}");
     w.billing_history(supplier_id, vendor_id).await?;
-    w.choosing(supplier_id, vendor_id).await?;
+    w.choosing(supplier_id, vendor_id, stranger).await?;
+    w.finance_first(stranger, vendor_id).await?;
 
     Ok(())
 }

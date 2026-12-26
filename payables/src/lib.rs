@@ -135,6 +135,8 @@ inventory::submit! { Module {
             ("finance-payables-022-order-line-supplier", include_str!("../migrations/022-order-line-supplier.sql")),
             ("finance-payables-023-bank-rejections", include_str!("../migrations/023-bank-rejections.sql")),
             ("finance-payables-024-already-paid", include_str!("../migrations/024-already-paid.sql")),
+            ("finance-payables-025-paid-expenses", include_str!("../migrations/025-paid-expenses.sql")),
+            ("finance-payables-026-order-owners", include_str!("../migrations/026-order-owners.sql")),
     ],
     services: &[Service { id: SERVICE, factory: |s| { let catalog = bilibi_module_registry::Catalog::discover(&bilibi_module_registry::discover()?)?; let payables = Arc::new(Payables {
         ledger: s.get(bilibi_finance_ledger::SERVICE)?,

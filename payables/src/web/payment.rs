@@ -306,13 +306,45 @@ impl Request {
             .as_ref()
             .is_some_and(|l| matches!(l.item_status.as_str(), "pending" | "exported" | "accepted"));
         let can_toggle_already_paid = self.can_decide
+            && !r.bank_review_resolved
             && !in_active_batch
             && (r.status == "submitted"
                 || (r.status == "posted"
                     && self.payment.as_ref().is_some_and(|p| {
                         p.reversed_by_payment_id.is_none() && p.reverses_payment_id.is_none()
                     })));
-        if can_toggle_already_paid {
+        if r.needs_paid_review {
+            fact_items.push(f::fact(
+                "Bank check",
+                "Check the bank statement before batching this payment.",
+            ));
+            if can_toggle_already_paid {
+                let mut choices = Html::EMPTY;
+                for (value, label) in [("true", "Already paid"), ("false", "Not paid")] {
+                    choices.push(&render(bilibi_ui::Button {
+                        id: &format!("payables-payment-bank-check-{value}"),
+                        button_type: "button",
+                        event: "toggle_already_paid",
+                        data_key: value,
+                        body: Html::text(label),
+                        ..bilibi_ui::Button::default()
+                    })?);
+                }
+                fact_items.push(bilibi_ui::Fact {
+                    title: "Bank statement result",
+                    value: f::actions(choices)?,
+                    ..bilibi_ui::Fact::default()
+                });
+            }
+        } else if r.bank_review_resolved {
+            fact_items.push(f::fact(
+                "Bank check",
+                "Reconciled. Excluded from new payment batches.",
+            ));
+            if r.already_paid {
+                fact_items.push(f::fact("Already paid", "Yes, outside a payment file"));
+            }
+        } else if can_toggle_already_paid {
             let toggle = render(bilibi_ui::Toggle {
                 on: r.already_paid,
                 label: "Already paid outside this file",
@@ -688,9 +720,10 @@ impl Request {
         let Some(company) = company(scope) else {
             return Ok(false);
         };
+        let paid_choice = v["already_paid"].as_str().or_else(|| v["key"].as_str());
         let (contract, input, doing) = match event {
             "toggle_already_paid" => {
-                let target = match v["already_paid"].as_str() {
+                let target = match paid_choice {
                     Some("true") => true,
                     Some("false") => false,
                     _ => return Err(Error::Invalid),
@@ -740,7 +773,7 @@ impl Request {
                 StatusKind::Success,
                 match event {
                     "toggle_already_paid" => {
-                        if v["already_paid"].as_str() == Some("false") {
+                        if paid_choice == Some("false") {
                             "Allowed in payment batches again.".to_owned()
                         } else {
                             "Marked already paid outside this file.".to_owned()

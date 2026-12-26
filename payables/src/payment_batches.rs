@@ -197,7 +197,9 @@ impl Payables {
             };
             let req_row = c
                 .query_opt(
-                    "SELECT e.request_id, r.request_number, r.already_paid \
+                    "SELECT e.request_id, r.request_number, r.already_paid, \
+                       EXISTS (SELECT 1 FROM finance_payables_request_supplier_issues x \
+                         WHERE x.tenant_id=r.tenant_id AND x.company_id=r.company_id AND x.request_id=r.id), r.needs_paid_review, r.bank_review_resolved \
                      FROM finance_payables_payment_request_events e \
                      JOIN finance_payables_payment_requests r \
                        ON r.id=e.request_id AND r.tenant_id=e.tenant_id AND r.company_id=e.company_id \
@@ -214,6 +216,13 @@ impl Payables {
                 })?;
             let request_id: i64 = req_row.get(0);
             let request_number: i64 = req_row.get(1);
+            if req_row.get::<_, bool>(5) {
+                return Err(line_invalid(
+                    idx,
+                    "payment_id",
+                    "was reconciled with the bank and cannot join another payment batch",
+                ));
+            }
             if req_row.get::<_, bool>(2) {
                 return Err(line_invalid(
                     idx,
@@ -222,6 +231,20 @@ impl Payables {
                 ));
             }
 
+            if req_row.get::<_, bool>(4) {
+                return Err(line_invalid(
+                    idx,
+                    "payment_id",
+                    "Check the bank statement and set Already paid on the payment request first.",
+                ));
+            }
+            if req_row.get::<_, bool>(3) {
+                return Err(line_invalid(
+                    idx,
+                    "payment_id",
+                    "Check the bill supplier against the purchase order before paying.",
+                ));
+            }
             if c.query_opt(
                 "SELECT id FROM finance_payables_payment_batch_items \
                  WHERE tenant_id=$1 AND company_id=$2 AND payment_id=$3 \

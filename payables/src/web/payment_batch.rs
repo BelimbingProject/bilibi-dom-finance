@@ -14,9 +14,9 @@ use bilibi_finance_ledger::{
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, BackLink, BuiltinColumn, Button, ButtonVariant, Cell, EmptyState, Facts, FlashMap,
-    FlexRow, FlexTable, Html, IconButton, ListColumns, RecordField, RecordFieldType, StatusKind,
-    Uploads, NO_FLASH,
+    params, Alert, BackLink, BuiltinColumn, Button, ButtonVariant, Cell, EmptyState, Facts,
+    FlashMap, FlexRow, FlexTable, Html, IconButton, ListColumns, RecordField, RecordFieldType,
+    StatusKind, Uploads, NO_FLASH,
 };
 use dialogs::{BatchDialogs, DialogOutcome};
 use serde_json::{json, Value};
@@ -287,9 +287,15 @@ impl BatchPage {
                 ..bilibi_ui::Fact::default()
             });
         }
+        let affected_export = b.export_file_name.is_some()
+            && b.items.iter().any(|item| item.export_blocker().is_some());
         if let Some(name) = &b.export_file_name {
             summary.push(bilibi_ui::Fact {
-                title: "Payment file",
+                title: if affected_export {
+                    "Original file for reconciliation"
+                } else {
+                    "Payment file"
+                },
                 value: if b.export_artifact_id.is_some() {
                     render(DownloadLink {
                         id: "payables-batch-export-download",
@@ -412,7 +418,10 @@ impl BatchPage {
                 None
             } else if item.status == "exported" {
                 Some(("x-circle", "Rejected by the bank", "reject"))
-            } else if item.rejected_by_user_id.is_some() && !item.reversed {
+            } else if item.rejected_by_user_id.is_some()
+                && !item.reversed
+                && !item.blocks_standalone_undo()
+            {
                 Some(("arrow-uturn-left", "Undo rejection", "undo_reject"))
             } else {
                 None
@@ -427,6 +436,12 @@ impl BatchPage {
                     class: "ui-named-action",
                     ..IconButton::new(icon, label)
                 })?;
+            }
+            let mut status = f::batch_item_status(&item.status)?;
+            if affected_export {
+                if let Some(reason) = item.export_blocker() {
+                    status.push(&Html::text(&format!(" · Payment {reason}")));
+                }
             }
             row.dom_id = Some(format!("payables-batch-item-{}", item.line_number));
             rows.push(
@@ -461,7 +476,7 @@ impl BatchPage {
                             ),
                         })?,
                     )
-                    .slot("status", f::batch_item_status(&item.status)?)
+                    .slot("status", status)
                     .slot(
                         "bank_reference",
                         render(BankResponse {
@@ -505,10 +520,20 @@ impl BatchPage {
             title_actions: f::batch_status(&b.status, b.accepted_count, b.rejected_count)?,
             title: title.clone(),
             subtitle,
-            actions: self.header_actions(b, &title)?,
+            actions: self.header_actions(b, &title, affected_export)?,
             layout: DocumentLayout::render(
                 "payables-batch-layout",
                 render(Sections {
+                    warning: if affected_export {
+                        render(Alert {
+                            kind: StatusKind::Warning,
+                            id: "payables-batch-bank-check",
+                            class: "",
+                            body: Html::text("Check the marked payments with the bank before sending any payment. Keep this file for reconciliation."),
+                        })?
+                    } else {
+                        Html::EMPTY
+                    },
                     details,
                     items: render(table)?,
                 })?,
@@ -525,13 +550,22 @@ impl BatchPage {
         .map_err(|_| Error::Internal)
     }
 
-    fn header_actions(&self, b: &PaymentBatch, subject: &str) -> Result<Html> {
+    fn header_actions(
+        &self,
+        b: &PaymentBatch,
+        subject: &str,
+        affected_export: bool,
+    ) -> Result<Html> {
         let here = format!("/finance/payables/payment-batches/{}", b.id);
         let mut items = Vec::new();
         if b.export_artifact_id.is_some() {
             items.push(RecordAction::local(
                 "arrow-down-tray",
-                "Download payment file",
+                if affected_export {
+                    "Download original file for reconciliation"
+                } else {
+                    "Download payment file"
+                },
                 format!("{here}/export"),
             ));
         }
@@ -554,7 +588,13 @@ impl BatchPage {
                 body: Html::text("Export payment file"),
                 ..Button::default()
             })?)
-        } else if self.can_batch && b.status == "exported" {
+        } else if self.can_batch
+            && (b.status == "exported"
+                || (b.status == "confirmed"
+                    && b.items
+                        .iter()
+                        .any(crate::PaymentBatchItem::can_replace_manual_rejection)))
+        {
             Some(render(Button {
                 id: "payables-batch-confirm",
                 button_type: "button",
@@ -736,10 +776,11 @@ struct Missing<'a> {
 
 #[derive(Template)]
 #[template(
-    source = r#"{% import "components.html" as ui %}{% call ui::card(id="payables-batch-details", role="region", labelledby="payables-batch-details-heading") %}{% call ui::section_heading(id="payables-batch-details-heading", title="Batch details") %}{% endcall %}{{ details|safe }}{% endcall %}{% call ui::card(id="payables-batch-items", inner_class="p-0", role="region", labelledby="payables-batch-items-heading") %}{% call ui::section_heading(id="payables-batch-items-heading", title="Supplier payments", class="p-5 pb-0") %}{% endcall %}{{ items|safe }}{% endcall %}"#,
+    source = r#"{% import "components.html" as ui %}{{ warning|safe }}{% call ui::card(id="payables-batch-details", role="region", labelledby="payables-batch-details-heading") %}{% call ui::section_heading(id="payables-batch-details-heading", title="Batch details") %}{% endcall %}{{ details|safe }}{% endcall %}{% call ui::card(id="payables-batch-items", inner_class="p-0", role="region", labelledby="payables-batch-items-heading") %}{% call ui::section_heading(id="payables-batch-items-heading", title="Supplier payments", class="p-5 pb-0") %}{% endcall %}{{ items|safe }}{% endcall %}"#,
     ext = "html"
 )]
 struct Sections {
+    warning: Html,
     details: Html,
     items: Html,
 }

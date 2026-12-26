@@ -75,6 +75,7 @@ pub struct PaymentBatchSummary {
     pub accepted_count: Option<i32>,
     pub rejected_count: Option<i32>,
     pub has_export: bool,
+    pub affected_export: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -107,6 +108,43 @@ pub struct PaymentBatchItem {
     pub rejected_by_impersonator_id: Option<i64>,
     /// A later payment reversed this one.
     pub reversed: bool,
+    pub(crate) already_paid: bool,
+    pub(crate) needs_paid_review: bool,
+    pub(crate) bank_review_resolved: bool,
+    pub(crate) supplier_check: bool,
+    pub(crate) legacy_paid_review: bool,
+    pub(crate) current_attempt: bool,
+}
+
+impl PaymentBatchItem {
+    pub(crate) fn export_blocker(&self) -> Option<&'static str> {
+        if self.bank_review_resolved {
+            Some("was reconciled with the bank")
+        } else if self.already_paid {
+            Some("was already paid")
+        } else if self.needs_paid_review {
+            Some("needs a bank statement check")
+        } else if self.supplier_check {
+            Some("needs a supplier check")
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn needs_bank_reconciliation(&self) -> bool {
+        self.legacy_paid_review
+            && self.current_attempt
+            && !self.bank_review_resolved
+            && (self.already_paid || self.needs_paid_review)
+    }
+
+    pub(crate) fn blocks_standalone_undo(&self) -> bool {
+        self.already_paid || self.needs_paid_review || self.bank_review_resolved
+    }
+
+    pub(crate) fn can_replace_manual_rejection(&self) -> bool {
+        self.rejected_by_user_id.is_some() && !self.reversed && self.needs_bank_reconciliation()
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -155,6 +155,15 @@ impl Payables {
                 _ => PayablesError::PaymentBatchNotDraft,
             });
         }
+        if let Some((line, reason)) = batch.items.iter().find_map(|item| {
+            item.export_blocker()
+                .map(|reason| (item.line_number, reason))
+        }) {
+            return Err(invalid(
+                "batch_id",
+                format!("Cancel this batch and exclude line {line}, which {reason}."),
+            ));
+        }
         let format = self
             .formats
             .get(&batch.format_key)
