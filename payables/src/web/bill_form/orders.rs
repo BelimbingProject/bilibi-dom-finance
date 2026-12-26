@@ -182,15 +182,12 @@ impl Line {
         }
         let within =
             billed >= at(order.lowest_unit_price) && billed <= at(order.highest_unit_price);
-        Some(format!(
-            "The order comes to {}{}.",
-            Money::display_decimal(ordered, units),
-            if within {
-                ""
-            } else {
-                ", so this bill will be held"
-            }
-        ))
+        let expected = Money::display_decimal(ordered, units);
+        Some(if within {
+            format!("The order price for this quantity comes to {expected}.")
+        } else {
+            format!("The difference from {expected} needs approval.")
+        })
     }
 }
 

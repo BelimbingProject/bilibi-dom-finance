@@ -181,7 +181,7 @@ impl BillForm {
                     .label("Account")
                     .value(l.account.clone())
                     .options(account_choices.clone())
-                    .placeholder("Search accounts")
+                    .placeholder("Search")
                     .errors(self.errors_for(&at("account"))),
                 tax: line_field("tax", "tax", "Tax code", &l.tax)
                     .kind(InputKind::Select)

@@ -960,7 +960,6 @@ impl BillForm {
         render(Modal {
             id: "payables-record-modal",
             title,
-            description: "A draft is not in the books until it is approved.",
             cancel_event: "cancel_record",
             width: ModalWidth::Wide,
             body,
