@@ -71,7 +71,7 @@ impl Write {
     fn consequence(self) -> &'static str {
         match self {
             Self::Stage => "Retain one batch of opening balance rows. It is never changed; an identical retry changes nothing. Nothing is submitted or posted.",
-            Self::Submit => "Submit every staged batch as one opening journal for approval; no entry posts yet. The person who approves must be someone other than you. Identical retries return the recorded journal.",
+            Self::Submit => "A Manual journals rule is published, so every staged batch is submitted as one opening journal for approval and no entry posts until that approval. The person who approves must be someone other than you. Identical retries return the recorded journal.",
             Self::Discard => "Retire the staged source. Its batches stay as evidence and its source reference cannot be used again.",
         }
     }
@@ -119,7 +119,10 @@ impl Write {
         };
         let action = match self {
             Self::Submit if changes["posts"] == true => {
-                "Post every staged batch as one opening journal directly under your name. Identical retries return the recorded journal."
+                "No Manual journals rule is published, so every staged batch is posted as one opening journal directly under your name. Identical retries return the recorded journal."
+            }
+            Self::Submit if !changes["existing_journal"].is_null() => {
+                "This opening source is already recorded. An identical retry returns that journal and posts nothing new."
             }
             _ => self.consequence(),
         };

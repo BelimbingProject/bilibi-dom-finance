@@ -236,7 +236,7 @@ impl Write {
                 "Change the account; deactivation requires a zero balance. A new retained-earnings designation releases the previous one."
             }
             Self::Opening => {
-                "Submit opening balances for approval; no entry posts yet. With replaces_journal_id, withdraw your waiting opening journal and submit this correction in its place. Open operational items and historical transactions are excluded."
+                "A Manual journals rule is published, so these opening balances wait for approval and no entry posts until that approval. With replaces_journal_id, withdraw your waiting opening journal and submit this correction in its place. Open operational items and historical transactions are excluded."
             }
             Self::CreateGroup => {
                 "Create an account group; it takes no postings and shows the total of what is under it. Its code and account type are permanent."
@@ -253,7 +253,7 @@ impl Write {
             Self::ApplyTemplate => {
                 "Create this starter chart's core groups and accounts, and those of the optional sections chosen, in an empty chart. Sections not chosen are not created. They become the company's own, with no link to the template. A chart that already has accounts is never changed. A mounted module with settings of its own is set up from the chart's named account roles (Receivables: receivable and income accounts with standard numbering series; Payables: payable account) only where it has none yet; the review lists what would be applied or skipped."
             }
-            Self::Submit => "Submit a manual journal for approval; no entry posts yet.",
+            Self::Submit => "A Manual journals rule is published, so this submits the journal for approval and no entry posts until that approval.",
             Self::Approve => {
                 "Record an eligible approval under the journal rules. The final required approval posts the immutable entry."
             }
@@ -262,7 +262,7 @@ impl Write {
                 "Withdraw your submitted journal before it is approved; it stays on record, can no longer be approved, and no entry posts."
             }
             Self::Replace => {
-                "Withdraw your submitted journal and submit the corrected one in its place; the correction needs its own approval and no entry posts."
+                "A Manual journals rule is published, so this withdraws your submitted journal and submits the correction for a separate approval; no entry posts until that approval."
             }
             Self::ReviewLate => "Keep an independent review of the late recording, with its reason, reviewer and time. The review cannot be changed.",
             Self::Reverse => {
@@ -702,9 +702,10 @@ impl Write {
             }
         };
         let summary = match self {
-            Self::Submit if changes["posts"] == true => "Post a manual journal directly; an immutable entry is recorded under your name.",
-            Self::Replace if changes["posts"] == true => "Withdraw your submitted journal and post the corrected journal in its place under your name.",
-            Self::Opening if changes["posts"] == true => "Post opening balances directly under your name. With replaces_journal_id, withdraw your waiting opening journal and post this correction in its place. Open operational items and historical transactions are excluded.",
+            Self::Submit if changes["posts"] == true => "No Manual journals rule is published, so this posts the journal directly and records an immutable entry under your name.",
+            Self::Replace if changes["posts"] == true => "No Manual journals rule is published, so this withdraws your submitted journal and posts the corrected journal in its place under your name.",
+            Self::Opening if changes["posts"] == true => "No Manual journals rule is published, so this posts the opening balances directly under your name. With replaces_journal_id, withdraw your waiting opening journal and post this correction in its place. Open operational items and historical transactions are excluded.",
+            Self::Opening if !changes["existing_journal"].is_null() => "This opening source is already recorded. An identical retry returns that journal and posts nothing new.",
             _ => self.consequence(),
         };
         let mut review = json!({"company_id":company,"summary":summary,"changes":changes});
