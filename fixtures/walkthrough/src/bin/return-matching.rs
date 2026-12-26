@@ -5,6 +5,8 @@
 mod choosing;
 #[path = "return-matching/history.rs"]
 mod history;
+#[path = "return-matching/rounding.rs"]
+mod rounding;
 
 use bilibi_agent_api::{
     plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans},
@@ -254,7 +256,7 @@ impl Walkthrough<'_> {
         bill_id: i64,
         order_line_id: i64,
         num: &str,
-        qty: i64,
+        qty: impl Into<Decimal>,
         amt: &str,
     ) -> Result<()> {
         let dn = self
@@ -280,7 +282,7 @@ impl Walkthrough<'_> {
                         tax_code_id: None,
                         external_order_line_id: None,
                         order_line_id: Some(order_line_id),
-                        quantity: Some(Decimal::from(qty)),
+                        quantity: Some(qty.into()),
                         dimensions: Vec::new(),
                     }],
                     tax_lines: None,
@@ -703,56 +705,7 @@ async fn main() -> Result<()> {
     w.assert_match(bill1.id, "review_needed").await?;
     println!("PASS multi-bill and full-credit debit note review resolution");
 
-    // 9. A bill line is money, so it is compared with the rounded amount the
-    //    order gives: 1.5 at 0.33 is 0.50. One cent more is a real difference.
-    let po = write(
-        w.db,
-        services,
-        &manager,
-        "supply_chain.purchasing.order.create",
-        json!({
-            "company_id": COMPANY, "supplier_id": supplier_id, "currency_code": "MYR",
-            "lines": [{"description": "Sealant", "quantity": "3", "unit": "kg", "unit_price": "0.33"}]
-        }),
-    )
-    .await?;
-    let po_id = po["record"]["id"].as_i64().unwrap();
-    let line_id = po["record"]["lines"][0]["id"].as_i64().unwrap();
-    for (step, scope) in [
-        ("submit", &manager),
-        ("approve", &admin),
-        ("send", &manager),
-    ] {
-        let order = read_op(
-            w.db,
-            services,
-            &manager,
-            "supply_chain.purchasing.order.get",
-            json!({"company_id": COMPANY, "order_id": po_id}),
-        )
-        .await?;
-        let mut input = json!({"company_id": COMPANY, "order_id": po_id});
-        if step != "submit" {
-            input["expected_revision"] = order["record"]["revision"].clone();
-        }
-        let key = format!("supply_chain.purchasing.order.{step}");
-        write(w.db, services, scope, &key, input).await?;
-    }
-    w.post_receipt(po_id, line_id, "3").await?;
-    let exact = w
-        .bill(vendor_id, "BILL-ROUND", line_id, "1.5", "0.50")
-        .await?;
-    assert_eq!(exact.match_status.as_deref(), Some("matched"));
-    let over = w
-        .bill(vendor_id, "BILL-CENT", line_id, "1.5", "0.51")
-        .await?;
-    assert_eq!(over.match_status.as_deref(), Some("held"));
-    let held = &over.match_events.last().unwrap().lines[0].exceptions;
-    assert!(
-        held.len() == 1 && held[0].code == "price_differs",
-        "{held:?}"
-    );
-    println!("PASS 1.5 at 0.33 billed 0.50 matches; 0.51 is held: {held:?}");
+    w.rounding(supplier_id, vendor_id, account("1000")).await?;
     w.billing_history(supplier_id, vendor_id).await?;
     w.choosing(supplier_id, vendor_id, stranger).await?;
     w.finance_first(stranger, vendor_id).await?;
