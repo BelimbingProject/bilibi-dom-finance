@@ -1374,6 +1374,76 @@ async fn main() -> Outcome<()> {
         );
     }
 
+    ledger
+        .lock_period(db, &manager, COMPANY, jan_period.id, None)
+        .await?;
+    assert_eq!(
+        deliver_event(
+            db,
+            wip_sub,
+            &sys_scope,
+            20,
+            WIP_COST_POSTED_EVENT,
+            &format!("production_order:{COMPANY}:404"),
+            "wip_relief:12",
+            wip_relief_payload(
+                COMPANY,
+                12,
+                404,
+                "JOB-LOCKED-04",
+                "cost_adjustment",
+                "-25.00",
+                "25.00",
+                "MYR",
+                "2026-01-20",
+                "2026-01",
+                None,
+                None,
+                None,
+                None,
+            ),
+        )
+        .await?,
+        1
+    );
+    let march_input = json!({"company_id": COMPANY, "period": "2026-03"});
+    let march_review = preview_write_operation(
+        db,
+        services,
+        &manager,
+        "finance.ledger.inventory.post",
+        &march_input,
+    )
+    .await?;
+    assert_eq!(march_review["valid"], true, "{march_review}");
+    let redirected = ledger
+        .post_inventory_events(db, &manager, COMPANY, Some("2026-03"))
+        .await?;
+    assert_eq!(redirected.posted_events, 1);
+    assert_eq!(redirected.held_events, 0);
+    assert_eq!(redirected.posted_batches.len(), 1);
+    let batch = &redirected.posted_batches[0];
+    assert_eq!(batch.period, "2026-03");
+    assert_eq!(batch.entry_date, date(2026, 3, 1));
+    assert_eq!(batch.total_credit.amount(), Decimal::from(25));
+    let entry = ledger
+        .get_entry(db, &viewer, COMPANY, batch.entry_id.expect("posted entry"))
+        .await?;
+    assert_eq!(entry.entry_date, date(2026, 3, 1));
+
+    let source = ledger
+        .evidence_page(db, &viewer, COMPANY, "wip_relief_event", None, None)
+        .await?;
+    let movement = source
+        .rows
+        .iter()
+        .find(|row| row["movement_id"] == "wip_relief:12")
+        .expect("locked-month relief evidence");
+    assert_eq!(movement["effective_date"], "2026-01-20");
+    assert_eq!(movement["period"], "2026-01");
+    assert_eq!(movement["status"], "posted");
+    assert_eq!(movement["batch_id"], batch.id);
+
     println!("Custom-job WIP cost relief walkthrough proof passed.");
     Ok(())
 }

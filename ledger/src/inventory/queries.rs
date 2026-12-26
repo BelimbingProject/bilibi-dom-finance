@@ -1,5 +1,6 @@
 //! Bounded queries for staged inventory and custom-job WIP relief events,
 //! posting batches, batch lines, and unmapped/held summaries.
+use super::classify::RELIEF_REDIRECTS_CTE;
 use super::{
     valid_period_str, wip_relief, HeldSummary, InventoryAccountRole, InventoryBatch,
     InventoryBatchDetail, InventoryBatchLine, InventoryCounterpartRole, InventoryEventQuery,
@@ -716,20 +717,32 @@ pub(crate) async fn require_closed_periods_posted(
         .collect();
     if let Some(row) = client
         .query_opt(
-            "SELECT period, count(*) AS unposted
-             FROM (
-               SELECT period FROM finance_ledger_inventory_events
-               WHERE tenant_id = $1 AND company_id = $2 AND status <> 'posted'
-                 AND period = ANY($3::text[])
-               UNION ALL
-               SELECT period FROM finance_ledger_wip_relief_events
-               WHERE tenant_id = $1 AND company_id = $2 AND status <> 'posted'
-                 AND period = ANY($3::text[])
-             ) events
-             GROUP BY period
-             ORDER BY period
-             LIMIT 1",
-            &[&tenant, &company_id, &closed],
+            &format!(
+                "{RELIEF_REDIRECTS_CTE}
+                 SELECT period, count(*) AS unposted
+                 FROM (
+                   SELECT period FROM finance_ledger_inventory_events
+                   WHERE tenant_id = $1 AND company_id = $2 AND status <> 'posted'
+                     AND period = ANY($3::text[])
+                   UNION ALL
+                   SELECT w.period FROM finance_ledger_wip_relief_events w
+                   LEFT JOIN relief_redirects r ON w.effective_date BETWEEN r.start_date AND r.end_date
+                   WHERE w.tenant_id = $1 AND w.company_id = $2 AND w.status <> 'posted'
+                     AND w.period = ANY($3::text[])
+                     AND (r.redirect_date IS NULL
+                          OR r.redirect_date NOT BETWEEN $4::text::date AND $5::text::date)
+                 ) events
+                 GROUP BY period
+                 ORDER BY period
+                 LIMIT 1"
+            ),
+            &[
+                &tenant,
+                &company_id,
+                &closed,
+                &year.start_date.to_string(),
+                &year.end_date.to_string(),
+            ],
         )
         .await?
     {

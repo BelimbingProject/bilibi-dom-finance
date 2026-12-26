@@ -1,6 +1,9 @@
 //! Transactional GL posting of classified, summarised inventory batches.
 use super::{
-    classify::{query_summary_lines, PostingContext, SummaryLineRow, CLASSIFY_CTE},
+    classify::{
+        query_summary_lines, PostingContext, SummaryLineRow, CLASSIFY_CTE, RELIEF_REDIRECTS_CTE,
+        STAGED_EVENTS_CTE,
+    },
     queries, InventoryPostResult, OWNER_MODULE,
 };
 use crate::{
@@ -113,7 +116,7 @@ async fn post_with_book_on(
 
     let (held_events, need_hold_update): (i64, i64) = {
         let count_sql = format!(
-            "{CLASSIFY_CTE}
+            "{RELIEF_REDIRECTS_CTE}, {STAGED_EVENTS_CTE}, {CLASSIFY_CTE}
              SELECT
                count(*) FILTER (WHERE classified.new_hold_code IS NOT NULL)::bigint AS total_held,
                count(*) FILTER (
@@ -163,7 +166,7 @@ async fn post_with_book_on(
         tx.mutate(move |sql| {
             Box::pin(async move {
                 let hold_sql = format!(
-                    "{CLASSIFY_CTE},
+                    "{RELIEF_REDIRECTS_CTE}, {STAGED_EVENTS_CTE}, {CLASSIFY_CTE},
                      upd_inv AS (
                        UPDATE finance_ledger_inventory_events e
                        SET status = 'held',
@@ -508,7 +511,7 @@ async fn post_with_book_on(
                     }
 
                     let link_sql = format!(
-                        "{CLASSIFY_CTE},
+                        "{RELIEF_REDIRECTS_CTE}, {STAGED_EVENTS_CTE}, {CLASSIFY_CTE},
                          linked AS (
                            SELECT
                              c.source_kind,
