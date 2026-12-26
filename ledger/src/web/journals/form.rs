@@ -15,6 +15,7 @@ impl Draft {
         currencies: &view::CurrencyOptions,
         rate_types: &[RateTypeOption],
         dimensions: &[DimensionOffer],
+        rule: &std::result::Result<view::SubmissionRule, String>,
     ) -> Result<Html> {
         let errors = |name: &str| -> Vec<String> {
             self.refusal
@@ -49,12 +50,26 @@ impl Draft {
         if !self.notice.is_empty() {
             messages.push(self.notice.clone());
         }
+        if let Err(rule_error) = rule {
+            messages.push(rule_error.clone());
+        }
         if !messages.is_empty() {
             body.push(&render(Alert {
                 id: "ledger-journal-notice",
                 kind: StatusKind::Error,
                 class: "mb-3",
                 body: Html::text(&messages.join(" ")),
+            })?);
+        }
+        let awaiting_rule = matches!(rule, Ok(r) if !r.requires_approval && !r.can_post_directly);
+        if awaiting_rule {
+            body.push(&render(Alert {
+                id: "ledger-journal-rule-needed",
+                kind: StatusKind::Info,
+                class: "mb-2",
+                body: Html::text(
+                    "Ask an administrator to turn on Manual journals in Approval rules before you submit a journal.",
+                ),
             })?);
         }
         if !self.note.is_empty() {
@@ -387,6 +402,14 @@ impl Draft {
             body: Html::text("Cancel"),
             ..Button::default()
         })?);
+        let requires_approval = rule.as_ref().is_ok_and(|r| r.requires_approval);
+        let blocked = rule.is_err() || awaiting_rule;
+        let (working, submit_label) = match (self.replaces.is_some(), requires_approval) {
+            (true, true) => ("Submitting…", "Submit correction"),
+            (true, false) => ("Posting…", "Post correction"),
+            (false, true) => ("Submitting…", "Submit for approval"),
+            (false, false) => ("Posting…", "Post journal"),
+        };
         actions.push(&render(Button {
             id: "ledger-journal-submit",
             button_type: "button",
@@ -396,12 +419,9 @@ impl Draft {
                 "submit_journal"
             },
             variant: ButtonVariant::Primary,
-            working: "Submitting…",
-            body: Html::text(if self.replaces.is_some() {
-                "Submit correction"
-            } else {
-                "Submit for approval"
-            }),
+            disabled: blocked,
+            working,
+            body: Html::text(submit_label),
             ..Button::default()
         })?);
         render(Form {

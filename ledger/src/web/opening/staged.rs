@@ -4,7 +4,7 @@
 //! every batch together. The page only calls the staged-opening contracts, the
 //! same ones an agent calls (`opening_stages`, `opening_stage_operations`).
 use super::{Opening, Stage};
-use crate::web::{dialog_actions, error_text, render, Failure, Read, Refusal, Review};
+use crate::web::{dialog_actions, error_text, render, view, Failure, Read, Refusal, Review};
 use askama::Template;
 use bilibi_database::Result;
 use bilibi_datetime::DisplayContext;
@@ -273,6 +273,7 @@ impl Opening {
         &mut self,
         stage: Stage,
         can_submit: bool,
+        rule: &std::result::Result<view::SubmissionRule, String>,
         display: &DisplayContext,
     ) -> Result<Html> {
         let editable = can_submit && matches!(stage, Stage::Open | Stage::Correcting);
@@ -289,7 +290,7 @@ impl Opening {
             body.push(&self.batch_form()?);
         }
         if !self.batches.sources.is_empty() {
-            body.push(&self.sources_table(editable, display)?);
+            body.push(&self.sources_table(editable, rule, display)?);
         }
         let mut html = render(Card {
             id: "opening-staged",
@@ -411,7 +412,14 @@ impl Opening {
         Ok(html)
     }
 
-    fn sources_table(&mut self, editable: bool, display: &DisplayContext) -> Result<Html> {
+    fn sources_table(
+        &mut self,
+        editable: bool,
+        rule: &std::result::Result<view::SubmissionRule, String>,
+        display: &DisplayContext,
+    ) -> Result<Html> {
+        let requires_approval = rule.as_ref().is_ok_and(|r| r.requires_approval);
+        let can_act = matches!(rule, Ok(r) if r.requires_approval || r.can_post_directly);
         let mut rows = Vec::new();
         for source in &self.batches.sources {
             let (kind, status, detail) = match (source.state.as_str(), source.complete) {
@@ -425,10 +433,15 @@ impl Opening {
                     "Discarded",
                     "Discarded; its batches stay on record.".to_owned(),
                 ),
-                (_, true) => (
+                (_, true) if requires_approval => (
                     BadgeKind::Warning,
                     "Staged",
                     "Review it, then submit it for approval.".to_owned(),
+                ),
+                (_, true) => (
+                    BadgeKind::Warning,
+                    "Staged",
+                    "Review it, then post it.".to_owned(),
                 ),
                 _ => (
                     BadgeKind::Danger,
@@ -464,9 +477,13 @@ impl Opening {
                     name: "reference",
                     value: &source.source_reference,
                     variant: ButtonVariant::Primary,
-                    disabled: !source.complete,
+                    disabled: !source.complete || !can_act,
                     working: "Checking…",
-                    body: Html::text("Review and submit"),
+                    body: Html::text(if requires_approval {
+                        "Review and submit"
+                    } else {
+                        "Review and post"
+                    }),
                     ..Button::default()
                 })?);
             }

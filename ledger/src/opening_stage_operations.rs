@@ -81,6 +81,7 @@ impl Write {
         client: &dyn OperationClient,
         scope: &Scope,
         input: &Value,
+        tx: Option<&tokio_postgres::Transaction<'_>>,
     ) -> Result<Value> {
         let company = company(scope, input)?;
         authorize_on(client, scope, company, SUBMIT_JOURNALS).await?;
@@ -91,9 +92,19 @@ impl Write {
                     .review
             }
             Self::Submit => {
-                stages::prepare_submit(client, scope, company, text(input, "source_reference")?)
-                    .await?
-                    .review
+                let mut review = stages::prepare_submit(
+                    client,
+                    scope,
+                    company,
+                    text(input, "source_reference")?,
+                )
+                .await?
+                .review;
+                let sql = tx
+                    .or_else(|| client.transaction())
+                    .ok_or(bilibi_database::Error::Internal)?;
+                crate::opening::apply_submission_policy(sql, scope, company, &mut review).await?;
+                review
             }
             Self::Discard => {
                 stages::prepare_discard(
@@ -106,7 +117,13 @@ impl Write {
                 .await?
             }
         };
-        Ok(json!({"action": self.consequence(), "company_id": company, "changes": changes}))
+        let action = match self {
+            Self::Submit if changes["posts"] == true => {
+                "Post every staged batch as one opening journal directly under your name. Identical retries return the recorded journal."
+            }
+            _ => self.consequence(),
+        };
+        Ok(json!({"action": action, "company_id": company, "changes": changes}))
     }
 }
 
@@ -122,10 +139,13 @@ impl WriteHandler for Write {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let review = self.review(client, scope, input).await.map_err(invalid)?;
+            let review = self
+                .review(client, scope, input, None)
+                .await
+                .map_err(invalid)?;
             fence(
                 client,
-                &json!({"action":self.consequence(),"input":input,"review":review}),
+                &json!({"action":review["action"],"input":input,"review":review}),
                 false,
             )
             .await?;
@@ -144,10 +164,13 @@ impl WriteHandler for Write {
             join(tx, scope, company, SUBMIT_JOURNALS)
                 .await
                 .map_err(invalid)?;
-            let review = self.review(tx.sql(), scope, input).await.map_err(invalid)?;
+            let review = self
+                .review(tx.sql(), scope, input, Some(tx.sql()))
+                .await
+                .map_err(invalid)?;
             fence(
                 tx.sql(),
-                &json!({"action":self.consequence(),"input":input,"review":review}),
+                &json!({"action":review["action"],"input":input,"review":review}),
                 true,
             )
             .await?;
@@ -262,7 +285,7 @@ inventory::submit! { Contribution::new(DEFINITIONS,"finance/ledger.opening-stage
     operations:&[
         Operation {key:"finance.ledger.opening_balances.stages",title:"Read staged opening balances",summary:"Read the staged opening sources of a company: batches staged, rows, whether every batch from 1 to the last is present, and whether the source is still staging, was submitted as a journal or was discarded.",keywords:&["conversion","opening balances","staged"],capability:VIEW,input:stages_schema,output,handler:Handler::Read(&Stages),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.ledger.opening_balances.stage",title:"Stage opening balances",summary:"Retain one batch (up to 500 rows) of a long opening trial balance; up to 20 batches make 10,000 rows. Rows may carry dimension values in dimension:<code> columns. Each row is checked as it arrives; the whole source is checked when you submit. Nothing posts.",keywords:&["conversion","opening balances","CSV","staged","dimension"],capability:SUBMIT_JOURNALS,input:stage_schema,output,handler:Handler::SafeWrite(&Write::Stage),channels:Channels::Every,step_up:&[]},
-        Operation {key:"finance.ledger.opening_balances.submit_staged",title:"Submit staged opening balances",summary:"Check every staged batch as one source (balanced, accounts active, dimension values active and allowed by the account rules) and submit it as one opening journal for approval. You must have staged every batch yourself. Identical retries return the recorded journal.",keywords:&["conversion","opening balances","staged"],capability:SUBMIT_JOURNALS,input:submit_schema,output,handler:Handler::SafeWrite(&Write::Submit),channels:Channels::Every,step_up:&[]},
+        Operation {key:"finance.ledger.opening_balances.submit_staged",title:"Submit or post staged opening balances",summary:"Check every staged batch together and post the opening journal directly, or send it for approval when a Manual journals rule is published.",keywords:&["conversion","opening balances","staged"],capability:SUBMIT_JOURNALS,input:submit_schema,output,handler:Handler::SafeWrite(&Write::Submit),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.ledger.opening_balances.discard",title:"Discard staged opening balances",summary:"Retire a staged source that was not submitted. Its batches stay as evidence and its source reference is not reused.",keywords:&["conversion","opening balances","staged"],capability:SUBMIT_JOURNALS,input:discard_schema,output,handler:Handler::SafeWrite(&Write::Discard),channels:Channels::Every,step_up:&[]},
     ],
     guides:&[bilibi_agent_api::Guide {key:"finance.ledger.opening_stages",title:"Staged opening balances",summary:"Stage a long or dimension-split opening trial balance in batches, check it as a whole and submit one opening journal.",keywords:&["conversion","opening balances","staged","dimension"],capability:VIEW,body:include_str!("../opening-stages-guide.md")}],

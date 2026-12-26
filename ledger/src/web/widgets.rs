@@ -244,3 +244,35 @@ pub(crate) fn event_type(event: &Value) -> Result<&str> {
         .and_then(Value::as_str)
         .ok_or(Error::Invalid)
 }
+
+impl super::Pages {
+    /// Whether new manual and opening journals require Workflow approval or
+    /// post directly under the signed-in person's name. A failed lookup fails
+    /// closed with a plain message instead of assuming approval is off.
+    pub(crate) async fn submission_rule(
+        &self,
+        db: &mut bilibi_database::Db,
+        scope: &bilibi_tenancy::Scope,
+    ) -> Result<std::result::Result<view::SubmissionRule, String>> {
+        Ok(
+            match self
+                .read(
+                    db,
+                    scope,
+                    "finance.ledger.journal.submission",
+                    serde_json::json!({}),
+                )
+                .await?
+            {
+                super::Read::Found(value) => view::parse(value).ok_or_else(|| {
+                    "Check this company's Manual journals approval rule before continuing.".into()
+                }),
+                super::Read::Refused(message) if !message.is_empty() => Err(message),
+                super::Read::Denied => Err(super::denied()),
+                _ => Err(
+                    "Check this company's Manual journals approval rule before continuing.".into(),
+                ),
+            },
+        )
+    }
+}

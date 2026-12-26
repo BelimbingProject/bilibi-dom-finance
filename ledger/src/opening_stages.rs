@@ -370,7 +370,7 @@ pub(crate) async fn resolve(
         if (row.get::<_, i64>(1), row.get::<_, Option<i64>>(2)) != actor {
             return Err(refused(
                 "source_reference",
-                "has batches staged by someone else; the person who submits stages every batch, so a different person can approve it independently",
+                "has batches staged by someone else; the person who submits stages every batch",
             ));
         }
         let csv: String = row.get(0);

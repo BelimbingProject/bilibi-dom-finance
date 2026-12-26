@@ -36,7 +36,7 @@ pub(crate) async fn list(
           CASE WHEN EXISTS (SELECT 1 FROM finance_ledger_entries r WHERE r.tenant_id=e.tenant_id AND r.company_id=e.company_id AND r.reverses_entry_id=e.id) THEN 'reversed' \
                WHEN e.reverses_entry_id IS NOT NULL THEN 'reversal' ELSE 'posted' END AS status, \
           (SELECT COALESCE(sum(l.debit),0) FROM finance_ledger_entry_lines l WHERE l.tenant_id=e.tenant_id AND l.company_id=e.company_id AND l.entry_id=e.id) AS amount, \
-          (SELECT a.journal_number FROM finance_ledger_journal_events v JOIN finance_ledger_journals a ON a.id=v.journal_id AND a.tenant_id=v.tenant_id AND a.company_id=v.company_id WHERE v.entry_id=e.id AND v.tenant_id=e.tenant_id AND v.company_id=e.company_id) AS request, \
+          (SELECT a.journal_number FROM finance_ledger_journal_events v JOIN finance_ledger_journals a ON a.id=v.journal_id AND a.tenant_id=v.tenant_id AND a.company_id=v.company_id WHERE v.entry_id=e.id AND v.tenant_id=e.tenant_id AND v.company_id=e.company_id AND v.event='approved') AS request, \
           CASE WHEN {NOT_CLOSING} THEN CAST(e.posted_at AS date) - e.entry_date ELSE NULL::integer END AS recorded_days, \
           EXISTS (SELECT 1 FROM finance_ledger_late_recording_reviews r WHERE r.tenant_id=e.tenant_id AND r.company_id=e.company_id AND r.entry_id=e.id) AS reviewed \
          FROM finance_ledger_entries e WHERE e.tenant_id=$1 AND e.company_id=$2 \
@@ -48,7 +48,7 @@ pub(crate) async fn list(
           (SELECT COALESCE(sum(l.debit),0) FROM finance_ledger_journal_lines l WHERE l.tenant_id=j.tenant_id AND l.company_id=j.company_id AND l.journal_id=j.id), \
           j.journal_number, NULL::integer, NULL::boolean \
          FROM finance_ledger_journals j LEFT JOIN finance_ledger_journal_events ev ON ev.journal_id=j.id AND ev.tenant_id=j.tenant_id AND ev.company_id=j.company_id \
-         WHERE j.tenant_id=$1 AND j.company_id=$2 AND COALESCE(ev.event,'submitted') <> 'approved' \
+         WHERE j.tenant_id=$1 AND j.company_id=$2 AND COALESCE(ev.event,'submitted') NOT IN ('approved','posted') \
           AND $10::bigint IS NULL \
           AND ($9::bigint IS NULL OR EXISTS (SELECT 1 FROM finance_ledger_journal_lines l WHERE l.tenant_id=j.tenant_id AND l.company_id=j.company_id AND l.journal_id=j.id AND l.account_id=$9)) \
          ) SELECT id,kind,to_char(stamp,'YYYY-MM-DD\"T\"HH24:MI:SS.US'),number,entry_date::text,description,source,status,amount,request,recorded_days,reviewed \

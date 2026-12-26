@@ -42,6 +42,53 @@ const FROM: &str = "FROM finance_ledger_journals j \
      LEFT JOIN finance_ledger_journals rj ON rj.id = r.replaced_journal_id AND rj.company_id = j.company_id \
      LEFT JOIN finance_ledger_journals bj ON bj.id = b.journal_id AND bj.company_id = j.company_id";
 
+/// Inserts the journal and its lines, and when `direct_entry` is supplied,
+/// appends its immediate `posted` event in the same transaction.
+pub(crate) async fn insert_with_direct_entry(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    company_id: i64,
+    currency_code: &str,
+    submitter: (i64, Option<i64>),
+    valid: &ValidEntry,
+    direct_post: bool,
+) -> Result<(Journal, Vec<Change>)> {
+    let (journal, mut changes) =
+        insert(client, tenant, company_id, currency_code, submitter, valid).await?;
+    if !direct_post {
+        return Ok((journal, changes));
+    }
+    let posted = crate::entries::insert(
+        client,
+        tenant,
+        company_id,
+        currency_code,
+        submitter.0,
+        submitter.1,
+        valid,
+    )
+    .await?;
+    let entry_id = posted.entry.id;
+    changes.extend(crate::entry_changes(posted));
+    changes.push(
+        decide(
+            client,
+            tenant,
+            company_id,
+            journal.id,
+            submitter,
+            JournalStatus::Posted,
+            None,
+            Some(entry_id),
+        )
+        .await?,
+    );
+    let done = find(client, tenant, company_id, journal.id)
+        .await?
+        .ok_or(bilibi_database::Error::Internal)?;
+    Ok((done, changes))
+}
+
 /// Inserts the journal and its lines; the database numbers and stamps it.
 pub(crate) async fn insert(
     client: &(impl GenericClient + Sync),

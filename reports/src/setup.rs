@@ -413,7 +413,7 @@ impl Reports {
                 use bilibi_finance_ledger::JournalStatus;
                 let (state, status) = match (opening.status, opening.reversed_by_entry_id) {
                     (_, Some(_)) => (SetupState::Incomplete, "was posted and has been reversed"),
-                    (JournalStatus::Approved, _) => (SetupState::SetUp, "is posted"),
+                    (JournalStatus::Approved | JournalStatus::Posted, _) => (SetupState::SetUp, "is posted"),
                     (JournalStatus::Submitted, _) => (SetupState::Incomplete, "is awaiting approval"),
                     (JournalStatus::Rejected, _) => (SetupState::Incomplete, "was rejected"),
                     (JournalStatus::Withdrawn, _) => (SetupState::Incomplete, "was withdrawn"),

@@ -41,15 +41,67 @@ const LATER: [Later; 3] = [
 ];
 
 impl Opening {
-    pub(super) fn checklist(&mut self, stage: Stage, progress: Option<&Progress>) -> Result<Html> {
+    pub(super) fn checklist(
+        &mut self,
+        stage: Stage,
+        progress: Option<&Progress>,
+        requires_approval: bool,
+    ) -> Result<Html> {
         let mut rows = Vec::new();
         let (kind, status, detail) = match (stage, progress) {
-            (Stage::Posted, Some(p)) => (BadgeKind::Success, "Posted", format!("Journal #{} is approved and posted.", p.journal_number)),
-            (Stage::Waiting | Stage::Correcting, Some(p)) => (BadgeKind::Warning, "Waiting for approval", format!("Journal #{} waits for another person to approve it. Nothing posts until then.", p.journal_number)),
-            (Stage::Reversed, Some(p)) => (BadgeKind::Warning, "Reversed", format!("Journal #{} was posted and then reversed. Correct the balances with a manual journal.", p.journal_number)),
-            (Stage::Open, Some(p)) if p.status == "rejected" => (BadgeKind::Danger, "Rejected", format!("Journal #{} was rejected. Its balances are filled in below: correct them and submit again.", p.journal_number)),
-            (Stage::Open, Some(p)) => (BadgeKind::Neutral, "Withdrawn", format!("Journal #{} was withdrawn. Its balances are filled in below: correct them and submit again.", p.journal_number)),
-            _ => (BadgeKind::Neutral, "Not started", "Fill in each account's opening balance below, then submit them for approval.".to_owned()),
+            (Stage::Posted, Some(p)) if p.status == "posted" => (
+                BadgeKind::Success,
+                "Posted",
+                format!("Journal #{} is posted.", p.journal_number),
+            ),
+            (Stage::Posted, Some(p)) => (
+                BadgeKind::Success,
+                "Posted",
+                format!("Journal #{} is approved and posted.", p.journal_number),
+            ),
+            (Stage::Waiting | Stage::Correcting, Some(p)) => (
+                BadgeKind::Warning,
+                "Waiting for approval",
+                format!(
+                    "Journal #{} waits for another person to approve it. Nothing posts until then.",
+                    p.journal_number
+                ),
+            ),
+            (Stage::Reversed, Some(p)) => (
+                BadgeKind::Warning,
+                "Reversed",
+                format!(
+                    "Journal #{} was posted and then reversed. Correct the balances with a manual journal.",
+                    p.journal_number
+                ),
+            ),
+            (Stage::Open, Some(p)) if p.status == "rejected" => (
+                BadgeKind::Danger,
+                "Rejected",
+                format!(
+                    "Journal #{} was rejected. Its balances are filled in below: correct them and submit again.",
+                    p.journal_number
+                ),
+            ),
+            (Stage::Open, Some(p)) => (
+                BadgeKind::Neutral,
+                "Withdrawn",
+                format!(
+                    "Journal #{} was withdrawn. Its balances are filled in below: correct them and submit again.",
+                    p.journal_number
+                ),
+            ),
+            _ if requires_approval => (
+                BadgeKind::Neutral,
+                "Not started",
+                "Fill in each account's opening balance below, then submit them for approval."
+                    .to_owned(),
+            ),
+            _ => (
+                BadgeKind::Neutral,
+                "Not started",
+                "Fill in each account's opening balance below, then post them.".to_owned(),
+            ),
         };
         let journal_link = match (stage, progress) {
             (Stage::Open, _) | (_, None) => None,
@@ -93,7 +145,11 @@ impl Opening {
                 (false, None) => (
                     BadgeKind::Neutral,
                     "Waiting",
-                    "After the balances are approved.".to_owned(),
+                    if requires_approval || matches!(stage, Stage::Waiting | Stage::Correcting) {
+                        "After the balances are approved.".to_owned()
+                    } else {
+                        "After the balances are posted.".to_owned()
+                    },
                     false,
                 ),
             };
@@ -124,8 +180,7 @@ impl Opening {
         let mut card = render(SectionHeading {
             id: "opening-steps-heading",
             title: "Steps",
-            description:
-                "Approve account balances first, then add unpaid invoices, bills and assets.",
+            description: "Post account balances first, then add unpaid invoices, bills and assets.",
             class: "p-5 pb-0",
             ..SectionHeading::default()
         })?;

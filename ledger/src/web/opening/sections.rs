@@ -25,16 +25,39 @@ impl Opening {
         accounts: &[view::Account],
         units: MinorUnits,
         can_submit: bool,
+        rule: &std::result::Result<view::SubmissionRule, String>,
         display: &DisplayContext,
     ) -> Result<Html> {
         let editable = can_submit && matches!(stage, Stage::Open | Stage::Correcting);
+        let requires_approval = rule.as_ref().is_ok_and(|r| r.requires_approval);
+        let awaiting_rule = matches!(rule, Ok(r) if !r.requires_approval && !r.can_post_directly);
+        let blocked = rule.is_err() || awaiting_rule;
         let mut body = Html::EMPTY;
         let (title, description) = match stage {
-            Stage::Correcting => ("Correct the account balances", "Submitting withdraws your waiting journal, so it can never post, and this correction takes its place. It needs its own approval."),
-            Stage::Open if editable => ("Account balances", "Each account's balance on the day before the conversion date, from the closing trial balance of the system you used before. Type them in or paste them from a spreadsheet."),
-            Stage::Open => ("Account balances", "Entering opening balances needs permission to submit journals."),
-            Stage::Waiting => ("Account balances", "The balances in the journal waiting for approval."),
-            Stage::Posted | Stage::Reversed => ("Account balances", "The balances the opening journal posted."),
+            Stage::Correcting if requires_approval => (
+                "Correct the account balances",
+                "Withdraws your waiting journal and sends this correction for approval.",
+            ),
+            Stage::Correcting => (
+                "Correct the account balances",
+                "Withdraws your waiting journal and posts this correction in its place.",
+            ),
+            Stage::Open if editable => (
+                "Account balances",
+                "Each account's balance on the day before the conversion date, from the closing trial balance of the system you used before. Type them in or paste them from a spreadsheet.",
+            ),
+            Stage::Open => (
+                "Account balances",
+                "Entering opening balances needs permission to submit journals.",
+            ),
+            Stage::Waiting => (
+                "Account balances",
+                "The balances in the journal waiting for approval.",
+            ),
+            Stage::Posted | Stage::Reversed => (
+                "Account balances",
+                "The balances the opening journal posted.",
+            ),
         };
         body.push(&render(SectionHeading {
             id: "opening-balances-heading",
@@ -43,6 +66,23 @@ impl Opening {
             ..SectionHeading::default()
         })?);
         if editable {
+            if let Err(rule_error) = rule {
+                body.push(&render(Alert {
+                    id: "opening-rule-error",
+                    kind: StatusKind::Error,
+                    class: "mt-2",
+                    body: Html::text(rule_error),
+                })?);
+            } else if awaiting_rule {
+                body.push(&render(Alert {
+                    id: "opening-rule-needed",
+                    kind: StatusKind::Info,
+                    class: "mt-2",
+                    body: Html::text(
+                        "Ask an administrator to turn on Manual journals in Approval rules before you submit opening balances.",
+                    ),
+                })?);
+            }
             body.push(&self.form()?);
             body.push(&self.paste_box(accounts, units)?);
             body.push(&grid_table(
@@ -53,9 +93,9 @@ impl Opening {
                 units,
                 true,
             )?);
-            body.push(&self.totals(accounts, units)?);
+            body.push(&self.totals(accounts, units, requires_approval)?);
             let (debits, credits, readable) = self.draft.totals(accounts, units);
-            let ready = readable && !debits.is_zero() && debits == credits;
+            let ready = readable && !debits.is_zero() && debits == credits && !blocked;
             let mut buttons = render(Button {
                 id: "opening-clear",
                 button_type: "button",
@@ -64,6 +104,12 @@ impl Opening {
                 body: Html::text("Clear amounts"),
                 ..Button::default()
             })?;
+            let preview_label = match (stage == Stage::Correcting, requires_approval) {
+                (true, true) => "Submit correction",
+                (true, false) => "Post correction",
+                (false, true) => "Submit for approval",
+                (false, false) => "Post opening balances",
+            };
             buttons.push(&render(Button {
                 id: "opening-preview",
                 button_type: "button",
@@ -71,11 +117,7 @@ impl Opening {
                 variant: ButtonVariant::Primary,
                 disabled: !ready,
                 working: "Checking…",
-                body: Html::text(if stage == Stage::Correcting {
-                    "Submit correction"
-                } else {
-                    "Submit for approval"
-                }),
+                body: Html::text(preview_label),
                 ..Button::default()
             })?);
             body.push(&actions(buttons)?);
@@ -238,13 +280,19 @@ impl Opening {
         Ok(html)
     }
 
-    pub(super) fn totals(&self, accounts: &[view::Account], units: MinorUnits) -> Result<Html> {
+    pub(super) fn totals(
+        &self,
+        accounts: &[view::Account],
+        units: MinorUnits,
+        requires_approval: bool,
+    ) -> Result<Html> {
         let (debits, credits, readable) = self.draft.totals(accounts, units);
         let difference = debits - credits;
+        let verb = if requires_approval { "submit" } else { "post" };
         let mut text = if !readable {
             "Some amounts are not numbers yet; see the marked cells.".to_owned()
         } else if debits.is_zero() && credits.is_zero() {
-            "No balances yet. Debits and credits must be equal before you can submit.".to_owned()
+            format!("No balances yet. Debits and credits must be equal before you can {verb}.")
         } else if difference.is_zero() {
             format!(
                 "Debits and credits are both {}. They match.",
@@ -252,11 +300,15 @@ impl Opening {
             )
         } else {
             format!(
-                "Debits {}, credits {}. The difference is {} more {}; they must be equal before you can submit.",
+                "Debits {}, credits {}. The difference is {} more {}.",
                 debits.display(units),
                 credits.display(units),
                 difference.abs().display(units),
-                if difference.is_positive() { "in debits" } else { "in credits" },
+                if difference.is_positive() {
+                    "in debits"
+                } else {
+                    "in credits"
+                },
             )
         };
         let left_out = self.draft.left_out(accounts, units);
@@ -356,6 +408,7 @@ impl Opening {
         table.caption = "Balances to submit";
         table.zoom = columns.zoom;
         let existing = !facts["existing_journal"].is_null();
+        let posts = facts["posts"].as_bool() == Some(true);
         let mut body = render(Alert {
             id: "opening-review-summary",
             kind: StatusKind::Info,
@@ -367,6 +420,11 @@ impl Opening {
                 money(&facts["credit"]),
                 if existing {
                     "These balances are already recorded under this source reference, so nothing new is submitted.".to_owned()
+                } else if posts {
+                    match facts["replaces_journal_number"].as_i64() {
+                        Some(number) => format!("Withdraws journal #{number} and posts this correction under your name."),
+                        None => "Posts immediately under your name.".to_owned(),
+                    }
                 } else if let Some(number) = facts["replaces_journal_number"].as_i64() {
                     format!("Journal #{number} is withdrawn and this correction waits for approval in its place. Nothing posts yet.")
                 } else {
@@ -392,24 +450,31 @@ impl Opening {
             body: Html::text("Cancel"),
             ..Button::default()
         })?;
+        let (working, submit_label) = if existing {
+            ("Loading…", "Show the recorded journal")
+        } else if posts {
+            ("Posting…", "Post opening balances")
+        } else {
+            ("Submitting…", "Submit for approval")
+        };
         buttons.push(&render(Button {
             id: "opening-submit",
             button_type: "button",
             event: "submit_opening",
             variant: ButtonVariant::Primary,
-            working: "Submitting…",
-            body: Html::text(if existing {
-                "Show the recorded journal"
-            } else {
-                "Submit for approval"
-            }),
+            working,
+            body: Html::text(submit_label),
             ..Button::default()
         })?);
         body.push(&actions(buttons)?);
         render(Modal {
             id: "opening-review-modal",
-            title: "Submit the opening balances?",
-            description: "Compare each balance with the closing trial balance from the old system before submitting.",
+            title: if posts {
+                "Post the opening balances?"
+            } else {
+                "Submit the opening balances?"
+            },
+            description: "Compare each balance with the closing trial balance from the old system.",
             cancel_event: "cancel_opening",
             width: ModalWidth::Wide,
             body,

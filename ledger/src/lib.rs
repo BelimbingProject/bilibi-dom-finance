@@ -321,7 +321,7 @@ pub enum LedgerError {
         "Someone else must approve this, because you prepared it or acted for the person who did."
     )]
     SamePerson,
-    #[error("Set up manual journal approval rules on Approval rules before submitting a journal.")]
+    #[error("Ask an administrator to turn on Manual journals in Approval rules before you submit a journal for review.")]
     ApprovalNotConfigured,
     #[error("{0}")]
     ApprovalRefused(String),
@@ -1149,13 +1149,15 @@ pub struct ApprovalExceptionQuery {
 pub enum JournalStatus {
     Submitted,
     Approved,
+    Posted,
     Rejected,
     Withdrawn,
 }
 impl JournalStatus {
-    pub const ALL: [JournalStatus; 4] = [
+    pub const ALL: [JournalStatus; 5] = [
         Self::Submitted,
         Self::Approved,
+        Self::Posted,
         Self::Rejected,
         Self::Withdrawn,
     ];
@@ -1163,6 +1165,7 @@ impl JournalStatus {
         match self {
             Self::Submitted => "submitted",
             Self::Approved => "approved",
+            Self::Posted => "posted",
             Self::Rejected => "rejected",
             Self::Withdrawn => "withdrawn",
         }
@@ -2826,13 +2829,12 @@ impl Ledger {
 
     // Manual journals
 
-    /// Submits a manual journal for approval (`finance.ledger.journals.submit`):
+    /// Submits or posts a manual journal (`finance.ledger.journals.submit`):
     /// `entry_date`, `description`, an optional `reference` and `lines`, as
-    /// [`Ledger::post_entry`] takes them. It is checked as an entry would be
-    /// (balanced, active accounts of the company, an open period) and kept,
-    /// numbered per company, with the submitter and the database's time;
-    /// nothing posts until [`Ledger::approve_journal`]. `BookNotOpen` before
-    /// the book is opened.
+    /// [`Ledger::post_entry`] takes them. Checked as an entry (balanced, active
+    /// accounts, open period) and numbered per company; posts directly under the
+    /// submitter when no approval rule is published (`APPROVE_JOURNALS`), or
+    /// waits for [`Ledger::approve_journal`]. `BookNotOpen` before opening.
     pub async fn submit_journal(
         &self,
         db: &mut Db,
@@ -2879,25 +2881,31 @@ impl Ledger {
         )
         .await?
         .map_err(LedgerError::Invalid)?;
-        journal_approvals::submission_policy(tx.sql(), scope, company_id).await?;
+        let requires_approval =
+            journal_approvals::optional_submission_policy(tx.sql(), scope, company_id)
+                .await?
+                .is_some();
         line_currency::mark_used_on(tx, scope, &book.currency_code, &valid).await?;
         let submitter = people(scope);
         let journal = tx
             .mutate(move |sql| {
                 Box::pin(async move {
-                    journals::insert(
+                    journals::insert_with_direct_entry(
                         sql,
                         tenant,
                         company_id,
                         &book.currency_code,
                         submitter,
                         &valid,
+                        !requires_approval,
                     )
                     .await
                 })
             })
             .await?;
-        journal_approvals::submit(tx, scope, company_id, journal.id).await?;
+        if requires_approval {
+            journal_approvals::submit(tx, scope, company_id, journal.id).await?;
+        }
         Ok(journal)
     }
 
@@ -3162,11 +3170,10 @@ impl Ledger {
     }
 
     /// Corrects a submitted journal (`finance.ledger.journals.submit`): withdraws
-    /// it and submits `new` in its place, in one transaction, so a refusal of
-    /// either leaves the journal waiting as it was. The replacement is checked
-    /// and numbered as [`Ledger::submit_journal`] does and names the journal it
-    /// replaces; it needs its own approval, and the withdrawn one can never
-    /// post. The same rules as [`Ledger::withdraw_journal`] apply.
+    /// it and submits `new` in its place in one transaction, so a refusal of
+    /// either leaves the journal waiting as it was. The replacement follows
+    /// [`Ledger::submit_journal`] under the current approval rule, and the
+    /// withdrawn journal can never post. Same rules as [`Ledger::withdraw_journal`].
     pub async fn replace_journal(
         &self,
         db: &mut Db,
