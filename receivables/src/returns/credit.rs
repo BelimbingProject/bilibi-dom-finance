@@ -200,8 +200,8 @@ impl Receivables {
         } else {
             None
         };
+        let codes = store::list(client, store::TAX, tenant, company).await?;
         if counter_invoice.is_none() {
-            let codes = store::list(client, store::TAX, tenant, company).await?;
             for line in &mut lines {
                 let tax_code_id = crate::orders::resolve_event_tax_code(
                     &codes,

@@ -154,8 +154,10 @@ async fn drain_events_and_jobs(
                     "SELECT count(*) FROM base_queue_jobs \
                      WHERE tenant_id=1 AND worker_id IN ('finance/receivables-invoice-delivery',
                         'finance/receivables-counter-sale','finance/receivables-credit-return',
-                        'finance/receivables-commerce-invoice') \
-                       AND state IN ('available','scheduled','executing','retryable')",
+                        'finance/receivables-commerce-invoice','base/events-delivery') \
+                       AND (state IN ('available','scheduled','executing','retryable')
+                            OR (worker_id='finance/receivables-commerce-invoice'
+                                AND state IN ('cancelled','discarded') AND ending IS NULL))",
                     &[],
                 )
                 .await?

@@ -1,9 +1,9 @@
 //! An invoice for the entire order and its deliveries compete under the same company
 //! lock. The view also covers invoices recorded before the conversion arrived.
-use crate::{Result, invalid};
+use crate::{invalid, Result};
 use bilibi_agent_api::OperationClient;
 use bilibi_database::{Change, Error};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use tokio_postgres::Transaction;
 
 pub(super) async fn conversion(

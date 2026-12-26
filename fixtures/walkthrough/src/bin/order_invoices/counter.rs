@@ -22,7 +22,7 @@ pub(super) async fn run(
     addresses
         .create_and_attach(
             db,
-            &admin,
+            admin,
             PartyId::Organisation(OrganisationId::new(1).unwrap()),
             &AddressInput {
                 line1: Some("10 Jalan Export".into()),
@@ -152,13 +152,12 @@ pub(super) async fn run(
         assert_eq!(credit.status, "issued");
         assert_eq!(credit.total.amount(), Decimal::from(106));
         assert_eq!(credit.tax_total.amount(), Decimal::from(6));
-        assert!(
-            ar.get_document(db, manager, 1, id)
-                .await?
-                .outstanding
-                .unwrap()
-                .is_zero()
-        );
+        assert!(ar
+            .get_document(db, manager, 1, id)
+            .await?
+            .outstanding
+            .unwrap()
+            .is_zero());
         let payments = settlement["payment_ids"].as_array().unwrap();
         assert_eq!(payments.len(), 2);
         for (payment, (amount, account)) in payments.iter().zip([(60, cash), (46, bank)]) {
@@ -274,36 +273,41 @@ pub(super) async fn run(
         assert_eq!(linked["invoice"]["document_id"], doc.id);
         println!("PASS one invoice for quotation and delivery, quote first {first}");
         if first {
-            let client = db.get().await?;
-            client.execute(
-                "WITH prior AS (
-                   INSERT INTO finance_receivables_sales_orders
-                     (tenant_id, company_id, order_id, order_number, revision, status, part_count, facts, issue_date)
-                   SELECT tenant_id, company_id, 90001, 'old', 2, 'cancelled', part_count, facts, issue_date
-                   FROM finance_receivables_sales_orders WHERE tenant_id=1 AND company_id=1 AND order_id=$1
-                   RETURNING tenant_id,company_id,order_id
-                 ) INSERT INTO finance_receivables_conversions(tenant_id,company_id,order_id,quotation_id)
-                   SELECT tenant_id,company_id,order_id,$2 FROM prior", &[&id,&q],
-            ).await?;
-            let delivery: i64 = client
-                .query_one(
-                    "SELECT id FROM finance_receivables_sales_deliveries
-                 WHERE tenant_id=1 AND company_id=1 AND order_id=$1",
-                    &[&id],
-                )
-                .await?
-                .get(0);
+            let delivery: i64 = {
+                let client = db.get().await?;
+                client.execute(
+                    "WITH prior AS (
+                       INSERT INTO finance_receivables_sales_orders
+                         (tenant_id, company_id, order_id, order_number, revision, status, part_count, facts, issue_date)
+                       SELECT tenant_id, company_id, copy.id, copy.number, 2, copy.status,
+                              part_count, facts, issue_date
+                       FROM finance_receivables_sales_orders
+                       CROSS JOIN (VALUES (90001, 'old', 'cancelled'),
+                                          (90002, 'replacement', 'confirmed')) copy(id, number, status)
+                       WHERE tenant_id=1 AND company_id=1 AND order_id=$1
+                       RETURNING tenant_id,company_id,order_id
+                     ) INSERT INTO finance_receivables_conversions(tenant_id,company_id,order_id,quotation_id)
+                       SELECT tenant_id,company_id,order_id,$2 FROM prior", &[&id,&q],
+                ).await?;
+                client
+                    .query_one(
+                        "SELECT id FROM finance_receivables_sales_deliveries
+                     WHERE tenant_id=1 AND company_id=1 AND order_id=$1",
+                        &[&id],
+                    )
+                    .await?
+                    .get(0)
+            };
             let credit = ar.create_draft(db,manager,1,&json!({
                 "kind":"credit_note","customer_id":doc.customer_id,"credited_document_id":doc.id,
                 "issue_date":doc.issue_date,"description":"Cancelled sale",
                 "lines":[{"description":"Counter item","quantity":"1","unit_price":"100.00",
                           "tax_code_id":doc.lines[0].tax_code_id}]
             })).await?;
-            assert!(
-                ar.invoice_sales_delivery(db, manager, 1, delivery, None)
-                    .await
-                    .is_err()
-            );
+            assert!(ar
+                .invoice_sales_delivery(db, manager, 1, delivery, None)
+                .await
+                .is_err());
             ar.issue_document(db, manager, 1, credit.id).await?;
             let request = json!({
                 "kind":"invoice", "customer_id":doc.customer_id,
@@ -312,23 +316,23 @@ pub(super) async fn run(
                           "tax_code_id":doc.lines[0].tax_code_id}]
             });
             assert!(ar.create_draft(db, manager, 1, &request).await.is_err());
-            assert!(
-                ar.invoice_sales_delivery(db, manager, 1, delivery, None)
-                    .await
-                    .is_err()
-            );
-            client
+            assert!(ar
+                .invoice_sales_delivery(db, manager, 1, delivery, None)
+                .await
+                .is_err());
+            db.get()
+                .await?
                 .execute(
                     "UPDATE finance_receivables_sales_orders
-                 SET status=CASE WHEN order_id=$1 THEN 'cancelled' ELSE 'confirmed' END
-                 WHERE tenant_id=1 AND company_id=1 AND order_id IN ($1,90001)",
+                     SET status='cancelled'
+                     WHERE tenant_id=1 AND company_id=1 AND order_id=$1",
                     &[&id],
                 )
                 .await?;
             assert!(ar.create_draft(db, manager, 1, &request).await.is_err());
             let mut replacement_request = request;
             replacement_request["source_kind"] = json!("commerce/sales_order");
-            replacement_request["source_id"] = json!(90001);
+            replacement_request["source_id"] = json!(90002);
             let replacement = ar
                 .create_draft(db, manager, 1, &replacement_request)
                 .await?;
@@ -336,13 +340,12 @@ pub(super) async fn run(
             assert_ne!(replacement.id, doc.id);
             assert_eq!(replacement.total, doc.total);
             assert_eq!(replacement.tax_total, doc.tax_total);
-            assert!(
-                ar.create_draft(db, manager, 1, &replacement_request)
-                    .await
-                    .is_err()
-            );
+            assert!(ar
+                .create_draft(db, manager, 1, &replacement_request)
+                .await
+                .is_err());
             let history = ar.sales_orders(db, manager, 1, 0, 100).await?;
-            for (order, invoice) in [(id, doc.id), (90001, replacement.id)] {
+            for (order, invoice) in [(id, doc.id), (90002, replacement.id)] {
                 assert_eq!(
                     history
                         .iter()
@@ -359,7 +362,7 @@ pub(super) async fn run(
     let history = ar.sales_orders(db, manager, 1, 0, 100).await?;
     let datasets = Receivables::evidence_datasets();
     assert_eq!(datasets.len(), 36);
-    for (name, count) in [("setup", 1), ("conversion", 3), ("counter_sale", 2)] {
+    for (name, count) in [("setup", 1), ("conversion", 4), ("counter_sale", 2)] {
         assert!(datasets.contains(&name));
         let page = ar.evidence_page(db, manager, 1, name, None, None).await?;
         assert_eq!(page.rows.len(), count);

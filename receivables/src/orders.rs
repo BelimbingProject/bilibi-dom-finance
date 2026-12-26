@@ -26,8 +26,8 @@ const STATUS: &str = "commerce/sales.order_status_changed";
 const WORKER: &str = "finance/receivables-order-invoices";
 pub(crate) const PRINCIPAL: &str = "finance-receivables-order-invoices";
 pub(crate) const SWEEP_SERVICE: &str = "finance/receivables.order_invoice_sweep";
-/// Predicate over delivery alias `d`: true unless its sales order already has
-/// an active (`draft` or `issued`, not `discarded`) directly linked invoice.
+/// Predicate over delivery alias `d`. Whole-invoice coverage can come from the
+/// order or its quotation. Partial delivery invoices leave other deliveries eligible.
 pub(crate) const ORDER_NOT_INVOICED_SQL: &str = "NOT EXISTS (
     SELECT 1 FROM finance_receivables_sale_invoices i
     WHERE i.tenant_id=d.tenant_id AND i.company_id=d.company_id AND i.order_id=d.order_id AND NOT i.partial)";
@@ -65,9 +65,8 @@ const DIRECT_INVOICE_SQL: &str =
     WHERE tenant_id=$1 AND company_id=$2 AND order_id=$3 AND NOT partial
     GROUP BY document_id LIMIT 2";
 
-/// The active invoice for this order: the Commerce source draft, or the
-/// invoice linked on the order copy. A discarded document is not returned.
-/// Delivery invoices are a separate check.
+/// Whole-invoice coverage can block billing even when the invoice cannot be
+/// reused for this order. Return a document only when the link is unambiguous.
 pub(crate) async fn direct_invoice_id_on(
     client: &dyn OperationClient,
     tenant: i64,
