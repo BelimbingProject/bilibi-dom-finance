@@ -570,8 +570,8 @@ inventory::submit! {
                 },
                 Operation {
                     key: "finance.receivables.sales_return.credit",
-                    title: "Prepare or retry a draft credit note from a sales return",
-                    summary: "Create a draft customer credit note against the original issued invoice for returned quantities at the return prices and currency. Repeating returns the same draft.",
+                    title: "Prepare credit notes from a sales return",
+                    summary: "Prepare one credit note per billed invoice. Repeating returns the first note with all linked document IDs.",
                     keywords: &["prepare", "credit", "note", "draft", "sales", "return", "retry", "commerce"],
                     capability: MANAGE_DOCUMENTS,
                     input: return_credit_input,

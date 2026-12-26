@@ -1,5 +1,6 @@
 //! Finance-owned copies of Commerce `return_received` v1 events and
 //! return-based draft credit note preparation. No publisher dependency.
+mod allocation;
 mod credit;
 
 pub(crate) use credit::CreditReturn;
@@ -62,7 +63,7 @@ const RETURN_PARTS: Table = Table {
     timestamps: false,
 };
 
-/// A copied sales return and its linked draft/issued credit note, or why it is held.
+/// A copied sales return and its linked credit notes, or why it is held.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SalesReturn {
     pub id: i64,
@@ -74,6 +75,9 @@ pub struct SalesReturn {
     pub status: String,
     pub issue_date: String,
     pub document_id: Option<i64>,
+    /// All linked credits, in allocation order.
+    #[serde(default)]
+    pub document_ids: Vec<i64>,
     pub waiting_reason: String,
     #[serde(default)]
     pub currency_code: Option<String>,
@@ -344,6 +348,8 @@ fn handoff_ready_return(changes: &[Change]) -> Option<Handoff> {
 
 const RETURN_SELECT: &str = "SELECT to_jsonb(r) || jsonb_build_object(\
     'currency_code', r.facts->>'currency_code',\
+    'document_ids', ARRAY(SELECT c.document_id FROM finance_receivables_return_credits c \
+        WHERE c.tenant_id=r.tenant_id AND c.company_id=r.company_id AND c.sales_return_id=r.id ORDER BY c.id),\
     'order_status', o.status\
   ) FROM finance_receivables_sales_returns r \
   LEFT JOIN finance_receivables_sales_orders o \

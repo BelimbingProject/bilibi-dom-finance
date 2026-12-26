@@ -170,6 +170,7 @@ async fn main() -> Outcome<()> {
     let grants = services.get::<Grants>("base/authz.grants")?;
     for key in [
         "finance.receivables.documents.issue",
+        "finance.receivables.payments.post",
         "admin.address.view",
         "admin.company.view",
         "admin.company.update",
@@ -1225,8 +1226,47 @@ async fn main() -> Outcome<()> {
         .into_iter()
         .find(|d| d.delivery_id == 2020)
         .expect("copied fitting delivery");
-    ar.invoice_sales_delivery(db, &manager, COMPANY, fitting.id, None)
+    let fitting_draft = ar
+        .invoice_sales_delivery(db, &manager, COMPANY, fitting.id, None)
         .await?;
+    ar.issue_document(db, &manager, COMPANY, fitting_draft.id)
+        .await?;
+    let returned = |id: i64, quantity: &str| {
+        json!({
+            "company_id":COMPANY,"return_id":id,"return_number":format!("SR-{id}"),
+            "revision":1,"status":"received","order_id":1011,"order_number":"SO-PARTS",
+            "order_revision":1,"customer_kind":"company","customer_id":customer_party_id,
+            "currency_code":"MYR","part_index":1,"part_count":1,
+            "lines":[{"line_number":1,"order_line_number":1,"description":"Bracket",
+                "quantity":quantity,"unit_price":"1.25","tax_code":"STANDARD","tax_rate":"6"}]
+        })
+    };
+    deliver(
+        db,
+        returns_sub,
+        &sys,
+        81,
+        "commerce/sales.return_received",
+        "sr:3081:r1:p1",
+        returned(3081, "2"),
+    )
+    .await?;
+    let split = ar
+        .sales_returns(db, &manager, COMPANY, 0, 100)
+        .await?
+        .into_iter()
+        .find(|r| r.return_id == 3081)
+        .unwrap()
+        .id;
+    for choice in [None, Some(fitting_draft.id), Some(issued.id)] {
+        let result = ar
+            .credit_sales_return(db, &manager, COMPANY, split, None, choice)
+            .await;
+        assert!(
+            matches!(result, Err(ReceivableError::Invalid(_))),
+            "only the fitting is invoiced"
+        );
+    }
     ar.update_tax_code(
         db,
         &manager,
@@ -1236,6 +1276,7 @@ async fn main() -> Outcome<()> {
     )
     .await?;
     let mut taxes = Vec::new();
+    let mut billed = Vec::new();
     for part in 1..=3_i64 {
         deliver(
             db,
@@ -1278,8 +1319,89 @@ async fn main() -> Outcome<()> {
             .await?;
         assert_eq!(draft.subtotal.shown(installed.book.minor_units), "1.25");
         taxes.push(draft.tax_total.shown(installed.book.minor_units));
+        billed.push(ar.issue_document(db, &manager, COMPANY, draft.id).await?);
     }
     assert_eq!(taxes, ["0.08", "0.07", "0.08"]);
+    assert!(
+        matches!(
+            ar.credit_sales_return(db, &manager, COMPANY, split, None, Some(billed[0].id))
+                .await,
+            Err(ReceivableError::Invalid(_))
+        ),
+        "one delivery cannot cover two units"
+    );
+    let first = ar
+        .credit_sales_return(db, &manager, COMPANY, split, None, None)
+        .await?;
+    let ids = first.sales_return.as_ref().unwrap().document_ids.clone();
+    assert_eq!(ids.len(), 2);
+    assert_eq!(ids[0], first.id);
+    let retry = ar
+        .credit_sales_return(db, &manager, COMPANY, split, None, None)
+        .await?;
+    assert_eq!(retry.sales_return.unwrap().document_ids, ids);
+    // The first two invoices are reserved even while both notes are drafts.
+    deliver(
+        db,
+        returns_sub,
+        &sys,
+        82,
+        "commerce/sales.return_received",
+        "sr:3082:r1:p1",
+        returned(3082, "1"),
+    )
+    .await?;
+    let last = ar
+        .sales_returns(db, &manager, COMPANY, 0, 100)
+        .await?
+        .into_iter()
+        .find(|r| r.return_id == 3082)
+        .unwrap()
+        .id;
+    let series = ar.create_series(db,&manager,COMPANY,&json!({"code":"RP","name":"Receipts","kind":"payment","prefix":"RP-","number_width":4})).await?;
+    let payment = ar.record_payment(db,&manager,COMPANY,&json!({
+        "series_id":series.id,"customer_id":billed[2].customer_id,"payment_date":"2026-03-10",
+        "amount":"1.33","deposit_account_id":account("1000"),
+        "allocations":[{"document_id":billed[2].id,"amount":"1.33"}]
+    })).await?;
+    let refusal = ar
+        .credit_sales_return(db, &manager, COMPANY, last, None, None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&refusal, ReceivableError::Invalid(fields) if fields.iter().any(|f|f.message.contains("MYR 1.33") && f.message.contains(billed[2].document_reference.as_ref().unwrap()))),
+        "{refusal:?}"
+    );
+    ar.reverse_payment(
+        db,
+        &manager,
+        COMPANY,
+        payment.id,
+        &json!({"reversal_date":"2026-03-10","reason":"Customer returned the goods"}),
+    )
+    .await?;
+    let third = ar
+        .credit_sales_return(db, &manager, COMPANY, last, None, None)
+        .await?;
+    for (index, id) in [ids[0], ids[1], third.id].into_iter().enumerate() {
+        let credit = ar.issue_document(db, &manager, COMPANY, id).await?;
+        assert_eq!(credit.credited_document_id, Some(billed[index].id));
+        assert_eq!(
+            credit.sales_return.unwrap().id,
+            if index == 2 { last } else { split }
+        );
+        assert_eq!(
+            credit.tax_total.shown(installed.book.minor_units),
+            taxes[index]
+        );
+        assert_eq!(
+            ar.get_document(db, &manager, COMPANY, billed[index].id)
+                .await?
+                .outstanding,
+            Some(bilibi_finance_ledger::Money::ZERO)
+        );
+    }
+    println!("Return split across invoices, retry, paid balance and reversal passed");
     println!("order of 3.75 + 0.23 billed in three deliveries: tax {taxes:?}");
 
     deliver(

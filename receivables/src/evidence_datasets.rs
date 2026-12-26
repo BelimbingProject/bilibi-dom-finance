@@ -113,6 +113,18 @@ pub(super) const DATASETS: &[(&str, &str, &[&str])] = &[
         ],
     ),
     (
+        "return_credit",
+        "finance_receivables_return_credits",
+        &[
+            "id",
+            "tenant_id",
+            "company_id",
+            "sales_return_id",
+            "document_id",
+            "quantities",
+        ],
+    ),
+    (
         "sales_return_part",
         "finance_receivables_sales_return_parts",
         &[
