@@ -102,6 +102,7 @@ impl Line {
             order.unit_price,
             self.typed_quantity()?,
             units,
+            order.credited_balance,
         ))
     }
     /// Puts the order's amount in `amount`, and remembers it did.

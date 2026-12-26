@@ -61,6 +61,7 @@ pub(crate) async fn evaluate(
         .collect();
     let ids: Vec<i64> = lines.iter().filter_map(|l| l.order_line_id).collect();
     let mut billed = billed_quantities(c, tenant, company, &ids, Some(document.id)).await?;
+    let mut credits = credited_balances(c, tenant, company, &ids).await?;
     let mut results = Vec::new();
     for line in lines {
         let (Some(id), Some(quantity)) = (line.order_line_id, line.quantity) else {
@@ -108,7 +109,13 @@ pub(crate) async fn evaluate(
             check_quantities(&mut result, &order);
             // A currency mismatch already says the prices cannot be compared.
             if same_currency {
-                check_price(&mut result, &order, line.amount.amount(), units);
+                check_price(
+                    &mut result,
+                    &order,
+                    line.amount.amount(),
+                    units,
+                    credits.remove(&id),
+                );
             }
         } else {
             exception(
@@ -196,6 +203,7 @@ fn check_price(
     order: &orders::OrderLine,
     billed: Decimal,
     units: MinorUnits,
+    credit: Option<CreditedBalance>,
 ) {
     let ordered = order.unit_price;
     let allowance = allowance(&line.price_tolerance, ordered);
@@ -204,6 +212,7 @@ fn check_price(
         ordered,
         line.billed_quantity,
         units,
+        credit,
     );
     if billed < at(ordered - allowance) || billed > at(ordered + allowance) {
         let detail = format!(
@@ -225,12 +234,78 @@ pub(crate) fn amounts(
     ordered: Decimal,
     quantity: Decimal,
     units: MinorUnits,
+    credit: Option<CreditedBalance>,
 ) -> impl Fn(Decimal) -> Decimal {
     let round = move |amount| bilibi_locale::round_money(amount, u32::from(units.get()));
     let prior = previously.saturating_mul(ordered);
-    let remainder = prior - round(prior);
-    move |price| round(quantity.saturating_mul(price).saturating_add(remainder))
+    let unit = Decimal::new(1, u32::from(units.get()));
+    // A credit may undo the first part instead of the last. Recover only
+    // sub-unit rounding, never a price adjustment on a debit note.
+    let taken = credit
+        .filter(|b| {
+            b.quantity == previously && b.max_difference < unit && (prior - b.amount).abs() < unit
+        })
+        .map_or_else(|| round(prior), |b| b.amount);
+    move |price| round(prior.saturating_add(quantity.saturating_mul(price))).saturating_sub(taken)
 }
+
+/// Only exact matches in the order currency can prove what rounding is
+/// left after a credit. Never absorb a negotiated or approved difference.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub(crate) struct CreditedBalance {
+    quantity: Decimal,
+    amount: Decimal,
+    max_difference: Decimal,
+}
+
+pub(crate) async fn credited_balances(
+    c: &dyn OperationClient,
+    tenant: i64,
+    company: i64,
+    ids: &[i64],
+) -> bilibi_database::Result<BTreeMap<i64, CreditedBalance>> {
+    if ids.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let rows = c.query(
+        "SELECT l.order_line_id,
+                sum(CASE WHEN d.document_type='bill' THEN l.quantity ELSE -l.quantity END),
+                sum(CASE WHEN d.document_type='bill' THEN l.amount ELSE -l.amount END),
+                max(abs(l.amount - l.quantity * o.unit_price))
+         FROM finance_payables_document_lines l
+         JOIN finance_payables_documents d ON d.tenant_id=l.tenant_id AND d.id=l.document_id
+         JOIN finance_payables_order_lines o ON o.tenant_id=l.tenant_id AND o.company_id=l.company_id
+           AND o.order_line_id=l.order_line_id
+         WHERE l.tenant_id=$1 AND l.company_id=$2 AND l.order_line_id=ANY($3)
+           AND d.status='posted' AND o.already_billed_quantity=0
+         GROUP BY l.order_line_id
+         HAVING bool_or(d.document_type='debit_note')
+            AND max(abs(l.amount - l.quantity * o.unit_price)) < 1
+            AND bool_and(d.currency_code=o.currency_code AND (d.document_type='debit_note' OR EXISTS (
+                SELECT 1 FROM finance_payables_match_events e
+                JOIN finance_payables_match_lines m ON m.event_id=e.id AND m.line_number=l.line_number
+                WHERE e.tenant_id=l.tenant_id AND e.company_id=l.company_id AND e.document_id=d.id
+                  AND e.event='posted' AND m.ordered_unit_price=o.unit_price
+                  AND coalesce(m.price_tolerance,0)=0 AND NOT EXISTS (
+                    SELECT 1 FROM finance_payables_match_exceptions x
+                    WHERE x.match_line_id=m.id AND x.code='price_differs'))))",
+        &[&tenant, &company, &ids],
+    ).await?;
+    Ok(rows
+        .iter()
+        .map(|r| {
+            (
+                r.get(0),
+                CreditedBalance {
+                    quantity: r.get(1),
+                    amount: r.get(2),
+                    max_difference: r.get(3),
+                },
+            )
+        })
+        .collect())
+}
+
 /// A tolerance is a percentage of the ordered figure or an amount in its
 /// unit; none means an exact match.
 pub(crate) fn allowance(tolerance: &Option<Tolerance>, base: Decimal) -> Decimal {

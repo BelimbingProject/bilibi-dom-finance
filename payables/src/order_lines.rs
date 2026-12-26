@@ -36,6 +36,7 @@ pub(crate) struct BillableLine {
     pub received_quantity: Decimal,
     /// Billed before the order was entered, plus posted bills less debit notes.
     pub billed_quantity: Decimal,
+    pub credited_balance: Option<matching::CreditedBalance>,
     /// On bills recorded and not posted yet.
     pub waiting_quantity: Decimal,
     pub billing: Billing,
@@ -210,6 +211,8 @@ async fn read(
             ],
         )
         .await?;
+    let ids: Vec<i64> = rows.iter().map(|r| r.get(0)).collect();
+    let credits = matching::credited_balances(c, tenant, company, &ids).await?;
     Ok(rows
         .iter()
         .map(|r| {
@@ -231,6 +234,7 @@ async fn read(
                 ordered_quantity: ordered,
                 received_quantity: received,
                 billed_quantity: billed,
+                credited_balance: credits.get(&r.get::<_, i64>(0)).copied(),
                 waiting_quantity: figure(11),
                 billing: closed.unwrap_or_else(|| match r.get::<_, i32>(13) {
                     0 => Billing::ToBill,

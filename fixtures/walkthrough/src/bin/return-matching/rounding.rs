@@ -110,6 +110,14 @@ impl Walkthrough<'_> {
             .await?;
         assert_eq!(replacement.match_status.as_deref(), Some("matched"));
 
+        // Undo the first half out of order. The remaining bill took 0.49.
+        self.post_debit_note(exact.id, line_id, "DN-FIRST", Decimal::new(15, 1), "0.50")
+            .await?;
+        let first = self
+            .bill(vendor_id, "BILL-FIRST-AGAIN", line_id, "1.5", "0.50")
+            .await?;
+        assert_eq!(first.match_status.as_deref(), Some("matched"));
+
         self.post_receipt(po_id, other, "1.5").await?;
         self.post_receipt(po_id, other, "1.5").await?;
         let whole = self
