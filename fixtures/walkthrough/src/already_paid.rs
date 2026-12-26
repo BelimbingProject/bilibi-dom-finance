@@ -113,7 +113,7 @@ pub async fn prove(db: &mut bilibi_database::Db, ctx: AlreadyPaidContext<'_>) ->
         .payables
         .record_direct_expense(db, ctx.manager, COMPANY, &receipt)
         .await?;
-    upgrade(db, &ctx, receipt, waiting.id).await?;
+    let corrected = upgrade(db, &ctx, receipt, waiting.id).await?;
     ctx.ledger
         .set_duty_separation(
             db,
@@ -172,21 +172,23 @@ pub async fn prove(db: &mut bilibi_database::Db, ctx: AlreadyPaidContext<'_>) ->
             .already_paid
     );
 
-    // The three are the newest payments from the bank, so the New batch form
-    // would list all three first: it offers the 3,000.00 only, where the
-    // unfixed form offered 8,050.00.
+    // The new candidates are the ordinary payment and the expense whose paid
+    // status was explicitly corrected before the upgrade.
     let after = offered(db, &ctx).await?;
     let added: Vec<(i64, Money)> = after
         .iter()
         .filter(|(id, _)| !before.contains(id))
         .copied()
         .collect();
-    assert_eq!(added, vec![(waiting.id, money("3,000.00"))]);
+    assert_eq!(
+        added,
+        vec![(corrected, money("250.00")), (waiting.id, money("3,000.00"))]
+    );
     assert!(!after
         .iter()
         .any(|(id, _)| *id == direct.payment.id || *id == cheque.id));
     println!(
-        "PASS: New batch newly offers payment #{} 3,000.00 only; the 250.00 direct expense (payment #{}) and the 4,800.00 cheque already paid (payment #{}) are left out",
+        "PASS: New batch offers ordinary payment #{} (3,000.00) and the corrected expense (250.00). It excludes paid expense #{} (250.00) and cheque #{} (4,800.00)",
         waiting.payment_number, direct.payment.payment_number, cheque.payment_number
     );
 
@@ -389,7 +391,7 @@ async fn upgrade(
     ctx: &AlreadyPaidContext<'_>,
     mut receipt: NewDirectExpense,
     waiting: i64,
-) -> Outcome<()> {
+) -> Outcome<i64> {
     let p = ctx.payables;
     let mut payments = Vec::new();
     for number in [
@@ -596,5 +598,5 @@ async fn upgrade(
     assert!(available.iter().any(|(id, _)| *id == waiting));
     assert!(!available.iter().any(|(id, _)| payments.contains(id)));
     println!("PASS: legacy expenses excluded before and after batch cancellation, ordinary payment released");
-    Ok(())
+    Ok(corrected.payment.id)
 }
