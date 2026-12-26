@@ -1,7 +1,8 @@
 use crate::{ReceivableError as R, VIEW};
 use bilibi_database::{Db, Error};
-use bilibi_notifications::{TodoFuture, TodoItem, TodoList, TodoSource};
+use bilibi_notifications::{TodoBatch, TodoFuture, TodoItem, TodoQuery, TodoRole, TodoSource};
 use bilibi_tenancy::Scope;
+use std::time::SystemTime;
 
 pub(super) fn reason(error: &R) -> String {
     match error {
@@ -25,36 +26,69 @@ pub(super) fn reason(error: &R) -> String {
     }
 }
 
-/// The bell reads only the selected company, as its current reader.
+/// The bell reads the requested or selected company, as its current reader.
 pub(crate) struct CounterTodos;
 impl TodoSource for CounterTodos {
+    fn key(&self) -> &'static str {
+        super::SALES.kind
+    }
+    fn role(&self) -> TodoRole {
+        TodoRole::Do
+    }
     fn label(&self) -> &'static str {
         "Counter sales"
     }
-    fn read<'a>(&'a self, db: &'a mut Db, scope: &'a Scope) -> TodoFuture<'a> {
+    fn read<'a>(&'a self, db: &'a mut Db, scope: &'a Scope, query: TodoQuery) -> TodoFuture<'a> {
         Box::pin(async move {
-            let Some(company) = scope.current_company().map(|id| id.get()) else {
+            let Some(company) = query
+                .company_id
+                .or_else(|| scope.current_company().map(|id| id.get()))
+            else {
                 return Ok(Default::default());
             };
             let client = db.get().await?;
             match bilibi_company::authorize_work_target(&**client, scope, company, VIEW).await {
                 Ok(_) => {}
                 Err(Error::Unauthorized | Error::Forbidden | Error::NotFound) => {
-                    return Ok(Default::default())
+                    return Err(Error::Forbidden)
                 }
                 Err(e) => return Err(e),
             }
-            let rows=client.query(
-                "SELECT COALESCE(posted->>'order_number',undone->>'order_number',order_id::text),
+            // The event is stored to the company day. Retries move attempted_at.
+            const WAITING: &str = "WITH sales AS (
+                SELECT *, COALESCE(undo_date,sale_date)::timestamp
+                    AT TIME ZONE base_company_zone($1,$2) AS since
+                FROM finance_receivables_counter_sales
+                WHERE tenant_id=$1 AND company_id=$2 AND waiting_reason<>''
+            ), waiting AS (
+                SELECT * FROM sales WHERE $3::timestamptz IS NULL OR since >= $3
+            )";
+            let since = query.since.map(SystemTime::from);
+            if query.counts_only {
+                let count: i64 = client.query_one(
+                    &format!("{WAITING} SELECT count(*) FROM (SELECT 1 FROM waiting LIMIT 100) counted"),
+                    &[&scope.tenant(), &company, &since],
+                ).await?.get(0);
+                return Ok(TodoBatch {
+                    count: count.min(99) as usize,
+                    more: count > 99,
+                    ..Default::default()
+                });
+            }
+            let rows = client
+                .query(
+                    &format!(
+                        "{WAITING}
+                 SELECT COALESCE(posted->>'order_number',undone->>'order_number',order_id::text),
                     waiting_reason,COALESCE(invoice_id,(SELECT min(document_id)
                         FROM finance_receivables_sale_invoices i WHERE i.tenant_id=s.tenant_id
-                        AND i.company_id=s.company_id AND i.order_id=s.order_id))
-                 FROM finance_receivables_counter_sales s
-                 WHERE tenant_id=$1 AND company_id=$2 AND waiting_reason<>''
-                 ORDER BY attempted_at NULLS FIRST,id LIMIT 100",
-                &[&scope.tenant(),&company]).await?;
-            Ok(TodoList {
-                label: self.label().into(),
+                        AND i.company_id=s.company_id AND i.order_id=s.order_id)), id, since
+                 FROM waiting s ORDER BY attempted_at NULLS FIRST,id LIMIT 100"
+                    ),
+                    &[&scope.tenant(), &company, &since],
+                )
+                .await?;
+            Ok(TodoBatch {
                 count: rows.len().min(99),
                 more: rows.len() > 99,
                 items: rows
@@ -71,13 +105,22 @@ impl TodoSource for CounterTodos {
                             }
                             _ => "/finance/receivables/settings".into(),
                         };
-                        TodoItem {
+                        Ok(TodoItem {
                             title: format!("Sale #{number} · {reason}"),
                             url,
-                            overdue: false,
-                        }
+                            record_kind: super::SALES.kind.into(),
+                            record_id: r.get::<_, i64>(3).to_string(),
+                            company_id: Some(company),
+                            reason,
+                            amount: None,
+                            due_at: None,
+                            since: jiff::Timestamp::try_from(r.get::<_, SystemTime>(4))
+                                .map_err(|_| Error::Invalid)?,
+                            next: None,
+                        })
                     })
-                    .collect(),
+                    .collect::<Result<_, Error>>()?,
+                oldest_due: None,
                 see_all: None,
             })
         })
