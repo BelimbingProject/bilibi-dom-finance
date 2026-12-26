@@ -454,8 +454,15 @@ async fn request_id(
     scope: &Scope,
     company: i64,
     journal: i64,
-) -> Result<i64> {
-    Ok(sql.query_opt("SELECT request_id FROM finance_ledger_journal_approvals WHERE tenant_id=$1 AND company_id=$2 AND journal_id=$3",&[&scope.tenant(),&company,&journal]).await?.ok_or(LedgerError::ApprovalNotConfigured)?.get(0))
+) -> Result<Option<i64>> {
+    Ok(sql
+        .query_opt(
+            "SELECT request_id FROM finance_ledger_journal_approvals
+             WHERE tenant_id=$1 AND company_id=$2 AND journal_id=$3",
+            &[&scope.tenant(), &company, &journal],
+        )
+        .await?
+        .map(|row| row.get(0)))
 }
 async fn link(
     tx: &mut MutationTransaction<'_>,
@@ -508,7 +515,14 @@ pub(crate) async fn preview(
     company: i64,
     journal: i64,
 ) -> Result<bilibi_workflow::ApprovalItem> {
-    let request = request_id(sql, scope, company, journal).await?;
+    let request = request_id(sql, scope, company, journal)
+        .await?
+        .ok_or_else(|| {
+            LedgerError::ApprovalRefused(
+                "Ask the submitter to withdraw this journal and submit it again for approval."
+                    .into(),
+            )
+        })?;
     engine()?
         .approval_detail_on(sql, scope, request)
         .await
@@ -572,7 +586,17 @@ pub(crate) async fn recall(
 ) -> Result<()> {
     join(tx, scope, company, SUBMIT_JOURNALS).await?;
     journals::require_withdrawable(tx.sql(), scope, company, journal).await?;
-    let id = request_id(tx.sql(), scope, company, journal).await?;
+    let Some(id) = request_id(tx.sql(), scope, company, journal).await? else {
+        // Journals waiting before migration 012 have no round to recall.
+        return Ledger::apply_journal_withdrawal_on(
+            tx,
+            scope,
+            company,
+            journal,
+            reason.map(str::to_owned),
+        )
+        .await;
+    };
     let request = engine()?
         .approval_history_on(tx.sql(), scope, id, 0, 1)
         .await
