@@ -506,7 +506,7 @@ async fn upgrade(
             .await,
         Err(PayablesError::RejectionUndoBlocked(_))
     ));
-    let unknown: i64 = sql.query_one(
+    let unknown: i64 = db.get().await?.query_one(
         "SELECT id FROM finance_payables_payment_requests
          WHERE company_id=$1 AND reference='OLD-UNKNOWN' AND NOT already_paid AND needs_paid_review",
         &[&COMPANY]
