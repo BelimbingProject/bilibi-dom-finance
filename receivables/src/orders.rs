@@ -26,41 +26,15 @@ const STATUS: &str = "commerce/sales.order_status_changed";
 const WORKER: &str = "finance/receivables-order-invoices";
 pub(crate) const PRINCIPAL: &str = "finance-receivables-order-invoices";
 pub(crate) const SWEEP_SERVICE: &str = "finance/receivables.order_invoice_sweep";
-/// Predicate over delivery alias `d`: true unless its sales order already has
-/// an active (`draft` or `issued`, not `discarded`) directly linked invoice.
-pub(crate) const ORDER_NOT_INVOICED_SQL: &str = "NOT EXISTS (\
-    SELECT 1 FROM finance_receivables_sales_orders ao \
-    JOIN finance_receivables_documents adoc \
-      ON adoc.tenant_id = ao.tenant_id \
-     AND adoc.company_id = ao.company_id \
-     AND adoc.id = ao.document_id \
-    WHERE ao.tenant_id = d.tenant_id \
-      AND ao.company_id = d.company_id \
-      AND ao.order_id = d.order_id \
-      AND adoc.status <> 'discarded'\
-) AND NOT EXISTS (\
-    SELECT 1 FROM finance_receivables_documents src \
-    WHERE src.tenant_id = d.tenant_id \
-      AND src.company_id = d.company_id \
-      AND src.source_kind = 'commerce/sales_order' \
-      AND src.source_id = d.order_id \
-      AND src.status <> 'discarded'\
-)";
+/// Predicate over delivery alias `d`. Whole-invoice coverage can come from the
+/// order or its quotation. Partial delivery invoices leave other deliveries eligible.
+pub(crate) const ORDER_NOT_INVOICED_SQL: &str = "NOT EXISTS (
+    SELECT 1 FROM finance_receivables_sale_invoices i
+    WHERE i.tenant_id=d.tenant_id AND i.company_id=d.company_id AND i.order_id=d.order_id AND NOT i.partial)";
 
-const ORDER_INVOICED_SQL: &str = "SELECT EXISTS(\
-    SELECT 1 FROM finance_receivables_sales_orders o \
-    JOIN finance_receivables_documents doc \
-      ON doc.tenant_id = o.tenant_id \
-     AND doc.company_id = o.company_id \
-     AND doc.id = o.document_id \
-    WHERE o.tenant_id = $1 AND o.company_id = $2 \
-      AND o.order_id = $3 AND doc.status <> 'discarded'\
-) OR EXISTS(\
-    SELECT 1 FROM finance_receivables_documents src \
-    WHERE src.tenant_id = $1 AND src.company_id = $2 \
-      AND src.source_kind = 'commerce/sales_order' \
-      AND src.source_id = $3 AND src.status <> 'discarded'\
-)";
+const ORDER_INVOICED_SQL: &str = "SELECT EXISTS(
+    SELECT 1 FROM finance_receivables_sale_invoices
+    WHERE tenant_id=$1 AND company_id=$2 AND order_id=$3 AND NOT partial)";
 
 const DELIVERY_INVOICED_SQL: &str = "SELECT EXISTS(\
     SELECT 1 FROM finance_receivables_sales_deliveries d \
@@ -86,33 +60,30 @@ pub(crate) async fn order_invoiced_actively(
         .get(0))
 }
 
-const DIRECT_INVOICE_SQL: &str = "SELECT id FROM (\
-    SELECT doc.id FROM finance_receivables_documents doc \
-    WHERE doc.tenant_id = $1 AND doc.company_id = $2 \
-      AND doc.source_kind = 'commerce/sales_order' AND doc.source_id = $3 \
-      AND doc.status <> 'discarded' \
-    UNION \
-    SELECT doc.id FROM finance_receivables_sales_orders o \
-    JOIN finance_receivables_documents doc \
-      ON doc.tenant_id = o.tenant_id AND doc.company_id = o.company_id \
-     AND doc.id = o.document_id \
-    WHERE o.tenant_id = $1 AND o.company_id = $2 AND o.order_id = $3 \
-      AND doc.status <> 'discarded'\
-) taken ORDER BY id LIMIT 1";
+const DIRECT_INVOICE_SQL: &str =
+    "SELECT document_id, bool_or(matches_order) FROM finance_receivables_sale_invoices
+    WHERE tenant_id=$1 AND company_id=$2 AND order_id=$3 AND NOT partial
+    GROUP BY document_id LIMIT 2";
 
-/// The active invoice for this order: the Commerce source draft, or the
-/// invoice linked on the order copy. A discarded document is not returned.
-/// Delivery invoices are a separate check.
+/// Whole-invoice coverage can block billing even when the invoice cannot be
+/// reused for this order. Return a document only when the link is unambiguous.
 pub(crate) async fn direct_invoice_id_on(
     client: &dyn OperationClient,
     tenant: i64,
     company: i64,
     order_id: i64,
-) -> bilibi_database::Result<Option<i64>> {
-    Ok(client
-        .query_opt(DIRECT_INVOICE_SQL, &[&tenant, &company, &order_id])
-        .await?
-        .map(|row| row.get(0)))
+) -> Result<Option<i64>> {
+    let rows = client
+        .query(DIRECT_INVOICE_SQL, &[&tenant, &company, &order_id])
+        .await?;
+    match rows.as_slice() {
+        [] => Ok(None),
+        [row] if row.get(1) => Ok(Some(row.get(0))),
+        _ => Err(invalid(
+            "invoice",
+            "Review the invoices already recorded for this sale.",
+        )),
+    }
 }
 
 /// Same check on the operation client a draft is prepared with.
@@ -146,20 +117,6 @@ pub(crate) async fn order_delivery_invoiced_on(
     Ok(found)
 }
 
-/// The invoice a Commerce redelivery should announce: the active source draft
-/// or the order's direct invoice. A delivery invoice is not the order's
-/// invoice. Discarded documents are not announced.
-pub(crate) async fn active_order_invoice_id(
-    client: &(impl tokio_postgres::GenericClient + Sync),
-    tenant: i64,
-    company: i64,
-    order_id: i64,
-) -> bilibi_database::Result<Option<i64>> {
-    Ok(client
-        .query_opt(DIRECT_INVOICE_SQL, &[&tenant, &company, &order_id])
-        .await?
-        .map(|row| row.get(0)))
-}
 macro_rules! provenance {
     () => {
         Provenance {
@@ -208,6 +165,10 @@ pub struct SalesOrder {
     pub currency_code: Option<String>,
     #[serde(default)]
     pub quotation_id: Option<i64>,
+    #[serde(default)]
+    pub invoice_ids: Vec<i64>,
+    #[serde(default)]
+    pub counter_settlement: Option<Value>,
 }
 #[derive(Deserialize)]
 struct Snapshot {
@@ -386,7 +347,14 @@ impl Subscribe for Orders {
             .ok_or(Error::NotFound)?;
             let old=tx.query_opt("SELECT to_jsonb(o) FROM finance_receivables_sales_orders o WHERE tenant_id=$1 AND company_id=$2 AND order_id=$3", &[&tenant,&s.company_id,&s.order_id]).await?.map(|r| r.get::<_,Value>(0));
             let facts = header(&payload);
-            let mut changes = Vec::new();
+            let mut changes = crate::billing::conversion(
+                tx,
+                tenant,
+                s.company_id,
+                s.order_id,
+                &facts["quotation_id"],
+            )
+            .await?;
             let mut order = if let Some(old) = old {
                 if old["facts"] != facts {
                     return Err(Error::Conflict);
@@ -513,9 +481,22 @@ impl Subscribe for Orders {
 }
 
 const ORDER_SELECT: &str = "SELECT to_jsonb(o) || jsonb_build_object(\
+    'invoice_ids', history.ids,
+    'document_id', COALESCE(o.document_id,history.whole),
+    'waiting_reason', CASE WHEN history.whole IS NOT NULL AND cardinality(history.ids)>1
+      THEN 'Review duplicate invoices for credit or allocation.' ELSE COALESCE(NULLIF(c.waiting_reason,''),o.waiting_reason) END,
+    'counter_settlement', CASE WHEN c.id IS NOT NULL THEN jsonb_build_object(
+      'invoice_id',c.invoice_id,'payment_ids',c.payment_ids,'credit_id',c.credit_id,'waiting_reason',c.waiting_reason) END,
     'currency_code', o.facts->>'currency_code',\
     'quotation_id', CASE WHEN jsonb_typeof(o.facts->'quotation_id') = 'number' THEN (o.facts->>'quotation_id')::bigint ELSE NULL END\
-  ) FROM finance_receivables_sales_orders o";
+  ) FROM finance_receivables_sales_orders o
+  LEFT JOIN finance_receivables_counter_sales c USING(tenant_id,company_id,order_id)
+  CROSS JOIN LATERAL (
+    SELECT ARRAY(SELECT DISTINCT document_id FROM finance_receivables_sale_invoices i
+        WHERE i.tenant_id=o.tenant_id AND i.company_id=o.company_id AND i.order_id=o.order_id ORDER BY document_id) AS ids,
+        (SELECT min(document_id) FROM finance_receivables_sale_invoices i
+        WHERE i.tenant_id=o.tenant_id AND i.company_id=o.company_id AND i.order_id=o.order_id AND NOT partial) AS whole
+  ) history";
 
 impl Receivables {
     /// Bounded source rows, authorized for the explicit company, even without Commerce.
@@ -735,6 +716,7 @@ impl InvoiceOrders {
         }
         let _ = client;
         self.sweep_returns(db, execution, scope, capability).await?;
+        self.sweep_counter(db, execution, scope, capability).await?;
         Ok(())
     }
 }

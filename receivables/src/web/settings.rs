@@ -200,6 +200,13 @@ impl Settings {
                 a.postable()
                     && a.account_type == "asset"
                     && (!self.receipts_into.contains(&a.id) || current)
+                    && ![
+                        "counter_cash_account_id",
+                        "counter_card_account_id",
+                        "counter_qr_account_id",
+                    ]
+                    .iter()
+                    .any(|key| self.default_of(key) == Some(a.id))
             })
             .map(Account::choice)
             .collect()
@@ -220,6 +227,9 @@ impl Settings {
             Some(setup) if key == "customer_deposit_account_id" => {
                 setup.customer_deposit_account_id
             }
+            Some(setup) if key == "counter_cash_account_id" => setup.counter_cash_account_id,
+            Some(setup) if key == "counter_card_account_id" => setup.counter_card_account_id,
+            Some(setup) if key == "counter_qr_account_id" => setup.counter_qr_account_id,
             Some(setup) => Some(setup.income_account_id),
             None => self.pending.get(key).copied(),
         }
@@ -278,6 +288,16 @@ impl Settings {
             .value(current.map(|id| id.to_string()).unwrap_or_default())
             .options(if key == "receivable_account_id" {
                 self.receivable_choices()
+            } else if key.starts_with("counter_") {
+                self.accounts
+                    .iter()
+                    .filter(|a| {
+                        a.postable()
+                            && a.account_type == "asset"
+                            && Some(a.id) != self.default_of("receivable_account_id")
+                    })
+                    .map(Account::choice)
+                    .collect()
             } else if matches!(
                 key,
                 "cash_discount_account_id"
@@ -489,6 +509,14 @@ impl Settings {
                     "expense",
                     "",
                 )?,
+                self.default_fact("counter_cash_account_id", "Counter cash", "asset", "")?,
+                self.default_fact(
+                    "counter_card_account_id",
+                    "Counter card payments",
+                    "asset",
+                    "",
+                )?,
+                self.default_fact("counter_qr_account_id", "Counter QR payments", "asset", "")?,
                 self.default_fact(
                     "customer_deposit_account_id",
                     "Customer deposit account",
@@ -748,6 +776,9 @@ impl Settings {
             Some("cash_discount_account_id") => "cash_discount_account_id",
             Some("realized_fx_gain_account_id") => "realized_fx_gain_account_id",
             Some("realized_fx_loss_account_id") => "realized_fx_loss_account_id",
+            Some("counter_cash_account_id") => "counter_cash_account_id",
+            Some("counter_card_account_id") => "counter_card_account_id",
+            Some("counter_qr_account_id") => "counter_qr_account_id",
             Some("customer_deposit_account_id") => "customer_deposit_account_id",
             _ => return Err(Error::Invalid),
         };
@@ -756,6 +787,9 @@ impl Settings {
             "cash_discount_account_id" => "Cash discount account",
             "realized_fx_gain_account_id" => "Realized FX gain account",
             "realized_fx_loss_account_id" => "Realized FX loss account",
+            "counter_cash_account_id" => "Counter cash",
+            "counter_card_account_id" => "Counter card payments",
+            "counter_qr_account_id" => "Counter QR payments",
             "customer_deposit_account_id" => "Customer deposit account",
             _ => "Default income account",
         };
@@ -805,6 +839,15 @@ impl Settings {
             return Ok(());
         };
         let mut payload = json!({"receivable_account_id": receivable, "income_account_id": income});
+        for field in [
+            "counter_cash_account_id",
+            "counter_card_account_id",
+            "counter_qr_account_id",
+        ] {
+            if let Some(id) = self.pending.get(field) {
+                payload[field] = json!(id);
+            }
+        }
         if let Some(discount) = self.pending.get("cash_discount_account_id").copied() {
             payload["cash_discount_account_id"] = json!(discount);
         }

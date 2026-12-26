@@ -20,6 +20,9 @@ pub struct Setup {
     pub realized_fx_loss_account_id: Option<i64>,
     #[serde(default)]
     pub customer_deposit_account_id: Option<i64>,
+    pub counter_cash_account_id: Option<i64>,
+    pub counter_card_account_id: Option<i64>,
+    pub counter_qr_account_id: Option<i64>,
     #[serde(default)]
     pub auto_issue_delivery_invoices: bool,
 }

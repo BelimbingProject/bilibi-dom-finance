@@ -126,6 +126,37 @@ pub(super) const DATASETS: &[(&str, &str, &[&str])] = &[
         ],
     ),
     (
+        "conversion",
+        "finance_receivables_conversions",
+        &[
+            "id",
+            "tenant_id",
+            "company_id",
+            "order_id",
+            "quotation_id",
+            "billed_document_id",
+        ],
+    ),
+    (
+        "counter_sale",
+        "finance_receivables_counter_sales",
+        &[
+            "id",
+            "tenant_id",
+            "company_id",
+            "order_id",
+            "delivery_id",
+            "sale_date",
+            "undo_date",
+            "invoice_id",
+            "payment_ids",
+            "credit_id",
+            "waiting_reason",
+            "attempted_at",
+            "job_id",
+        ],
+    ),
+    (
         "settlement",
         "finance_receivables_settlements",
         &[
@@ -492,6 +523,9 @@ pub(super) const DATASETS: &[(&str, &str, &[&str])] = &[
             "realized_fx_loss_account_id",
             "customer_deposit_account_id",
             "auto_issue_delivery_invoices",
+            "counter_cash_account_id",
+            "counter_card_account_id",
+            "counter_qr_account_id",
         ],
     ),
     (

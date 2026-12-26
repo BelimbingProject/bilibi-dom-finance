@@ -141,6 +141,9 @@ impl Receivables {
             .ok_or(R::NotConfigured)?;
         let chart = self.ledger.list_accounts_on(client, scope, company).await?;
         let draft = documents::read(client, tenant, company, id).await?;
+        if draft.kind == "invoice" {
+            crate::billing::check_issue(client, tenant, company, id).await?;
+        }
         if draft.status != "draft" {
             return Err(R::NotADraft);
         }
@@ -568,7 +571,23 @@ impl Receivables {
                     )
                     .await?;
                 }
+                let quote = if data["source_kind"] == "commerce/quotation" {
+                    data["source_id"].as_i64()
+                } else {
+                    None
+                };
                 store::save(sql, ISSUED, tenant, company, Some(old), data, &mut changes).await?;
+                if let Some(quote) = quote {
+                    crate::billing::bind_issued_quote(
+                        sql,
+                        tenant,
+                        company,
+                        quote,
+                        id,
+                        &mut changes,
+                    )
+                    .await?;
+                }
                 Ok(((), changes))
             })
         })

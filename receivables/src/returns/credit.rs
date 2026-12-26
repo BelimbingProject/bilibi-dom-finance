@@ -78,7 +78,6 @@ impl Receivables {
             .ledger
             .list_accounts_for_on(client, scope, company, MANAGE_DOCUMENTS)
             .await?;
-        let codes = store::list(client, store::TAX, tenant, company).await?;
         let series_rows = store::list(client, store::SERIES, tenant, company).await?;
         let series_filter = attrs.get("series_id").and_then(Value::as_i64);
         let active_credit_series: Vec<_> = series_rows
@@ -148,23 +147,15 @@ impl Receivables {
                         format!("return line {} quantity must be positive", l.line_number),
                     ));
                 }
-                let tax_code_id = crate::orders::resolve_event_tax_code(
-                    &codes,
-                    l.tax_code.as_deref(),
-                    &l.tax_rate,
-                    "return",
-                )?;
                 returned_order_lines.insert(l.order_line_number);
-                let mut line = json!({
+                lines.push(json!({
                     "description": l.description,
                     "quantity": l.quantity,
                     "unit_price": l.unit_price,
                     "price_includes_tax": l.price_includes_tax,
-                });
-                if let Some(tax_code_id) = tax_code_id {
-                    line["tax_code_id"] = json!(tax_code_id);
-                }
-                lines.push(line);
+                    "tax_code": l.tax_code,
+                    "tax_rate": l.tax_rate,
+                }));
             }
         }
 
@@ -191,12 +182,48 @@ impl Receivables {
             ));
         }
 
+        let invoice_id = credited_doc["id"].as_i64().ok_or(Error::Internal)?;
+        let counter_invoice = if client
+            .query_opt(
+                "SELECT 1 FROM finance_receivables_counter_sales
+             WHERE tenant_id=$1 AND company_id=$2 AND order_id=$3
+               AND (invoice_id IS NULL OR invoice_id=$4)",
+                &[&tenant, &company, &ret.order_id, &invoice_id],
+            )
+            .await?
+            .is_some()
+        {
+            let invoice = documents::read(client, tenant, company, invoice_id).await?;
+            crate::commerce_invoice::verify_lines(&json!(lines), &invoice)
+                .is_ok()
+                .then_some(invoice)
+        } else {
+            None
+        };
+        let codes = store::list(client, store::TAX, tenant, company).await?;
+        if counter_invoice.is_none() {
+            for line in &mut lines {
+                let tax_code_id = crate::orders::resolve_event_tax_code(
+                    &codes,
+                    line["tax_code"].as_str(),
+                    line["tax_rate"].as_str().ok_or(Error::Internal)?,
+                    "return",
+                )?;
+                let fields = line.as_object_mut().ok_or(Error::Internal)?;
+                fields.remove("tax_code");
+                fields.remove("tax_rate");
+                if let Some(tax_code_id) = tax_code_id {
+                    fields.insert("tax_code_id".into(), json!(tax_code_id));
+                }
+            }
+        }
+
         let parsed_rate =
             crate::fx::parse_exchange_rate(attrs.get("exchange_rate"), "exchange_rate")?;
         let parsed_rate_type = crate::fx::parse_rate_type(attrs.get("rate_type"), "rate_type")?;
-        let (explicit_rate, explicit_rate_type) = if parsed_rate.is_some()
-            || parsed_rate_type.is_some()
-        {
+        let (explicit_rate, explicit_rate_type) = if let Some(invoice) = &counter_invoice {
+            (invoice.exchange_rate, None)
+        } else if parsed_rate.is_some() || parsed_rate_type.is_some() {
             (parsed_rate, parsed_rate_type)
         } else if credited_doc["rate_type"].is_null() && !credited_doc["exchange_rate"].is_null() {
             (
@@ -285,6 +312,7 @@ impl Receivables {
         Ok(json!({
             "sales_return": row,
             "credited_invoice": credited_doc,
+            "counter_invoice_id": counter_invoice.as_ref().map(|invoice| invoice.id),
             "book": book,
             "setup": setup,
             "exchange_rate": draft_rate.exchange_rate.map(|r| r.to_string()),
@@ -334,11 +362,11 @@ impl Receivables {
                  FROM finance_receivables_documents d \
                  LEFT JOIN finance_receivables_sales_deliveries sd \
                    ON sd.tenant_id=d.tenant_id AND sd.company_id=d.company_id AND sd.document_id=d.id \
-                 LEFT JOIN finance_receivables_sales_orders so \
-                   ON so.tenant_id=d.tenant_id AND so.company_id=d.company_id AND so.document_id=d.id \
                  WHERE d.tenant_id=$1 AND d.company_id=$2 \
                    AND d.kind='invoice' AND d.status='issued' AND d.customer_id=$3 \
-                   AND (sd.order_id=$4 OR so.order_id=$4 OR (d.source_kind='commerce/sales_order' AND d.source_id=$4)) \
+                   AND EXISTS (SELECT 1 FROM finance_receivables_sale_invoices i
+                    WHERE i.tenant_id=d.tenant_id AND i.company_id=d.company_id AND i.document_id=d.id
+                      AND i.order_id=$4 AND i.matches_order) \
                  ORDER BY d.id ASC",
                 &[&tenant, &company, &customer_id, &order_id],
             )
@@ -410,8 +438,17 @@ impl Receivables {
             return documents::read(tx.sql(), scope.tenant(), company, document).await;
         }
         let draft_attrs = review["attrs"].clone();
+        let counter_invoice = if let Some(invoice) = review["counter_invoice_id"].as_i64() {
+            Some(documents::read(tx.sql(), scope.tenant(), company, invoice).await?)
+        } else {
+            None
+        };
+        let source = counter_invoice.as_ref().map_or(
+            documents::DraftSource::Ordinary,
+            documents::DraftSource::CounterCredit,
+        );
         let draft = self
-            .save_draft_on(tx, scope, company, None, &draft_attrs)
+            .save_part_on(tx, scope, company, None, &draft_attrs, source)
             .await?;
         let tenant = scope.tenant();
         let document_id = draft.id;
