@@ -7,6 +7,9 @@ mod messages;
 mod new_document;
 mod panels;
 mod posting_accounts;
+mod retry;
+
+pub(crate) use retry::retry_error;
 
 use crate::{contributions::provenance, Authority, Einvoice, EinvoiceError, MODULE};
 use askama::Template;
@@ -310,6 +313,8 @@ inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_reg
         (new_document::EVENT, new_document::ISSUE),
         (new_document::EVENT, new_document::SUBMIT),
         ("submit", new_document::SUBMIT),
+        ("retry_posting", "finance.einvoice.posting.retry"),
+        ("retry_reversal", "finance.einvoice.reversal.retry"),
         (
             "stage_settlement_notes",
             "finance.einvoice.settlement_note.stage",
@@ -336,8 +341,6 @@ inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_reg
     service: control::SERVICE,
     contracts: &[
         ("issue", "finance.einvoice.consolidation.issue"),
-        ("retry_posting", "finance.einvoice.posting.retry"),
-        ("retry_reversal", "finance.einvoice.reversal.retry"),
         (
             posting_accounts::SAVE,
             "finance.einvoice.posting_account.choose",

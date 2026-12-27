@@ -1290,7 +1290,7 @@ async fn main() -> Outcome<()> {
             "id=\"finalise-refusal\"",
             "Someone else must finalise this because the company requires separation of duties",
             "id=\"finalise-control-settings\"",
-            "href=\"/finance/reports/controls\"",
+            "href=\"/finance/ledger/books\"",
             "id=\"finalise-cancel\"",
         ],
     )?;

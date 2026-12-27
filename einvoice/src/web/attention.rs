@@ -1,6 +1,7 @@
-//! What a document's record page says needs attention, and where to fix it.
+//! What a document's record page says needs attention, and how to fix it in place.
 use super::*;
 use crate::{Attention, DocumentView};
+use bilibi_ui::Button;
 
 /// A line on the page with a link to where it is acted on.
 #[derive(Template)]
@@ -14,10 +15,13 @@ struct WithLink<'a> {
     link: &'a str,
 }
 
-/// A posting or reversal that needs attention is retried on the
-/// reconciliation page, at this document's row.
-pub(super) fn attention(flag: Attention, d: &DocumentView) -> Result<(&'static str, Html)> {
-    let id = d.document.id;
+/// A posting or reversal that needs attention is retried in place on this
+/// document's page, or links to Posting accounts when setup is incomplete.
+pub(super) fn attention(
+    flag: Attention,
+    d: &DocumentView,
+    can_retry: bool,
+) -> Result<(&'static str, Html)> {
     let (key, mut message) = attention_text(flag);
     let sandbox = d.document.environment == "sandbox";
     // Why the last try failed, in the words the posting recorded.
@@ -28,28 +32,27 @@ pub(super) fn attention(flag: Attention, d: &DocumentView) -> Result<(&'static s
             .find(|e| e.event == event)
             .and_then(|e| e.reason.clone())
     };
-    let mut retry = match flag {
-        Attention::Unposted | Attention::PostingFailed => Some((
-            format!("/finance/einvoice/reconciliation#einvoice-unposted-{id}"),
-            "Post it again",
-        )),
-        Attention::Unreversed | Attention::ReversalFailed => Some((
-            format!("/finance/einvoice/reconciliation#einvoice-unreversed-{id}"),
+    let mut action: Option<(&'static str, &'static str, &'static str)> = match flag {
+        Attention::Unposted | Attention::PostingFailed if can_retry => {
+            Some(("einvoice-retry-posting", "retry_posting", "Post again"))
+        }
+        Attention::Unreversed | Attention::ReversalFailed if can_retry => Some((
+            "einvoice-retry-reversal",
+            "retry_reversal",
             "Reverse the entry",
         )),
         _ => None,
     };
+    let mut setup_href: Option<String> = None;
     match flag {
         Attention::PostingFailed => {
             if let Some(reason) = why("posting_failed") {
                 // Accounts not chosen yet are chosen on the setup page.
                 if reason.starts_with("Choose the ") {
-                    retry = Some((
-                        format!(
-                            "/finance/einvoice/setup#{}",
-                            super::posting_accounts::ANCHOR
-                        ),
-                        "Choose accounts",
+                    action = None;
+                    setup_href = Some(format!(
+                        "/finance/einvoice/setup#{}",
+                        super::posting_accounts::ANCHOR
                     ));
                 }
                 message = format!("Valid, but not in the books yet. {reason}");
@@ -71,13 +74,25 @@ pub(super) fn attention(flag: Attention, d: &DocumentView) -> Result<(&'static s
         }
         _ => {}
     }
-    let html = match retry {
-        Some((href, link)) => render(WithLink {
+    let html = if let Some(href) = setup_href {
+        render(WithLink {
             text: &message,
             href: &href,
-            link,
-        })?,
-        None => Html::text(&message),
+            link: "Choose accounts",
+        })?
+    } else if let Some((id, event, label)) = action {
+        let mut out = Html::text(&message);
+        out.push(&Html::text(" "));
+        out.push(&render(Button {
+            id,
+            event,
+            button_type: "button",
+            body: Html::text(label),
+            ..Button::default()
+        })?);
+        out
+    } else {
+        Html::text(&message)
     };
     Ok((key, html))
 }

@@ -28,11 +28,7 @@ async fn mount(
 ) -> Outcome<Box<dyn LiveState<Scope, Error>>> {
     let pages = services.get::<PageService<Scope, Error>>("finance/reports.control-pages")?;
     let map = HashMap::new();
-    let query = if operation == "approval-exceptions" {
-        HashMap::from([("area".into(), "other".into())])
-    } else {
-        HashMap::new()
-    };
+    let query = HashMap::new();
     Ok(pages
         .0
         .mount(PageRequest {
@@ -40,6 +36,29 @@ async fn mount(
             operation,
             scope: Some(scope),
             path: &map,
+            query: &query,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .unwrap())
+}
+async fn mount_book(
+    db: &mut bilibi_database::Db,
+    services: &Services,
+    scope: &Scope,
+    company_id: i64,
+) -> Outcome<Box<dyn LiveState<Scope, Error>>> {
+    let pages = services.get::<PageService<Scope, Error>>("finance/ledger.pages")?;
+    let path = HashMap::from([("id".into(), company_id.to_string())]);
+    let query = HashMap::new();
+    Ok(pages
+        .0
+        .mount(PageRequest {
+            db,
+            operation: "book",
+            scope: Some(scope),
+            path: &path,
             query: &query,
             body: &[],
             framed: false,
@@ -115,7 +134,7 @@ async fn main() -> Outcome<()> {
     let authority = sign_in(db, &services, 1, 4).await?;
     // A page needs the session's current company, not a user's organisation field.
     // The grant-all fixture administrator is intentionally unaffiliated.
-    let mut missing = mount(db, &services, &authority, "controls").await?;
+    let mut missing = mount(db, &services, &authority, "approval-exceptions").await?;
     contains(
         &refresh(db, missing.as_mut(), &authority).await?,
         "No current company",
@@ -187,7 +206,7 @@ async fn main() -> Outcome<()> {
             },
         )
         .await?;
-    let mut book = mount(db, &services, &manager, "controls").await?;
+    let mut book = mount_book(db, &services, &manager, 1).await?;
     let page = refresh(db, book.as_mut(), &manager).await?;
     contains(
         &page,
@@ -302,7 +321,7 @@ async fn main() -> Outcome<()> {
         .await?;
     let controls = refresh(db, book.as_mut(), &manager).await?;
     contains(&controls, "/finance/ledger/journals?entered_late=pending");
-    contains(&controls, "Entries awaiting review (1)");
+    contains(&controls, "Entries awaiting review");
     let journal_pages = services.get::<PageService<Scope, Error>>("finance/ledger.pages")?;
     let mut queue = journal_pages
         .0
@@ -427,7 +446,6 @@ async fn main() -> Outcome<()> {
         .review
         .is_some());
     let period = HashMap::from([
-        ("area".into(), "other".into()),
         ("period".into(), "custom".into()),
         ("from".into(), today.to_string()),
         ("to".into(), today.to_string()),
@@ -436,7 +454,6 @@ async fn main() -> Outcome<()> {
     let filtered = update(db, approvals.as_mut(), &manager, LiveInput::Params(&period)).await?;
     contains(&filtered.html, "exception-review-1");
     let unreadable = HashMap::from([
-        ("area".into(), "other".into()),
         ("period".into(), "custom".into()),
         ("from".into(), "2026-10-20".into()),
         ("to".into(), "2026-10-01".into()),
@@ -478,7 +495,7 @@ async fn main() -> Outcome<()> {
     .await?;
     println!("NT3: period/review filtering, separation reason, require again, approver refused, independent optional-note review committed");
 
-    let mut restricted = mount(db, &services, &viewer, "controls").await?;
+    let mut restricted = mount_book(db, &services, &viewer, 1).await?;
     let withheld = refresh(db, restricted.as_mut(), &viewer).await?;
     // As in Bilimbi, a control the viewer may not use is simply absent.
     assert!(
@@ -560,10 +577,7 @@ async fn main() -> Outcome<()> {
         json!({"type":"turn_off","dialog[text]":"Archived"}),
     )
     .await?;
-    contains(
-        &archived,
-        "The company is archived; nothing can be changed.",
-    );
+    contains(&archived, "This company is archived and read-only.");
     let raw = db.get().await?;
     raw.batch_execute("UPDATE companies SET status='active' WHERE tenant_id=1 AND id=1")
         .await?;

@@ -13,7 +13,6 @@ mod dimensions;
 mod entry;
 mod exchange_rates;
 mod group;
-mod groups;
 mod inventory_postings;
 mod journal;
 mod journal_period;
@@ -131,12 +130,6 @@ route!(
     "account"
 );
 route!(
-    "finance/ledger.groups",
-    "/finance/ledger/account-groups",
-    "groups",
-    bilibi_module_registry::contributions::CompanyScope::Tenant
-);
-route!(
     "finance/ledger.group",
     "/finance/ledger/account-groups/{id}",
     "group"
@@ -235,13 +228,6 @@ menu!(
     bilibi_module_registry::contributions::CompanyScope::Tenant
 );
 menu!(
-    "finance.ledger.groups",
-    "Account groups",
-    "/finance/ledger/account-groups",
-    6,
-    bilibi_module_registry::contributions::CompanyScope::Tenant
-);
-menu!(
     "finance.ledger.journals",
     "Journals",
     "/finance/ledger/journals",
@@ -302,6 +288,9 @@ inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, Provenance { module: 
         ("commit_publication", "finance.ledger.chart_template.propose"),
         ("review_open", "finance.ledger.book.open"),
         ("open_book", "finance.ledger.book.open"),
+        ("turn_on", "finance.ledger.controlled_bookkeeping.set"),
+        ("turn_off", "finance.ledger.controlled_bookkeeping.set"),
+        ("change_separation", "finance.ledger.duty_separation.set"),
         ("create", "finance.ledger.account.create"),
         ("save_field", "finance.ledger.account.update"),
         ("ask_deactivate", "finance.ledger.account.update"),
@@ -1056,8 +1045,8 @@ pub(crate) fn shell(
     if flash.map().error.contains("separation of duties") {
         body.push(&render(bilibi_ui::Button {
             id: "ledger-approval-settings",
-            href: "/finance/reports/controls",
-            body: Html::text("Bookkeeping controls"),
+            href: "/finance/ledger/books",
+            body: Html::text("Company books"),
             ..bilibi_ui::Button::default()
         })?);
     }
@@ -1112,7 +1101,6 @@ impl Page<Scope, Error> for Pages {
             "books" => "Company books",
             "accounts" => "Chart of accounts",
             "account" => "Account",
-            "groups" => "Account groups",
             "group" => "Account group",
             "journals" => "Journals",
             "journal" => "Journal",
@@ -1158,7 +1146,7 @@ impl Page<Scope, Error> for Pages {
 impl Pages {
     fn state(&self, r: &PageRequest<'_, Scope>) -> Result<Box<dyn LiveState<Scope, Error>>> {
         let pages = self.clone();
-        let company = if matches!(r.operation, "account" | "group" | "groups") {
+        let company = if matches!(r.operation, "account" | "group") {
             target_company(r.query, r.scope)?
         } else {
             None
@@ -1172,7 +1160,6 @@ impl Pages {
             "books" => Box::new(books::Books::new(pages, r.query, r.framed)?),
             "accounts" => Box::new(accounts::Accounts::new(pages, r.query, r.framed)?),
             "account" => Box::new(account::Account::new(pages, id_param(r.path)?, company)),
-            "groups" => Box::new(groups::Groups::new(pages, r.query, r.framed, company)?),
             "group" => Box::new(group::Group::new(pages, id_param(r.path)?, company)),
             "journals" => Box::new(journals::Journals::new(pages, r.query, r.framed)?),
             "journal" => {

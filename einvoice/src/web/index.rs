@@ -6,11 +6,14 @@ use bilibi_agent_api::page::Call;
 use bilibi_finance_ledger::FiscalStart;
 use bilibi_ui::{
     params, Alert, BuiltinColumn, Button, Choice, CreateButton, EmptyState, Filter, FilterToolbar,
-    FlashMap, ListSpec, ListState, PageCounts, Pagination, RecordLink, StatusKind, TableEmpty,
-    ToolbarControl, NO_FLASH,
+    FlashMap, IconButton, ListSpec, ListState, PageCounts, Pagination, RecordLink, StatusKind,
+    TableEmpty, ToolbarControl, NO_FLASH,
 };
 use serde_json::json;
-use std::{collections::HashMap, sync::LazyLock};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::LazyLock,
+};
 
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
@@ -43,7 +46,7 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
             ),
             (
                 "attention".into(),
-                Filter::one_of(&["", "needs_action"], ""),
+                Filter::one_of(&["", "needs_action", "not_in_books"], ""),
             ),
         ]
         .into(),
@@ -58,6 +61,7 @@ pub(super) struct Index {
     list: ListState,
     columns: ListColumns,
     documents: Option<DocumentPage>,
+    reconciliation: Option<crate::Reconciliation>,
     framed: bool,
     /// The document an address asked to start an e-invoice for
     /// (`FiscalStart`), opened once.
@@ -83,10 +87,10 @@ struct View<'a> {
     flash: FlashMap<'a>,
 }
 
-/// The header's buttons to the two other document views.
+/// The header's button to monthly consolidation.
 #[derive(Template)]
 #[template(
-    source = r#"{% import "components.html" as ui %}{% call ui::button(id="einvoice-documents-consolidation", href="/finance/einvoice/consolidation") %}Consolidation{% endcall %}{% call ui::button(id="einvoice-documents-reconciliation", href="/finance/einvoice/reconciliation") %}Reconciliation{% endcall %}"#,
+    source = r#"{% import "components.html" as ui %}{% call ui::button(id="einvoice-documents-consolidation", href="/finance/einvoice/consolidation") %}Consolidation{% endcall %}"#,
     ext = "html"
 )]
 struct HeaderLinks;
@@ -141,6 +145,7 @@ impl Index {
                     ),
                 ]),
             documents: None,
+            reconciliation: None,
             framed,
             requested: FiscalStart::read(query),
             new: None,
@@ -177,13 +182,15 @@ impl Index {
             document_type: self.list.filters["document_type"].clone(),
             environment: self.list.filters["environment"].clone(),
             needs_action: self.list.filters["attention"] == "needs_action",
+            not_in_books: self.list.filters["attention"] == "not_in_books",
             page: self.list.page,
             page_size: self.list.page_size,
         };
+        let company_id = company(scope)?;
         self.documents = match self
             .pages
             .einvoice
-            .list_documents(db, scope, company(scope)?, &query)
+            .list_documents(db, scope, company_id, &query)
             .await
         {
             Ok(page) => {
@@ -192,6 +199,15 @@ impl Index {
             }
             Err(EinvoiceError::Failed(error)) => return Err(error),
             Err(_) => None,
+        };
+        self.reconciliation = if self.documents.is_some() {
+            self.pages
+                .einvoice
+                .reconciliation(db, scope, company_id)
+                .await
+                .ok()
+        } else {
+            None
         };
         self.pending_settlement_notes =
             if self.documents.is_some() && self.pages.allowed(db, scope, crate::ISSUE).await? {
@@ -287,11 +303,30 @@ impl Index {
                     vec![
                         Choice::new("All documents", ""),
                         Choice::new("Still to act on", "needs_action"),
+                        Choice::new("Not in the books", "not_in_books"),
                     ],
                 ),
             ],
         );
         toolbar.event = "filter";
+        let can_retry = self.pages.allowed(db, scope, crate::SUBMIT).await?
+            && self
+                .pages
+                .allowed(db, scope, bilibi_finance_ledger::POST_ENTRIES)
+                .await?;
+        let unposted: HashSet<i64> = self
+            .reconciliation
+            .as_ref()
+            .into_iter()
+            .flat_map(|r| r.unposted.iter().map(|row| row.document.id))
+            .collect();
+        let unreversed: HashSet<i64> = self
+            .reconciliation
+            .as_ref()
+            .into_iter()
+            .flat_map(|r| r.unreversed.iter().map(|row| row.document.id))
+            .collect();
+        let mut has_actions = false;
         let mut rows = Vec::new();
         if let Some(page) = &self.documents {
             let mixed = page.entries.iter().any(|d| d.environment == "production")
@@ -306,6 +341,33 @@ impl Index {
                 let address = format!("{ADDRESS}/{}", d.id);
                 let mut row = FlexRow::new(&key);
                 row.dom_id = Some(format!("einvoice-document-{}", d.id));
+                if can_retry {
+                    if unposted.contains(&d.id) {
+                        let tooltip = format!("Post again {}", d.code_number);
+                        row.actions = render(IconButton {
+                            id: &format!("einvoice-retry-posting-{}", d.id),
+                            event: "retry_posting",
+                            name: "id",
+                            value: &key,
+                            button_type: "button",
+                            title: &tooltip,
+                            ..IconButton::new("arrow-path", &tooltip)
+                        })?;
+                        has_actions = true;
+                    } else if unreversed.contains(&d.id) {
+                        let tooltip = format!("Reverse entry for {}", d.code_number);
+                        row.actions = render(IconButton {
+                            id: &format!("einvoice-retry-reversal-{}", d.id),
+                            event: "retry_reversal",
+                            name: "id",
+                            value: &key,
+                            button_type: "button",
+                            title: &tooltip,
+                            ..IconButton::new("arrow-uturn-left", &tooltip)
+                        })?;
+                        has_actions = true;
+                    }
+                }
                 rows.push(
                     row.slot(
                         "code_number",
@@ -386,6 +448,7 @@ impl Index {
         );
         grid.event = "grid";
         grid.framed = false;
+        grid.actions = has_actions;
         grid.caption = "E-invoices";
         grid.zoom = self.columns.zoom;
         grid.suggestions = self.columns.flex_suggestions();
@@ -501,6 +564,22 @@ impl LiveState<Scope, Error> for Index {
                             .await?;
                             self.flash = Some(outcome.clone());
                             notice = Some(outcome);
+                            true
+                        }
+                        Some(event @ ("retry_posting" | "retry_reversal")) => {
+                            let id = params::positive_id(value["id"].as_str()).unwrap_or(0);
+                            self.flash = Some(
+                                super::retry::run_retry(
+                                    &self.pages,
+                                    request.db,
+                                    request.scope,
+                                    request.credential,
+                                    event,
+                                    id,
+                                )
+                                .await?,
+                            );
+                            notice = self.flash.clone();
                             true
                         }
                         Some("stage_settlement_notes") => {

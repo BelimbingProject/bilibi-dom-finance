@@ -49,15 +49,6 @@ pub(crate) struct Pages {
     pub directory: Arc<bilibi_principal_directory::PrincipalDirectory>,
 }
 
-// Menu group (a bookkeeper's section of the Finance menu); its pages sit under it.
-bilibi_menu::contribute!(
-    "finance/reconciliation",
-    bilibi_menu::MenuItem::container("finance.group.bank", "Bank")
-        .under("finance")
-        .icon("gmdi-money-r")
-        .order(30)
-);
-
 bilibi_menu::contribute!(
     "finance/reconciliation",
     bilibi_menu::MenuItem::page(
@@ -67,9 +58,9 @@ bilibi_menu::contribute!(
     )
     .company_scoped()
     .icon("gmdi-money-r")
-    .under("finance.group.bank")
+    .under("finance")
     .requires(bilibi_menu::Requirement::Capability(crate::VIEW))
-    .order(1)
+    .order(30)
 );
 
 macro_rules! route {

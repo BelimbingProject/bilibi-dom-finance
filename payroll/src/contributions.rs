@@ -28,23 +28,14 @@ inventory::submit! { Contribution::new(ROUTES, "finance/payroll.postings", Prove
 inventory::submit! { Contribution::new(ROUTES, "finance/payroll.setup", Provenance { module: MODULE, source: file!(), line: line!() }, &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Company,
     method: Method::Get, path: "/finance/payroll/setup", service: "finance/payroll.pages", operation: "setup", access: Access::Capability(VIEW), framed: true,
 }) }
-// Menu group (a bookkeeper's section of the Finance menu); its pages sit under it.
-bilibi_menu::contribute!(
-    "finance/payroll",
-    bilibi_menu::MenuItem::container("finance.group.payroll", "Payroll")
-        .under("finance")
-        .icon("gmdi-money-r")
-        .order(70)
-);
-
 bilibi_menu::contribute!(
     "finance/payroll",
     bilibi_menu::MenuItem::page("finance.payroll", "Payroll and claims", "/finance/payroll")
         .company_scoped()
-        .under("finance.group.payroll")
+        .under("finance")
         .icon("gmdi-money-r")
         .requires(bilibi_menu::Requirement::Capability(VIEW))
-        .order(1)
+        .order(70)
 );
 
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "finance/payroll.pages", bilibi_module_registry::Provenance { module: MODULE, source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {

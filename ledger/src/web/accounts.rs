@@ -1,7 +1,8 @@
 //! The chart of accounts: every account and account group of the company's
-//! book with its balance or group total, a dialog to add an account, and the
-//! starter charts a company with an empty chart can preview and apply. Each
-//! account's page is `account.rs`; groups are managed on `groups.rs`.
+//! book with its balance or group total, dialogs to add an account or account
+//! group, and the starter charts a company with an empty chart can preview and
+//! apply. Each account's page is `account.rs`; each group's page is `group.rs`.
+mod drafts;
 mod publishing;
 use super::{
     account_name, capability_for, dialog_actions, error_text, event_type, figure, render, shell,
@@ -19,6 +20,7 @@ use bilibi_ui::{
     ListState, Modal, PageCounts, PageVariant, Pagination, RecordLink, SectionHeading, SortDir,
     StatusKind, TableEmpty, ToolbarControl,
 };
+use drafts::{Draft, GroupDraft};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -65,78 +67,6 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     .expect("chart of accounts list spec")
 });
 
-/// The new-account dialog's values and what the ledger said about them.
-#[derive(Default)]
-struct Draft {
-    code: String,
-    name: String,
-    account_type: String,
-    parent: String,
-    retained: bool,
-    refusal: Refusal,
-    notice: String,
-}
-
-impl Draft {
-    fn new() -> Self {
-        Self {
-            account_type: "asset".into(),
-            ..Self::default()
-        }
-    }
-    fn read(&mut self, value: &Value) -> bilibi_database::Result<()> {
-        let fields = params::form_values_checked(value, "account", params::FIELD_LIMIT)
-            .map_err(bilibi_database::Error::refused)?;
-        self.code = fields.get("code").cloned().unwrap_or_default();
-        self.name = fields.get("name").cloned().unwrap_or_default();
-        self.account_type = fields.get("account_type").cloned().unwrap_or_default();
-        self.parent = fields.get("parent").cloned().unwrap_or_default();
-        self.retained = fields.get("retained").map(String::as_str) == Some("true");
-        Ok(())
-    }
-    fn equity(&self) -> bool {
-        self.account_type == "equity"
-    }
-    /// Whether `account` can hold an account of the chosen type: an account
-    /// group of the same type, as the ledger requires.
-    fn can_group(&self, account: &view::Account) -> bool {
-        account.is_group && account.account_type == self.account_type
-    }
-    /// Drops what the chosen type no longer allows, after the person changed
-    /// it: a group of another type, and the retained-earnings designation on
-    /// anything but an equity account. The ledger's own check still decides.
-    fn reconcile(&mut self, chart: &[view::Account]) {
-        if !self.equity() {
-            self.retained = false;
-        }
-        let eligible = self
-            .parent
-            .parse::<i64>()
-            .ok()
-            .and_then(|id| chart.iter().find(|a| a.id == id))
-            .is_some_and(|parent| self.can_group(parent));
-        if !eligible {
-            self.parent.clear();
-        }
-    }
-    fn input(&self) -> Value {
-        let mut input = json!({
-            "code": self.code.trim(),
-            "name": self.name.trim(),
-            "account_type": self.account_type,
-        });
-        if let Ok(parent) = self.parent.parse::<i64>() {
-            input["parent_id"] = json!(parent);
-        }
-        // A designation ticked while the type was equity never travels with
-        // another type.
-        if self.retained && self.equity() {
-            input["retained_earnings"] = json!(true);
-        }
-        input
-    }
-}
-
 /// A starter chart the person is looking at before applying it: the
 /// contract's own review of exactly what would be created.
 struct Preview {
@@ -168,6 +98,7 @@ pub(super) struct Accounts {
     template_columns: ListColumns,
     flash: Flash,
     draft: Option<Draft>,
+    group_draft: Option<GroupDraft>,
     preview: Option<Preview>,
     framed: bool,
     publication: Option<publishing::Publication>,
@@ -236,6 +167,7 @@ impl Accounts {
                 .map_err(|_| Error::Internal)?,
             flash: Flash::default(),
             draft: query.get("new").is_some().then(Draft::new),
+            group_draft: query.get("new_group").is_some().then(GroupDraft::new),
             preview: None,
             framed,
             publication: None,
@@ -388,13 +320,10 @@ impl Accounts {
                 editable = true;
                 draft_chart = chart.clone();
                 actions.push(&render(Button {
-                    id: "ledger-account-groups-link",
-                    href: &if self.list.filters["company"].is_empty() {
-                        super::groups::INDEX.to_string()
-                    } else {
-                        format!("{}?company={}", super::groups::INDEX, company.id)
-                    },
-                    body: Html::text("Account groups"),
+                    id: "ledger-group-new",
+                    button_type: "button",
+                    event: "new_group",
+                    body: Html::text("New account group"),
                     ..Button::default()
                 })?);
                 actions.push(&render(CreateButton {
@@ -493,10 +422,14 @@ impl Accounts {
                 ..Modal::default()
             })?);
         }
+        page.push(&self.group_dialog(&draft_chart, &subtitle, editable)?);
         page.push(&self.publication_dialog()?);
         let mut query = self.list.to_params();
         if self.draft.is_some() {
             query.insert("new".into(), "1".into());
+        }
+        if self.group_draft.is_some() {
+            query.insert("new_group".into(), "1".into());
         }
         Ok(LiveBody {
             html: shell("ledger-accounts", PageVariant::List, &self.flash, page)?,
@@ -637,7 +570,7 @@ impl Accounts {
             let href = if account.is_group {
                 format!(
                     "{}/{}?company={}",
-                    super::groups::INDEX,
+                    super::group::INDEX,
                     account.id,
                     chart.company.id
                 )
@@ -719,138 +652,6 @@ impl Accounts {
         })?);
         Ok(page.len())
     }
-
-    fn form(&self, chart: &[view::Account]) -> Result<Html> {
-        let draft = self.draft.as_ref().ok_or(Error::Internal)?;
-        let type_word = view::type_label(&draft.account_type).to_lowercase();
-        // Only an account group of the same type can hold the new account.
-        let eligible = view::by_name(chart.iter().filter(|a| draft.can_group(a)));
-        let mut parents = vec![Choice::new("No group", "")];
-        parents.extend(eligible.iter().map(|a| view::account_choice(a)));
-        let parent_hint = if eligible.is_empty() {
-            format!("Optional. This company has no {type_word} account group yet.")
-        } else {
-            format!("Optional. An account group of the same type ({type_word}).")
-        };
-        // Designating a new account releases the account that holds retained
-        // earnings now, so the dialog says which one before the person ticks it.
-        let retained_hint = if !draft.equity() {
-            "Only an equity account can hold retained earnings.".to_owned()
-        } else {
-            match chart.iter().find(|a| a.retained_earnings) {
-                Some(holder) => format!(
-                    "The year-end close posts profit or loss here. This replaces {}, which holds retained earnings now.",
-                    view::account_label(holder)
-                ),
-                None => "The year-end close posts profit or loss here.".to_owned(),
-            }
-        };
-        let errors = |name: &str| {
-            draft
-                .refusal
-                .field(name)
-                .iter()
-                .map(|m| error_text(name, m))
-                .collect::<Vec<_>>()
-        };
-        let field = |key: &str, label: &str, value: &str| {
-            Field::in_form("account", key)
-                .id(format!("ledger-account-{key}"))
-                .label(label)
-                .value(value)
-                .errors(errors(key))
-                .attr("data-debounce", "300")
-        };
-        let mut body = Html::EMPTY;
-        if !draft.notice.is_empty() {
-            body.push(&render(Alert {
-                id: "ledger-account-notice",
-                kind: StatusKind::Error,
-                body: Html::text(&draft.notice),
-                ..Alert::default()
-            })?);
-        }
-        let base = draft.refusal.alert(&[
-            "code",
-            "name",
-            "account_type",
-            "parent_id",
-            "retained_earnings",
-        ]);
-        if !base.is_empty() {
-            body.push(&render(Alert {
-                id: "ledger-account-base",
-                kind: StatusKind::Error,
-                body: Html::text(&base.join(" ")),
-                ..Alert::default()
-            })?);
-        }
-        for f in [
-            field("code", "Code", &draft.code)
-                .required()
-                .hint("Up to 50 characters (cannot be changed later)."),
-            field("name", "Name", &draft.name).required(),
-            field("account_type", "Type", &draft.account_type)
-                .kind(InputKind::Select)
-                .options(
-                    AccountType::ALL
-                        .iter()
-                        .map(|t| Choice::new(view::type_label(t.as_str()), t.as_str()))
-                        .collect(),
-                )
-                .hint("The type cannot be changed later."),
-        ] {
-            body.push(&render(f)?);
-        }
-        let parent = field("parent", "Group under", &draft.parent);
-        body.push(&render(
-            Combobox::new(parent.id.clone(), parent.name.clone())
-                .label("Group under")
-                .placeholder("No group")
-                .value(&draft.parent)
-                .options(parents)
-                .errors(errors("parent_id"))
-                .hint(parent_hint),
-        )?);
-        let mut retained = field("retained", "Use for retained earnings", "true")
-            .errors(errors("retained_earnings"))
-            .kind(InputKind::Checkbox)
-            .checked(draft.retained && draft.equity())
-            .hint(retained_hint);
-        if !draft.equity() {
-            // Greyed, with the line above saying what unlocks it; a disabled
-            // box posts nothing, so no designation rides along.
-            retained = retained.disabled();
-        }
-        body.push(&render(retained)?);
-        let actions = {
-            let mut a = render(Button {
-                id: "ledger-account-cancel",
-                button_type: "button",
-                event: "close_modal",
-                body: Html::text("Cancel"),
-                ..Button::default()
-            })?;
-            a.push(&render(Button {
-                id: "ledger-account-create",
-                button_type: "button",
-                event: "create",
-                variant: ButtonVariant::Primary,
-                working: "Adding…",
-                body: Html::text("Add account"),
-                ..Button::default()
-            })?);
-            a
-        };
-        render(Form {
-            id: "ledger-account-form",
-            event: "validate",
-            change: true,
-            class: "mt-4",
-            body,
-            actions: dialog_actions(actions)?,
-        })
-    }
 }
 
 impl LiveState<Scope, Error> for Accounts {
@@ -863,14 +664,23 @@ impl LiveState<Scope, Error> for Accounts {
                         ListState::parse(values, SPEC.clone()).map_err(|_| Error::Internal)?;
                     if list.filters["company"] != self.list.filters["company"] {
                         self.draft = None;
+                        self.group_draft = None;
                         self.preview = None;
                     }
                     self.list = list;
                     if values.get("new").is_some() && self.draft.is_none() {
                         self.draft = Some(Draft::new());
                     }
+                    if values.get("new_group").is_some() && self.group_draft.is_none() {
+                        self.group_draft = Some(GroupDraft::new());
+                    }
                 }
                 LiveInput::Event(value) => match event_type(value)? {
+                    event @ ("new_group" | "close_group_modal" | "validate_group"
+                    | "create_group") => {
+                        self.group_event(r.db, r.scope, r.credential, value, event)
+                            .await?
+                    }
                     event @ ("publish_chart"
                     | "propose_chart"
                     | "validate_publication"
@@ -895,6 +705,7 @@ impl LiveState<Scope, Error> for Accounts {
                         filters.insert("company".into(), company);
                         self.list.apply_filters(&filters);
                         self.draft = None;
+                        self.group_draft = None;
                         self.preview = None;
                     }
                     "filters" => {
@@ -927,6 +738,7 @@ impl LiveState<Scope, Error> for Accounts {
                             .allowed(r.db, r.scope, capability_for("create_account"))
                             .await?
                         {
+                            self.group_draft = None;
                             self.draft = Some(Draft::new());
                         }
                     }
@@ -990,7 +802,7 @@ impl LiveState<Scope, Error> for Accounts {
 
 impl Accounts {
     /// What an empty chart offers: each starter chart to preview, or an empty
-    /// start (the header's New account, and Account groups). The chart is
+    /// start (the header's New account and New account group). The chart is
     /// never filled in before a person chooses.
     async fn starters(
         &mut self,
@@ -1334,51 +1146,6 @@ impl Accounts {
                 self.flash.success(message);
             }
             Err(failure) => self.flash.error(failure.text("The starter chart")),
-        }
-        Ok(())
-    }
-
-    async fn create(
-        &mut self,
-        db: &mut bilibi_database::Db,
-        scope: &Scope,
-        credential: &str,
-    ) -> Result<()> {
-        let Some(company) = self.target(db, scope).await? else {
-            self.flash.error("Select one company you can work in.");
-            return Ok(());
-        };
-        let Some(draft) = &mut self.draft else {
-            return Ok(());
-        };
-        match self
-            .pages
-            .submit_in(
-                db,
-                scope,
-                company,
-                credential,
-                "create",
-                "finance.ledger.account.create",
-                draft.input(),
-            )
-            .await?
-        {
-            Ok(done) => {
-                let code = done["result"]["record"]["code"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_owned();
-                self.draft = None;
-                self.flash.success(format!("Account {code} added."));
-            }
-            Err(Failure::Refused(refusal)) => {
-                draft.refusal = refusal;
-                draft.notice.clear();
-            }
-            Err(failure) => {
-                draft.notice = failure.text("The account");
-            }
         }
         Ok(())
     }

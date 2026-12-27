@@ -585,7 +585,8 @@ async fn book_page_proof(
     assert_eq!(used(db).await?, 1, "opening the book should mark MYR used");
     let mut opened_page = mount(db).await?;
     let seen = update(db, &mut opened_page, manager, LiveInput::Refresh).await?;
-    has(&seen, "ledger-book-controls-change");
+    has(&seen, "controlled-bookkeeping-toggle");
+    has(&seen, "duty-separation-toggle");
     let viewer = bilibi_finance_walkthrough_fixture::sign_in(db, services, 2, 9).await?;
     let mut viewer_page = pages
         .0
@@ -602,7 +603,8 @@ async fn book_page_proof(
         .expect("the book page mounts for a reader");
     let read = update(db, &mut viewer_page, &viewer, LiveInput::Refresh).await?;
     has(&read, "ledger-book-controls");
-    lacks(&read, "ledger-book-controls-change");
+    lacks(&read, "controlled-bookkeeping-toggle");
+    lacks(&read, "duty-separation-toggle");
     println!(
         "Book page and book.open: with no currency used yet and no currency manage, every current currency is offered; MYR is reviewed with no enable step, opens the book, is marked used in the same write, keeps its 2 decimal places and lands on Chart of accounts"
     );

@@ -98,26 +98,10 @@ bilibi_menu::contribute!(
         .order(4)
 );
 
-// Bilimbi Reports.Web.{BookkeepingLive,ApprovalExceptionsLive} routes/menu.
-inventory::submit! { Contribution::new(ROUTES, "finance/reports.controls", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Company,
-    method: Method::Get, path: "/finance/reports/controls", service: "finance/reports.control-pages", operation: "controls", access: Access::Capability(crate::VIEW), framed: true,
-}) }
+// Bilimbi Reports.Web.ApprovalExceptionsLive route/menu.
 inventory::submit! { Contribution::new(ROUTES, "finance/reports.approval-exceptions", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Company,
     method: Method::Get, path: "/finance/reports/approval-exceptions", service: "finance/reports.control-pages", operation: "approval-exceptions", access: Access::Capability(crate::VIEW), framed: true,
 }) }
-bilibi_menu::contribute!(
-    "finance/reports",
-    bilibi_menu::MenuItem::page(
-        "finance.reports.controls",
-        "Bookkeeping controls",
-        "/finance/reports/controls"
-    )
-    .company_scoped()
-    .icon("gmdi-money-r")
-    .under("finance.group.bookkeeping")
-    .requires(bilibi_menu::Requirement::Capability(crate::VIEW))
-    .order(1)
-);
 bilibi_menu::contribute!(
     "finance/reports",
     bilibi_menu::MenuItem::page(
@@ -161,12 +145,7 @@ inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_reg
 }) }
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "finance/reports.control-pages", bilibi_module_registry::Provenance { module: MODULE, source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
     service: "finance/reports.control-pages",
-    contracts: &[
-        ("turn_on", "finance.ledger.controlled_bookkeeping.set"),
-        ("turn_off", "finance.ledger.controlled_bookkeeping.set"),
-        ("change_separation", "finance.ledger.duty_separation.set"),
-        ("review", "finance.ledger.approval_exception.review"),
-    ],
+    contracts: &[("review", "finance.ledger.approval_exception.review")],
     pending: bilibi_module_registry::contributions::Pending::None,
 }) }
 

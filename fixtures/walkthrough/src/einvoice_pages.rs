@@ -44,6 +44,31 @@ async fn mount(
         .await?
         .unwrap())
 }
+async fn mount_documents(
+    db: &mut bilibi_database::Db,
+    services: &Services,
+    scope: &Scope,
+    attention: &str,
+) -> Outcome<State> {
+    let pages = services.get::<PageService<Scope, Error>>("finance/einvoice.pages")?;
+    let mut query = HashMap::new();
+    if !attention.is_empty() {
+        query.insert("attention".into(), attention.into());
+    }
+    Ok(pages
+        .0
+        .mount(PageRequest {
+            db,
+            operation: "index",
+            scope: Some(scope),
+            path: &HashMap::new(),
+            query: &query,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .unwrap())
+}
 async fn update(
     db: &mut bilibi_database::Db,
     state: &mut State,
@@ -538,7 +563,7 @@ pub async fn run() -> Outcome<()> {
         json!("production"),
     )
     .await?;
-    let mut reconciliation = mount(db, services, &manager, "reconciliation", month).await?;
+    let mut reconciliation = mount_documents(db, services, &manager, "not_in_books").await?;
     let id = issue(db, &einvoice, &manager, "NE6-RETRY-POST", None, false).await?;
     clear(db, &einvoice, &manager, id).await?;
     let failure = event(
@@ -766,7 +791,7 @@ pub async fn run() -> Outcome<()> {
     // The viewer joins the company in disposable fixture data, never product seeds.
     db.get().await?.batch_execute("INSERT INTO persons(id,tenant_id,code,name,kind,email) VALUES(4,1,'person_4','Lee Viewer','human','lee@example.test') ON CONFLICT DO NOTHING; INSERT INTO person_affiliations(id,tenant_id,person_id,organisation_id,title,work_email) VALUES(3,1,4,1,'Reviewer','viewer@example.test') ON CONFLICT DO NOTHING; UPDATE users SET person_id=4 WHERE tenant_id=1 AND id=2 AND person_id IS NULL; INSERT INTO user_desks(tenant_id,person_id,company_id) SELECT tenant_id,person_id,1 FROM users WHERE tenant_id=1 AND id=2 AND person_id IS NOT NULL ON CONFLICT DO NOTHING").await?;
     let viewer = sign_in(db, services, 1, 2).await?;
-    let mut read_only = mount(db, services, &viewer, "reconciliation", month).await?;
+    let mut read_only = mount_documents(db, services, &viewer, "not_in_books").await?;
     let body = update(db, &mut read_only, &viewer, LiveInput::Refresh).await?;
     assert!(!body.html.contains("data-event=\"retry_posting\""));
     let mut no_setup = mount(db, services, &viewer, "setup", month).await?;

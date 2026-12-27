@@ -303,7 +303,7 @@ The bootstrap creates real OAuth API and resource-bound PKCE MCP credentials in 
 
 `evidence_page_on` is the same authorized evidence contract on a caller-supplied PostgreSQL client or transaction. Use it for every page of one repeatable-read export (Reports auditor pack); the pooled `evidence_page` wrapper is a live read per page. Schema helpers remain private.
 
-Bills show account codes and names from the ledger account-list contract, and money with thousands separators and the book's decimal places. A separation-of-duties refusal links to Bookkeeping controls so a one-person company can review its approval control.
+Bills show account codes and names from the ledger account-list contract, and money with thousands separators and the book's decimal places. A separation-of-duties refusal links to Company books so a one-person company can review its approval control.
 
 ## Opening supplier register at accounting system conversion
 
