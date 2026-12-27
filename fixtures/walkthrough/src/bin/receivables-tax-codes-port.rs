@@ -84,7 +84,7 @@ async fn main() -> Outcome<()> {
                SELECT 60,1,'Sales Only',id,60 FROM user_identities \
                WHERE kind='staff' AND lower(email)='sales-only@example.test' \
                ON CONFLICT DO NOTHING; \
-             INSERT INTO user_desks(tenant_id,person_id,company_id) \
+             INSERT INTO user_desks(tenant_id,user_id,company_id) \
                VALUES (1,60,1) ON CONFLICT DO NOTHING; \
              SELECT setval(pg_get_serial_sequence('persons','id'),(SELECT max(id) FROM persons)); \
              SELECT setval(pg_get_serial_sequence('person_affiliations','id'),(SELECT max(id) FROM person_affiliations)); \

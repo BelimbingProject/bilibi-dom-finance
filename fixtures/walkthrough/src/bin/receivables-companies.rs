@@ -435,7 +435,7 @@ async fn main() -> Outcome<()> {
         "INSERT INTO persons(id,tenant_id,code,name,kind,email) VALUES(7,1,'person_7','Sam Sales','human','staff@example.test') ON CONFLICT DO NOTHING;
          INSERT INTO person_affiliations(id,tenant_id,person_id,organisation_id,title) VALUES(7,1,7,1,'Sales') ON CONFLICT DO NOTHING;
          UPDATE users SET person_id=7 WHERE tenant_id=1 AND id=3 AND person_id IS NULL;
-         INSERT INTO user_desks(tenant_id,person_id,company_id) SELECT tenant_id,person_id,1 FROM users WHERE tenant_id=1 AND id=3 AND person_id IS NOT NULL ON CONFLICT DO NOTHING;
+         INSERT INTO user_desks(tenant_id,user_id,company_id) SELECT tenant_id,id,1 FROM users WHERE tenant_id=1 AND id=3 ON CONFLICT DO NOTHING;
          SELECT setval(pg_get_serial_sequence('persons','id'),(SELECT max(id) FROM persons));
          SELECT setval(pg_get_serial_sequence('person_affiliations','id'),(SELECT max(id) FROM person_affiliations))",
     )

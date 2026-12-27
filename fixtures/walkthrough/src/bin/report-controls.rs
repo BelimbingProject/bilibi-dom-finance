@@ -175,15 +175,7 @@ async fn main() -> Outcome<()> {
     users
         .link_person(db, &authority, 7, affiliation.affiliation.person_id)
         .await?;
-    users
-        .set_desk(
-            db,
-            &authority,
-            affiliation.affiliation.organisation_id.get(),
-            affiliation.affiliation.person_id.get(),
-            true,
-        )
-        .await?;
+    users.set_desk(db, &authority, 1, 7, true).await?;
     // The reviewer works in Company 001 now; its first desk is Company 002.
     db.get()
         .await?

@@ -273,7 +273,7 @@ async fn main() -> Outcome<()> {
          INSERT INTO person_affiliations(id,tenant_id,person_id,organisation_id,title) VALUES(3,1,4,1,'Auditor'),(4,1,5,1,'Sales') ON CONFLICT DO NOTHING;
          UPDATE users SET person_id=4 WHERE tenant_id=1 AND id=2 AND person_id IS NULL;
          UPDATE users SET person_id=5 WHERE tenant_id=1 AND id=3 AND person_id IS NULL;
-         INSERT INTO user_desks(tenant_id,person_id,company_id) SELECT 1,person_id,c FROM users,(VALUES(1),(2)) v(c) WHERE tenant_id=1 AND id IN (2,3) AND person_id IS NOT NULL ON CONFLICT DO NOTHING;
+         INSERT INTO user_desks(tenant_id,user_id,company_id) SELECT 1,id,c FROM users,(VALUES(1),(2)) v(c) WHERE tenant_id=1 AND id IN (2,3) ON CONFLICT DO NOTHING;
          SELECT setval(pg_get_serial_sequence('persons','id'),(SELECT max(id) FROM persons));
          SELECT setval(pg_get_serial_sequence('person_affiliations','id'),(SELECT max(id) FROM person_affiliations))"
     ).await?;

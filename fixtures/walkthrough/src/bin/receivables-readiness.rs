@@ -139,7 +139,7 @@ async fn main() -> Outcome<()> {
                SELECT 50,1,'No Receivables',id,50 FROM user_identities WHERE kind='staff' AND lower(email)='norec@example.test' ON CONFLICT DO NOTHING; \
              INSERT INTO users(id,tenant_id,name,identity_id,person_id) \
                SELECT 51,1,'Sales Rep',id,51 FROM user_identities WHERE kind='staff' AND lower(email)='salesrep@example.test' ON CONFLICT DO NOTHING; \
-             INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES (1,50,1),(1,51,1) ON CONFLICT DO NOTHING; \
+             INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES (1,50,1),(1,51,1) ON CONFLICT DO NOTHING; \
              INSERT INTO principal_roles(tenant_id,user_id,role_id) \
                SELECT 1,50,id FROM roles WHERE tenant_id=1 AND code='no_receivables' ON CONFLICT DO NOTHING; \
              INSERT INTO principal_roles(tenant_id,user_id,role_id,company_id) \
