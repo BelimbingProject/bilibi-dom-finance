@@ -12,7 +12,7 @@ const DUTY: &str = "finance.ledger.duty_separation.set";
 const RULE: &str = "finance.ledger.journal.approval.policy";
 const CASE: &str = "finance.ledger.manual_journal";
 
-pub(super) async fn replace_role(
+pub async fn replace_role(
     db: &mut Db,
     services: &Services,
     user: i64,
