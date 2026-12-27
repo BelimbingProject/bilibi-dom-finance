@@ -419,6 +419,7 @@ fn describe(d: Document, linked: Option<(String, i64)>) -> Option<FiscalSource> 
                 description: line.description,
                 quantity: line.quantity,
                 unit_price: line.unit_price,
+                price_includes_tax: line.price_includes_tax,
                 tax_rate: line.tax_rate,
                 amount: line.amount.amount(),
                 tax_amount: line.tax_amount.amount(),

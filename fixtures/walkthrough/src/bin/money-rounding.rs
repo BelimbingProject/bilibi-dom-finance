@@ -18,7 +18,7 @@ use bilibi_finance_payables::{
 use bilibi_finance_receivables::{Receivables, TaxOptions};
 use bilibi_finance_sst::{MappingInput, Pins, RegistrationInput, Sst, TaxType};
 use bilibi_finance_walkthrough_fixture::{
-    clearance::{buyer, save},
+    clearance::{buyer, production_status, save},
     install,
     multi_currency_payables::render_page,
     payables::approve_then_post,
@@ -598,9 +598,7 @@ impl Proof<'_> {
         Ok(())
     }
 
-    /// The tax of `sent` in MYR as the authority reads it: the document's,
-    /// then its lines' added up.
-    fn myr_tax(sent: &bilibi_finance_einvoice::Document) -> Outcome<(Decimal, Decimal)> {
+    fn payload(sent: &bilibi_finance_einvoice::Document) -> Outcome<Value> {
         let payload = Einvoice::authority()
             .payload(
                 sent,
@@ -611,7 +609,13 @@ impl Proof<'_> {
                 sent.issued_at,
             )
             .map_err(|e| format!("{e:?}"))?;
-        let payload: Value = serde_json::from_slice(&payload.bytes)?;
+        Ok(serde_json::from_slice(&payload.bytes)?)
+    }
+
+    /// The tax of `sent` in MYR as the authority reads it: the document's,
+    /// then its lines' added up.
+    fn myr_tax(sent: &bilibi_finance_einvoice::Document) -> Outcome<(Decimal, Decimal)> {
+        let payload = Self::payload(sent)?;
         let tax = |of: &Value| -> Outcome<Decimal> {
             Ok(of["TaxTotal"][0]["TaxAmount"][0]["_"].to_string().parse()?)
         };
@@ -621,6 +625,72 @@ impl Proof<'_> {
             lines += tax(line)?;
         }
         Ok((tax(invoice)?, lines))
+    }
+
+    /// Check the actual MyInvois lines, since a false discount leaves the
+    /// amount payable unchanged.
+    async fn source_prices(&self, db: &mut Db) -> Outcome<()> {
+        // Use the fixture's recorded validation for the original, so the
+        // partial credit can reference it without sending anything.
+        let saved = save(
+            db,
+            self.services,
+            &self.approver,
+            Target::Company(OrganisationId::new(COMPANY)?),
+            "finance.einvoice.environment",
+            json!("production"),
+        )
+        .await?;
+        assert_eq!(saved, "stored");
+        let mut input = self.invoice(
+            "2026-02-05",
+            &[
+                ("Inclusive", "1", "106", Some(self.six)),
+                ("Exclusive", "3", "0.335", None),
+                ("Bulk", "20000", "10", Some(self.six)),
+                ("Small", "1", "0.09", Some(self.six)),
+            ],
+        );
+        for index in [0, 2, 3] {
+            input["lines"][index]["price_includes_tax"] = json!(true);
+        }
+        let invoice = self.issue(db, input).await?;
+        let draft = self.started(db, &invoice).await?;
+        assert_eq!(draft["lines"][0]["unit_price"], "100");
+        assert_eq!(draft["lines"][3]["tax_amount"], "0.01");
+        let sent = self.einvoice(db, &invoice, None).await?.document;
+        let payload = Self::payload(&sent)?;
+        let amount = |value: &Value| d(&value[0]["_"].to_string());
+        let lines = &payload["Invoice"][0]["InvoiceLine"];
+        for (index, price) in ["100", "0.335", "9.433963", "0.08"].iter().enumerate() {
+            let line = &lines[index];
+            let posted = &invoice.lines[index];
+            assert!(line.get("AllowanceCharge").is_none(), "{line}");
+            assert_eq!(amount(&line["Price"][0]["PriceAmount"]), d(price));
+            assert_eq!(
+                amount(&line["ItemPriceExtension"][0]["Amount"]),
+                posted.amount.amount()
+            );
+            assert_eq!(amount(&line["LineExtensionAmount"]), posted.amount.amount());
+            assert_eq!(
+                amount(&line["TaxTotal"][0]["TaxAmount"]),
+                posted.tax_amount.amount()
+            );
+        }
+        assert_eq!(sent.payable_amount, invoice.total.amount());
+        production_status(db, sent.id, "valid").await?;
+        // Three units at 0.335 posted as 1.01. The second one takes 0.33.
+        let part = ("Exclusive", "1", "0.335", None);
+        self.credit(db, invoice.id, "2026-02-06", part).await?;
+        let note = self.credit(db, invoice.id, "2026-02-06", part).await?;
+        let sent = self.einvoice(db, &note, None).await?.document;
+        let payload = Self::payload(&sent)?;
+        let line = &payload["Invoice"][0]["InvoiceLine"][0];
+        assert!(line.get("AllowanceCharge").is_none(), "{line}");
+        assert_eq!(amount(&line["Price"][0]["PriceAmount"]), d("0.33"));
+        assert_eq!(amount(&line["LineExtensionAmount"]), d("0.33"));
+        println!("  MyInvois prices exclude tax and partial credits carry no invented allowances");
+        Ok(())
     }
 
     async fn tax_in_myr(&self, db: &mut Db, checks: &mut Checks) -> Outcome<()> {
@@ -1522,6 +1592,7 @@ async fn main() -> Outcome<()> {
     proof.untaxed_sources(db, &mut checks).await?;
     proof.bill_form(db, &mut checks).await?;
     proof.payment_basis(db, &mut checks).await?;
+    proof.source_prices(db).await?;
     if !checks.wrong.is_empty() {
         return Err(format!(
             "{} of {} figures are wrong:\n  {}",

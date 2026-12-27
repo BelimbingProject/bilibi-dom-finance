@@ -21,7 +21,7 @@ use crate::authority::{Authority, ValidationContext};
 use crate::FieldError;
 use bilibi_currency::Places;
 use bilibi_database::Db;
-use bilibi_finance_ledger::EXCHANGE_RATE_PLACES;
+use bilibi_finance_ledger::{FiscalLine, EXCHANGE_RATE_PLACES};
 use jiff::civil::Date;
 use jiff::Timestamp;
 use rust_decimal::Decimal;
@@ -230,9 +230,8 @@ pub struct ValidAddress {
     pub country_code: String,
 }
 
-/// A line with its derived amounts: the subtotal is quantity times unit
-/// price, the amount is the subtotal less the discount plus the charge, and
-/// the tax is the amount times the rate, each rounded to the currency's places.
+/// A validated line. A posted source can supply the exact subtotal when
+/// the six-place unit price loses precision, and the tax it already charged.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ValidLine {
     pub description: String,
@@ -263,6 +262,7 @@ enum LineTax {
     Required,
 }
 
+pub(crate) const PRICE_PLACES: u32 = 6;
 const MAX_LINES: usize = 1_000;
 // Amounts are refused above this, never rounded.
 const MAX_AMOUNT_TEXT: &str = "999999999999999999.99";
@@ -364,21 +364,24 @@ impl Draft {
         authority: &impl Authority,
         context: &ValidationContext<'_>,
     ) -> Result<ValidDraft, Vec<FieldError>> {
-        self.validate_taxed(now, authority, context, context.consolidated)
+        self.validate_taxed(now, authority, context, context.consolidated, &[])
     }
 
-    /// [`Draft::validate`], saying whether the lines carry their own tax.
+    /// [`Draft::validate`] with the tax rule and any lines read from the
+    /// posted record. The caller cannot supply a subtotal.
     pub(crate) fn validate_taxed(
         &self,
         now: Timestamp,
         authority: &impl Authority,
         context: &ValidationContext<'_>,
         source_tax: bool,
+        posted: &[FiscalLine],
     ) -> Result<ValidDraft, Vec<FieldError>> {
         let shape = self.check(
             now,
             &authority.self_billed_document_types(),
             source_tax,
+            posted,
             context.places,
         );
         let mut errors = authority.validate(self, context);
@@ -397,11 +400,12 @@ impl Draft {
     /// are the document types whose counterparty is the `supplier` rather
     /// than the `buyer`, and `source_tax` is true only for a document whose
     /// lines must carry their `tax_amount`, and `places` the currency's.
-    pub(crate) fn check(
+    fn check(
         &self,
         now: Timestamp,
         self_billed_types: &[&str],
         source_tax: bool,
+        posted: &[FiscalLine],
         places: Places,
     ) -> Result<ValidDraft, Vec<FieldError>> {
         let mut errors = Errors::new("");
@@ -516,6 +520,7 @@ impl Draft {
                 line.check(
                     &format!("lines[{index}]"),
                     line_tax,
+                    posted.get(index),
                     places,
                     &mut errors.errors,
                 )
@@ -691,6 +696,7 @@ impl DraftLine {
         &self,
         prefix: &str,
         line_tax: LineTax,
+        posted: Option<&FiscalLine>,
         places: Places,
         all: &mut Vec<FieldError>,
     ) -> Option<ValidLine> {
@@ -736,7 +742,7 @@ impl DraftLine {
             errors.add("tax_rate", "must be less than or equal to 100");
         }
         scale(&mut errors, "quantity", quantity, 6);
-        scale(&mut errors, "unit_price", unit_price, 6);
+        scale(&mut errors, "unit_price", unit_price, PRICE_PLACES);
         // Both operands are numeric(20,6), not the amounts' numeric(22,4).
         for (field, value) in [("quantity", quantity), ("unit_price", unit_price)] {
             if value.is_some_and(|v| v >= Decimal::from(100_000_000_000_000_i64)) {
@@ -764,10 +770,20 @@ impl DraftLine {
             else {
                 return None;
             };
-            // subtotal = quantity x unit price; line amount = subtotal -
-            // discount + charge; tax = line amount x rate. Each rounds to
-            // the currency's places.
-            match places.line(quantity, unit_price) {
+            // A six-place unit price can lose a cent over many units. Only
+            // the matching, unadjusted source line can supply that subtotal.
+            let subtotal = posted
+                .filter(|line| {
+                    discount.is_zero()
+                        && charge.is_zero()
+                        && description.as_ref() == Some(&line.description)
+                        && quantity == line.quantity
+                        && tax_rate == line.tax_rate.unwrap_or_default()
+                        && Some(unit_price) == crate::fiscal::net_price(line, places)
+                })
+                .and_then(|line| places.check(line.amount).ok())
+                .or_else(|| places.line(quantity, unit_price));
+            match subtotal {
                 Some(subtotal) if subtotal <= max_amount() => {
                     let line_amount = subtotal - discount + charge;
                     if line_amount.is_sign_negative() && !line_amount.is_zero() {

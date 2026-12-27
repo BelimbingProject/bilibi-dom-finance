@@ -97,6 +97,8 @@ pub struct FiscalLine {
     pub description: String,
     pub quantity: Decimal,
     pub unit_price: Decimal,
+    /// Whether the quoted unit price includes tax. The posted amount is always net.
+    pub price_includes_tax: bool,
     /// A percentage; `None` for a line with no tax.
     pub tax_rate: Option<Decimal>,
     /// The line's amount and tax as posted. A line that completes a part of

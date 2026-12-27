@@ -248,6 +248,7 @@ impl Einvoice {
         company_id: i64,
         company_name: String,
         draft_json: &Value,
+        posted: &[bilibi_finance_ledger::FiscalLine],
         blocking_document: Option<&str>,
     ) -> Result<(bool, Vec<MissingField>, PrefillReadiness)> {
         let authority = Self::authority();
@@ -279,10 +280,11 @@ impl Einvoice {
                 .draft_places(client, scope, parsed.currency_code.as_deref())
                 .await?,
         };
-        let validation_errors: Vec<FieldError> = match parsed.validate(now, &authority, &context) {
-            Ok(_) => Vec::new(),
-            Err(errs) => errs,
-        };
+        let validation_errors: Vec<FieldError> =
+            match parsed.validate_taxed(now, &authority, &context, false, posted) {
+                Ok(_) => Vec::new(),
+                Err(errs) => errs,
+            };
         let mut missing = snap.supplier_missing.clone();
         for err in validation_errors {
             if err.field == "supplier" {
