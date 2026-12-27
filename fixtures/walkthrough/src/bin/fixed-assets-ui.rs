@@ -185,15 +185,7 @@ async fn main() -> Outcome<()> {
     users
         .link_person(db, &admin, 7, affiliation.affiliation.person_id)
         .await?;
-    users
-        .set_desk(
-            db,
-            &admin,
-            affiliation.affiliation.organisation_id.get(),
-            affiliation.affiliation.person_id.get(),
-            true,
-        )
-        .await?;
+    users.set_desk(db, &admin, COMPANY, 7, true).await?;
     let grants = services.get::<Grants>("base/authz.grants")?;
     for cap in [
         bilibi_finance_fixed_assets::VIEW,

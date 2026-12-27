@@ -123,7 +123,7 @@ async fn main() -> Outcome<()> {
                SELECT 60,1,'No Einvoice',id,60 FROM user_identities WHERE kind='staff' AND lower(email)='noeinv@example.test' ON CONFLICT DO NOTHING; \
              INSERT INTO users(id,tenant_id,name,identity_id,person_id) \
                SELECT 61,1,'Einvoice Viewer',id,61 FROM user_identities WHERE kind='staff' AND lower(email)='einvview@example.test' ON CONFLICT DO NOTHING; \
-             INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES (1,60,1),(1,61,1) ON CONFLICT DO NOTHING; \
+             INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES (1,60,1),(1,61,1) ON CONFLICT DO NOTHING; \
              INSERT INTO principal_roles(tenant_id,user_id,role_id) \
                SELECT 1,60,id FROM roles WHERE tenant_id=1 AND code='no_einvoice' ON CONFLICT DO NOTHING; \
              INSERT INTO principal_roles(tenant_id,user_id,role_id,company_id) \

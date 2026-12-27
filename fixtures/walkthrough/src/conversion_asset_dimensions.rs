@@ -31,18 +31,18 @@ async fn setup_company_with_dimensions(
 ) -> Outcome<Value> {
     let admin = sign_in(db, services, 1, 4).await?;
     let users = services.get::<bilibi_core::user::UserService>("core/user.accounts")?;
-    for person in [1, 4] {
+    for user in [1, 4] {
         let assigned = db
             .get()
             .await?
             .query_opt(
-                "SELECT id FROM user_desks WHERE tenant_id=1 AND company_id=$1 AND person_id=$2",
-                &[&company, &person],
+                "SELECT id FROM user_desks WHERE tenant_id=1 AND company_id=$1 AND user_id=$2",
+                &[&company, &user],
             )
             .await?
             .is_some();
         if !assigned {
-            users.set_desk(db, &admin, company, person, true).await?;
+            users.set_desk(db, &admin, company, user, true).await?;
         }
     }
     let reviewer = in_company(db, services, 4, company).await?;

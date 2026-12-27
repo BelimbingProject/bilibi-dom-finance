@@ -67,18 +67,18 @@ async fn setup(db: &mut Db, services: &Services, company: i64) -> Outcome<Value>
     // Workplace reach is explicit on the pinned Platform. Capability grants
     // alone do not let a fixture preparer or reviewer work in another company.
     let users = services.get::<bilibi_core::user::UserService>("core/user.accounts")?;
-    for person in [1, 4, 5, 6] {
+    for user in [1, 4, 2, 3] {
         let assigned = db
             .get()
             .await?
             .query_opt(
-                "SELECT id FROM user_desks WHERE tenant_id=1 AND company_id=$1 AND person_id=$2",
-                &[&company, &person],
+                "SELECT id FROM user_desks WHERE tenant_id=1 AND company_id=$1 AND user_id=$2",
+                &[&company, &user],
             )
             .await?
             .is_some();
         if !assigned {
-            users.set_desk(db, &admin, company, person, true).await?;
+            users.set_desk(db, &admin, company, user, true).await?;
         }
     }
     let admin = in_company(db, services, 4, company).await?;
@@ -1618,17 +1618,17 @@ async fn main() -> Outcome<()> {
         c.batch_execute("INSERT INTO persons(id,tenant_id,code,name,kind,email) VALUES(1,1,'ada_manager','Ada Manager','human','manager@example.test') ON CONFLICT DO NOTHING;
         INSERT INTO person_affiliations(id,tenant_id,person_id,organisation_id,title) VALUES(1,1,1,1,'Manager') ON CONFLICT DO NOTHING;
         INSERT INTO user_identities(kind,email,password_hash,last_tenant_id) SELECT 'staff','manager@example.test',i.password_hash,1 FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.id=6 AND i.email='ai@agent.my' ON CONFLICT DO NOTHING; INSERT INTO users(id,tenant_id,name,identity_id,person_id) SELECT 1,1,'Ada Manager',id,1 FROM user_identities WHERE kind='staff' AND lower(email)='manager@example.test' ON CONFLICT DO NOTHING;
-        INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,1,1) ON CONFLICT DO NOTHING;").await?;
+        INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,1,1) ON CONFLICT DO NOTHING;").await?;
     }
     install(db, &app.services).await?;
     // Identity-only fixture repair: the reviewer has a real Person affiliation,
     // so browser sessions can choose the current company. No business rows use SQL.
-    db.get().await?.batch_execute("INSERT INTO persons(id,tenant_id,code,name,kind,email) VALUES(4,1,'person_4','Conversion reviewer','human','admin@example.test') ON CONFLICT DO NOTHING; INSERT INTO person_affiliations(id,tenant_id,person_id,organisation_id,title,work_email) VALUES(3,1,4,1,'Reviewer','admin@example.test') ON CONFLICT DO NOTHING; UPDATE users SET person_id=4 WHERE tenant_id=1 AND id=4 AND person_id IS NULL; INSERT INTO user_desks(tenant_id,person_id,company_id) SELECT tenant_id,person_id,1 FROM users WHERE tenant_id=1 AND id=4 AND person_id IS NOT NULL ON CONFLICT DO NOTHING;").await?;
+    db.get().await?.batch_execute("INSERT INTO persons(id,tenant_id,code,name,kind,email) VALUES(4,1,'person_4','Conversion reviewer','human','admin@example.test') ON CONFLICT DO NOTHING; INSERT INTO person_affiliations(id,tenant_id,person_id,organisation_id,title,work_email) VALUES(3,1,4,1,'Reviewer','admin@example.test') ON CONFLICT DO NOTHING; UPDATE users SET person_id=4 WHERE tenant_id=1 AND id=4 AND person_id IS NULL; INSERT INTO user_desks(tenant_id,user_id,company_id) SELECT tenant_id,id,1 FROM users WHERE tenant_id=1 AND id=4 ON CONFLICT DO NOTHING;").await?;
     db.get().await?.batch_execute("INSERT INTO persons(id,tenant_id,code,name,kind,email) VALUES(5,1,'conversion_viewer','Conversion statement preparer','human','viewer@example.test'),(6,1,'conversion_staff','Conversion independent signer','human','staff@example.test') ON CONFLICT DO NOTHING;
     INSERT INTO person_affiliations(id,tenant_id,person_id,organisation_id,title) VALUES(4,1,5,1,'Statement preparer'),(5,1,6,1,'Independent signer') ON CONFLICT DO NOTHING;
     UPDATE users SET person_id=5 WHERE tenant_id=1 AND id=2 AND person_id IS NULL;
     UPDATE users SET person_id=6 WHERE tenant_id=1 AND id=3 AND person_id IS NULL;
-    INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,5,1),(1,6,1) ON CONFLICT DO NOTHING;
+    INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,2,1),(1,3,1) ON CONFLICT DO NOTHING;
     SELECT setval(pg_get_serial_sequence('persons','id'),GREATEST((SELECT max(id) FROM persons),1));
     SELECT setval(pg_get_serial_sequence('person_affiliations','id'),GREATEST((SELECT max(id) FROM person_affiliations),1));").await?;
     let admin = sign_in(db, &app.services, 1, 4).await?;
@@ -1670,7 +1670,7 @@ async fn main() -> Outcome<()> {
             .get()
             .await?
             .query_opt(
-                "SELECT id FROM user_desks WHERE tenant_id=1 AND company_id=1 AND person_id=3",
+                "SELECT id FROM user_desks WHERE tenant_id=1 AND company_id=1 AND user_id=6",
                 &[],
             )
             .await?
@@ -1678,7 +1678,7 @@ async fn main() -> Outcome<()> {
         if !assigned {
             app.services
                 .get::<bilibi_core::user::UserService>("core/user.accounts")?
-                .set_desk(db, &operator, 1, 3, true)
+                .set_desk(db, &operator, 1, 6, true)
                 .await?;
         }
         bilibi_finance_walkthrough_fixture::assets_lifecycle::credentials(db, &app.services)
@@ -1789,11 +1789,6 @@ async fn launcher_credentials(db: &mut Db, services: &Services) -> Outcome<()> {
     let (tenant, user): (i64, i64) = (row.get(0), row.get(1));
     let scope = sign_in(db, services, tenant, user).await?;
     if std::env::var("BILIBI_CREDITS_PROOF").as_deref() == Ok("disposable") {
-        let person = scope
-            .actor()
-            .person()
-            .ok_or("launcher administrator has no Person")?
-            .get();
         let users = services.get::<bilibi_core::user::UserService>("core/user.accounts")?;
         for company in [8, 9] {
             let client = db.get().await?;
@@ -1804,7 +1799,7 @@ async fn launcher_credentials(db: &mut Db, services: &Services) -> Outcome<()> {
             )
             .await?;
             if !assigned {
-                users.set_desk(db, &scope, company, person, true).await?;
+                users.set_desk(db, &scope, company, user, true).await?;
             }
             services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?
                 .set_duty_separation(db, &scope, company, false, Some("Disposable single-person browser/MCP parity fixture; retain every same-person approval exception")).await?;
