@@ -58,6 +58,7 @@ pub(super) struct Book {
     company: i64,
     currency: String,
     units: String,
+    /// The approval choice the form shows; empty until it is first drawn.
     approver: String,
     refusal: Refusal,
     notice: String,
@@ -98,7 +99,7 @@ impl Book {
             company,
             currency: String::new(),
             units: "2".into(),
-            approver: "one_person".into(),
+            approver: String::new(),
             refusal: Refusal::default(),
             notice: String::new(),
             options: Options::default(),
@@ -138,7 +139,16 @@ impl Book {
                     }
                     None => {
                         self.load_options(db, scope).await?;
-                        body.push(&self.open_form(db, scope, &state).await?)
+                        let can_choose =
+                            crate::duties::can_choose(&**db.get().await?, scope, self.company)
+                                .await?;
+                        // Keep what the form shows, so opening sends exactly that.
+                        if !can_choose {
+                            self.approver = "someone_else".into();
+                        } else if self.approver.is_empty() {
+                            self.approver = "one_person".into();
+                        }
+                        body.push(&self.open_form(db, scope, &state, can_choose).await?)
                     }
                 },
             }
@@ -263,6 +273,7 @@ impl Book {
         db: &bilibi_database::Db,
         scope: &Scope,
         state: &view::BookState,
+        can_choose: bool,
     ) -> Result<Html> {
         // A saved setting is the company's and stands: opening the book
         // neither overwrites nor silently contradicts it.
@@ -379,17 +390,23 @@ impl Book {
                 .hint(units_hint)
                 .errors(errors("minor_units")),
         )?);
-        if let Some(required) = saved_approval {
+        if saved_approval.is_some() || !can_choose {
+            let choice = if saved_approval.unwrap_or(true) {
+                "Someone else must approve"
+            } else {
+                "The preparer may approve their own"
+            };
+            let note = match (saved_approval, can_choose) {
+                (Some(_), true) => ". This is the company's saved setting; you can change it here after opening the book.",
+                (Some(_), false) => ". This is the company's saved setting.",
+                (None, _) => "",
+            };
             body.push(&render(Facts {
                 id: "ledger-book-approver-saved",
                 items: vec![Fact {
                     title: "Finance approvals",
                     id: "ledger-book-approver",
-                    value: Html::text(if required {
-                        "Someone else must approve. This is the company's saved setting; you can change it here after opening the book."
-                    } else {
-                        "The preparer may approve their own. This is the company's saved setting; you can change it here after opening the book."
-                    }),
+                    value: Html::text(&format!("{choice}{note}")),
                 }],
             })?);
         } else {
@@ -454,7 +471,9 @@ impl Book {
             if currency["reference"].as_str() == Some("unchecked") {
                 detail.push_str(&format!("{code} was not checked. Make sure it is right. "));
             }
-            let separation_required = saved_approval.unwrap_or(self.approver != "one_person");
+            let separation_required = after["separation_required"]
+                .as_bool()
+                .ok_or(Error::Internal)?;
             detail.push_str(if separation_required { "The currency and decimal places are permanent. Bills, payments and other Finance records need someone else's approval. Manual journals follow their own approval rules." } else { "The currency and decimal places are permanent. The preparer may approve their own bills, payments and other Finance records; each such approval is listed in Approval exceptions. Manual journals follow their own approval rules." });
             html.push(&render(ConfirmDialog {
                 id: "ledger-book-confirm",
@@ -499,10 +518,10 @@ impl LiveState<Scope, Error> for Book {
                                 self.units = listed.minor_units.to_string();
                             }
                         }
-                        self.approver = fields
-                            .get("approver")
-                            .cloned()
-                            .unwrap_or_else(|| "one_person".into());
+                        // A read-only choice is not posted; keep the one shown.
+                        if let Some(approver) = fields.get("approver") {
+                            self.approver = approver.clone();
+                        }
                         self.refusal = Refusal::default();
                         self.notice.clear();
                     }

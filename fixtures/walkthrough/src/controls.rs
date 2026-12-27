@@ -579,7 +579,7 @@ pub async fn run(
         ledger.get_duty_separation(db, &manager, COMPANY).await,
     );
     show(
-        "contractor (staff: no duty-separation.manage) turns it off",
+        "contractor without permission tries to turn it off",
         ledger
             .set_duty_separation(db, &contractor, COMPANY, false, Some("Small team"))
             .await,

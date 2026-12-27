@@ -64,7 +64,7 @@ Resolve the `Ledger` service (`finance/ledger.ledger`) from the registry and cal
 | `list_late_recordings` | `finance.ledger.view` | Entries recorded 45 or more days after their date, with their reviews (see Late recordings) |
 | `record_late_recording_review` | `finance.ledger.late-recordings.review` | An independent reviewer's `reason` for one late entry |
 | `get_duty_separation` | `finance.ledger.view` | Whether other Finance approvals require separation of duties, and its latest change |
-| `set_duty_separation` | `finance.ledger.duty-separation.manage` | Turns it on, or off with a `reason`; a call that changes nothing records nothing |
+| `set_duty_separation` | `finance.ledger.duty-separation.manage` | Changes the [separation of duties setting](#separation-of-duties). A call that changes nothing records nothing. |
 | `list_duty_separation_changes` | `finance.ledger.view` | Every change, oldest first |
 | `check_approval` | `finance.ledger.view` | A Finance module's approval, inside its own transaction: refused as `SamePerson` or recorded as an approval exception (see Separation of duties) |
 | `list_approval_exceptions`, `get_approval_exception` | `finance.ledger.view` | The exceptions log with each review; `ExceptionNotFound` |
@@ -232,6 +232,10 @@ This is a side-by-side operational comparison. Balances are not summed across co
 
 Twelve keys, verbatim from Bilimbi, and three port additions (`.templates.manage`, which publishes reusable charts and sets the starter-chart proposal; `.exchange-rates.manage`, which maintains company exchange rate types and dated exchange rates; and `.dimensions.manage`, which maintains analytical dimensions, values and account rules), under the `finance` domain, all granted to `tenant_owner`: `finance.ledger.view`, `.accounts.manage`, `.exchange-rates.manage`, `.dimensions.manage`, `.templates.manage`, `.entries.post`, `.periods.manage`, `.periods.reopen`, `.periods.lock`, `.duty-separation.manage`, `.controlled-bookkeeping.manage`, `.late-recordings.review`, `.journals.submit`, `.journals.approve` and `.approval-exceptions.review`. The module declares the verbs `post`, `reopen` and `lock` as Bilimbi does, and also `submit` and `review`, which no Bilibi Platform module declares (Bilibi merges verbs across modules).
 
+Finance grants `finance.ledger.duty-separation.manage` through the Tenant Owner and Tenant Admin roles, and Staff does not hold it. Tenant Admin also gets `workflow.approvals.view`, so it opens **Approval rules** and publishes the Manual journals rules there. It gets no ledger read access: the Book page and the setting's history need `finance.ledger.view` from a Finance role as well, and without one a Tenant Admin sets separation of duties through `finance.ledger.duty_separation.set`, which answers only the setting. Writes using this capability also require work access to the target company.
+
+An installed site picks up these assignments when its built-in roles are updated: the launcher and `bilibi-web seed-production` do it during an upgrade, and `bilibi-web authz-reconcile` does it on its own. Custom roles, copies of Staff and direct grants or denials are left as they are, so review those that hold `finance.ledger.duty-separation.manage`. Books, saved separation settings, approval rules and pending journals do not change.
+
 ## Money
 
 `Money` is a `rust_decimal` amount held to a book's `MinorUnits`: `Money::parse("12.50", units)` and `Money::new(decimal, units)` refuse an amount with more decimal places than the book's minor units (`has more than N decimal places`) and one of sixteen or more digits before the point, the `numeric(20,4)` column's range. `shown(units)` writes it with exactly the book's decimal places.
@@ -258,7 +262,7 @@ A posted entry is never edited or deleted. `reverse_entry(scope, company_id, ent
 
 ## Separation of duties
 
-This section covers Finance consumers still using `check_approval`; manual journals use the shared case below.
+This setting covers Finance approvals that use `check_approval`. The company Book page and `set_duty_separation` both require the [duty-separation management capability](#capabilities) to change it; the Book page also needs `finance.ledger.view` to open. `set_duty_separation` returns the latest change (who, when, why) only to a person with `finance.ledger.view`. Manual journals follow their own Workflow rules.
 
 A company requires separation of duties unless it turns it off. The setting is the latest of its append-only changes (`DutySeparationChange`); with none, separation is required. `set_duty_separation(scope, company_id, required, reason)` turns it off only with a reason (`reason is required to turn separation off`).
 
@@ -271,6 +275,8 @@ A company requires separation of duties unless it turns it off. The setting is t
 `Ledger::pending_journal_count` counts journals awaiting a decision under the ledger view capability; Finance home links that count to the submitted journals list.
 
 Manual journals opt into Workflow's optional approval pattern (`ApprovalAdapter::optional_approval`, case `finance.ledger.manual_journal`). With no published company rule, an authorized person (`finance.ledger.journals.submit` and `finance.ledger.journals.approve`) completes manual and opening journals in one action, posting the entry and recording the immutable `posted` journal decision under their name without creating an approval round; a submit-only role (`external_accountant`) is refused until an administrator publishes a rule. To require approval, open **Approval rules**, choose the current company and **Manual journals**, review the proposed rules and publish them with a reason. Boot, opening a book and submission do not install a policy, and migration `026` installs an equivalent independent one-step rule only for companies that already used independent journal approval. Rules can add stages, named reviewers, cover, amount conditions (in the book's currency against total debits) and reminders, or be withdrawn later while pending journals keep the rule they were submitted under.
+
+Managing Manual journals rules also requires the [duty-separation management capability](#capabilities).
 
 When a rule is published, `submit_journal(scope, company_id, &NewEntry)` validates and keeps immutable lines, then creates the Workflow round in that same transaction. The journal's ID identifies its immutable revision. Workflow keeps the preparer account and impersonator, resolves their Person identities, and checks both at decision time. An agent represents its account holder and never supplies another independent approval.
 
@@ -517,7 +523,7 @@ A book is opened once with its currency fixed; an account keeps its code and typ
 
 `evidence_page_on` is the same authorized evidence contract on a caller-supplied PostgreSQL client or transaction. Use it for every page of one repeatable-read export (Reports auditor pack); the pooled `evidence_page` wrapper is a live read per page. Schema helpers remain private.
 
-Opening a book through `finance.ledger.book.open` records that the preparer may approve their own bills, payments and other Finance records, unless `separation_required` is true. That disallowance needs `finance.ledger.duty-separation.manage` and leaves no duty-separation row, which still means a second person must approve. A company that already has a duty-separation setting keeps it: opening a book neither overwrites nor contradicts it, and the review shows the saved value. Omitting `separation_required` records the default. The row is attributed to the person who opened the book. A company that already has a book is unchanged. Manual journals follow their own approval rules. A same-person refusal names the control and the Approval exceptions address.
+When opening a book through `finance.ledger.book.open`, anyone who can open it may require a second approver. Only someone who manages separation of duties can choose self-approval. With no saved setting, omitting `separation_required` allows self-approval for an authorized opener and requires a second approver for everyone else. A company that already has a duty-separation setting keeps it: opening a book neither overwrites nor contradicts it, and the review shows the saved value. A new self-approval setting records who opened the book. A company that already has a book is unchanged. Manual journals follow their own approval rules. A same-person refusal names the control and the Approval exceptions address.
 
 `Money::display` formats a page amount with thousands separators and the book's decimal places. `Money::shown` remains plain decimal notation for editable values. `Money::parse` reads an amount as a person types or pastes it, with or without thousands commas (`1,250.00`); a comma that is not a thousands separator (`1,25`) is refused as `must be a number, like 1,250.00`, never read as a larger number. `Money::ungrouped` gives a module's own figure parser (a quantity, a unit price) the same rule.
 

@@ -62,6 +62,21 @@ pub(crate) async fn authorize_on(
         .map_err(refusal)
 }
 
+/// Whether the person holds the capability in this company, for what to show
+/// or default. A write still authorizes with [`authorize_on`].
+pub(crate) async fn allowed_on(
+    client: &dyn OperationClient,
+    scope: &Scope,
+    company: i64,
+    capability: &str,
+) -> bilibi_database::Result<bool> {
+    match bilibi_company::authorize_work_target(client, scope, company, capability).await {
+        Ok(_) => Ok(true),
+        Err(bilibi_database::Error::Forbidden | bilibi_database::Error::Unauthorized) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 fn id(input: &Value, field: &str) -> Result<i64> {
     input[field]
         .as_i64()
@@ -327,16 +342,15 @@ impl Write {
                 })
                 .map_err(LedgerError::Invalid)?;
                 let currency = currency::facts(&valid.currency_code, units, &chosen);
-                let requested = input["separation_required"].as_bool().unwrap_or(false);
-                // A saved setting is the company's, already in force: opening a
-                // book neither overwrites nor silently contradicts it.
                 let existing = duties::latest_change(client, tenant, company).await?;
-                let separation_required = existing
-                    .as_ref()
-                    .map_or(requested, |change| change.required);
-                if separation_required && existing.is_none() {
-                    authorize_on(client, scope, company, MANAGE_DUTY_SEPARATION).await?;
-                }
+                let separation_required = duties::opening_required(
+                    client,
+                    scope,
+                    company,
+                    existing.as_ref(),
+                    input["separation_required"].as_bool(),
+                )
+                .await?;
                 let reason = (existing.is_none() && !separation_required)
                     .then(|| duties::SELF_APPROVAL_REASON.to_owned());
                 json!({"before":null,"after":{"company_id":company,"currency_code":valid.currency_code,"minor_units":valid.minor_units,"currency":currency,"controlled":true,"separation_required":separation_required,"approval_reason":reason},"duty_separation":existing})
@@ -1003,7 +1017,11 @@ impl WriteHandler for Write {
                             currency_code: code,
                             minor_units,
                         },
-                        !input["separation_required"].as_bool().unwrap_or(false),
+                        Some(
+                            review["changes"]["after"]["separation_required"]
+                                .as_bool()
+                                .ok_or(Error::Internal)?,
+                        ),
                     )
                     .await
                     .map_err(invalid)?;

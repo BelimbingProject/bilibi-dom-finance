@@ -105,7 +105,7 @@ async fn main() -> Outcome<()> {
             .await?;
     }
     if unopened && book_proof {
-        book_page_proof(db, services, &manager).await?;
+        book_page_proof(db, services, &manager, &reviewer).await?;
     } else if unopened && std::env::args().any(|arg| arg == "bare") {
         // An adopter who has opened the book and nothing else: the chart is
         // empty, so the starter charts are offered.
@@ -474,6 +474,7 @@ async fn book_page_proof(
     db: &mut bilibi_database::Db,
     services: &Services,
     manager: &Scope,
+    reviewer: &Scope,
 ) -> Outcome<()> {
     // A page write carries the person's session, as the browser's does.
     let login = services
@@ -552,6 +553,7 @@ async fn book_page_proof(
     ] {
         lacks(&offered, gone);
     }
+    approval_choice(db, services, &mut state, manager, reviewer, &login.token).await?;
     // Choosing a currency brings its standard decimal places (MYR: 2).
     let cleared = json!({"type":"validate","book[currency_code]":"","book[minor_units]":"0","book[approver]":"someone_else"});
     act(db, &mut state, manager, &login.token, &cleared).await?;
@@ -608,6 +610,52 @@ async fn book_page_proof(
     println!(
         "Book page and book.open: with no currency used yet and no currency manage, every current currency is offered; MYR is reviewed with no enable step, opens the book, is marked used in the same write, keeps its 2 decimal places and lands on Chart of accounts"
     );
+    Ok(())
+}
+
+/// The approval choice sent is the one the form shows: a permission given or
+/// taken while the form is open never opens the book with self-approval the
+/// person did not choose.
+async fn approval_choice(
+    db: &mut bilibi_database::Db,
+    services: &Services,
+    state: &mut State,
+    manager: &Scope,
+    reviewer: &Scope,
+    token: &str,
+) -> Outcome<()> {
+    use bilibi_authz::grants::{Direct, Grants};
+    const KEY: &str = bilibi_finance_ledger::MANAGE_DUTY_SEPARATION;
+    let grants = services.get::<Grants>("base/authz.grants")?;
+    let review = json!({"type":"review_open"});
+    let typed = json!({"type":"validate","book[currency_code]":"MYR","book[minor_units]":"2"});
+    let mut chosen = typed.clone();
+    chosen["book[approver]"] = json!("one_person");
+    let own = "The preparer may approve their own bills";
+    let independent = "need someone else";
+
+    // Chosen, then no longer permitted: refused, and the form says what holds.
+    act(db, state, manager, token, &chosen).await?;
+    grants
+        .set_direct(db, reviewer, manager.user(), KEY, Some(Direct::Deny))
+        .await?;
+    let refused = act(db, state, manager, token, &review).await?;
+    lacks(&refused, "ledger-book-confirm");
+    has(&refused, "ledger-book-notice");
+    has(&refused, "ledger-book-approver-saved");
+    lacks(&refused, "book[approver]");
+    // Shown as fixed, then permitted: the shown choice is still what is sent.
+    act(db, state, manager, token, &typed).await?;
+    grants
+        .set_direct(db, reviewer, manager.user(), KEY, None)
+        .await?;
+    let kept = act(db, state, manager, token, &review).await?;
+    has(&kept, "ledger-book-confirm");
+    has(&kept, independent);
+    lacks(&kept, own);
+    has(&kept, "book[approver]");
+    act(db, state, manager, token, &json!({"type":"cancel_open"})).await?;
+    println!("Book page: the approval choice sent is the one shown, through a permission change");
     Ok(())
 }
 
