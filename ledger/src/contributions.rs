@@ -67,8 +67,8 @@ pub const CAPABILITIES: [&str; 15] = [
     REVIEW_EXCEPTIONS,
 ];
 
-/// Staff reads, posts and approves. It does not manage exchange rates.
-const STAFF: [&str; 14] = [
+/// Staff reads, posts and approves. Tenant administrators manage duty separation.
+const STAFF: [&str; 13] = [
     VIEW,
     MANAGE_ACCOUNTS,
     MANAGE_DIMENSIONS,
@@ -77,7 +77,6 @@ const STAFF: [&str; 14] = [
     MANAGE_PERIODS,
     REOPEN_PERIODS,
     LOCK_PERIODS,
-    MANAGE_DUTY_SEPARATION,
     MANAGE_CONTROLLED_BOOKKEEPING,
     REVIEW_LATE_RECORDINGS,
     SUBMIT_JOURNALS,
@@ -108,18 +107,24 @@ inventory::submit! { Contribution::new(VOCABULARY, "finance/ledger", provenance!
         C::tenant(MANAGE_CONTROLLED_BOOKKEEPING), C::tenant(REVIEW_LATE_RECORDINGS), C::company(SUBMIT_JOURNALS),
         C::tenant(APPROVE_JOURNALS), C::tenant(REVIEW_EXCEPTIONS),
     ],
-    roles: &[RoleDefinition::staff(&STAFF), RoleDefinition {
-        code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly",
-        grant_all: false, capabilities: &CAPABILITIES,
-    }, RoleDefinition {
-        code: "external_accountant", name: "External accountant",
-        description: "Read the company ledger and reports, export accounting records and submit adjusting journals for approval.",
-        grant_all: false, capabilities: &[VIEW, SUBMIT_JOURNALS],
-    }, RoleDefinition {
-        code: APPOINTED_AUDITOR, name: "Appointed auditor",
-        description: "Read-only access to ledger, reports and evidence for an audit engagement (payroll details need the payroll role).",
-        grant_all: false, capabilities: &[VIEW],
-    }],
+    roles: &[
+        RoleDefinition::staff(&STAFF),
+        RoleDefinition::extension("tenant_admin", &[MANAGE_DUTY_SEPARATION]),
+        RoleDefinition {
+            code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly",
+            grant_all: false, capabilities: &CAPABILITIES,
+        },
+        RoleDefinition {
+            code: "external_accountant", name: "External accountant",
+            description: "Read the company ledger and reports, export accounting records and submit adjusting journals for approval.",
+            grant_all: false, capabilities: &[VIEW, SUBMIT_JOURNALS],
+        },
+        RoleDefinition {
+            code: APPOINTED_AUDITOR, name: "Appointed auditor",
+            description: "Read-only access to ledger, reports and evidence for an audit engagement (payroll details need the payroll role).",
+            grant_all: false, capabilities: &[VIEW],
+        },
+    ],
     system_principals: &[
         SystemPrincipalDefinition {
             name: crate::inventory_accounting::INVENTORY_PRINCIPAL,

@@ -574,12 +574,20 @@ pub async fn run(
     );
 
     println!("\n== Separation of duties (company 1 has never changed it)");
+    let roles = &bilibi_authz::vocabulary()?.roles;
+    let permission = bilibi_finance_ledger::MANAGE_DUTY_SEPARATION;
+    assert!(!roles[bilibi_authz::STAFF_ROLE]
+        .capabilities
+        .contains(permission));
+    for role in ["tenant_owner", "tenant_admin"] {
+        assert!(roles[role].capabilities.contains(permission), "{role}");
+    }
     show(
         "manager reads company 1's separation of duties",
         ledger.get_duty_separation(db, &manager, COMPANY).await,
     );
     show(
-        "contractor (staff: no duty-separation.manage) turns it off",
+        "contractor without permission tries to turn it off",
         ledger
             .set_duty_separation(db, &contractor, COMPANY, false, Some("Small team"))
             .await,

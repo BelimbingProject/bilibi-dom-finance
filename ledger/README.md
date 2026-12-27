@@ -64,7 +64,7 @@ Resolve the `Ledger` service (`finance/ledger.ledger`) from the registry and cal
 | `list_late_recordings` | `finance.ledger.view` | Entries recorded 45 or more days after their date, with their reviews (see Late recordings) |
 | `record_late_recording_review` | `finance.ledger.late-recordings.review` | An independent reviewer's `reason` for one late entry |
 | `get_duty_separation` | `finance.ledger.view` | Whether other Finance approvals require separation of duties, and its latest change |
-| `set_duty_separation` | `finance.ledger.duty-separation.manage` | Turns it on, or off with a `reason`; a call that changes nothing records nothing |
+| `set_duty_separation` | `finance.ledger.duty-separation.manage` | Tenant Owner and Tenant Admin can turn it on or give a `reason` to turn it off. A call that changes nothing records nothing. |
 | `list_duty_separation_changes` | `finance.ledger.view` | Every change, oldest first |
 | `check_approval` | `finance.ledger.view` | A Finance module's approval, inside its own transaction: refused as `SamePerson` or recorded as an approval exception (see Separation of duties) |
 | `list_approval_exceptions`, `get_approval_exception` | `finance.ledger.view` | The exceptions log with each review; `ExceptionNotFound` |
