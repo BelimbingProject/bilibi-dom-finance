@@ -45,7 +45,7 @@ async fn raw_refusal(c: &tokio_postgres::Client, label: &str, sql: &str) -> Outc
         Ok(()) => Err(format!("{label}: database accepted forbidden write").into()),
     }
 }
-fn bill_input(vendor: i64, number: &str, expense: i64, amount: Money) -> NewDocument {
+pub fn bill_input(vendor: i64, number: &str, expense: i64, amount: Money) -> NewDocument {
     NewDocument {
         vendor_id: Some(vendor),
         party_document_number: Some(number.into()),
@@ -79,7 +79,7 @@ async fn post_bill(
     let b = p.create_bill(db, writer, COMPANY, input).await?;
     Ok(crate::payables::approve_then_post(db, p, reviewer, writer, COMPANY, b.id).await?)
 }
-fn request(vendor: i64, bill: i64, bank: i64, amount: Money, date: Date) -> NewPayment {
+pub fn request(vendor: i64, bill: i64, bank: i64, amount: Money, date: Date) -> NewPayment {
     NewPayment {
         payment_date: date,
         vendor_id: Some(vendor),

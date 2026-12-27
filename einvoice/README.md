@@ -215,7 +215,7 @@ Base Artifacts stores the compiled fiscal PDF under owner `finance/einvoice`, ki
 
 ## Capabilities
 
-Five keys, verbatim from Bilimbi, under the `finance` domain, all granted to `tenant_owner`: `finance.einvoice.view`, `.documents.issue`, `.documents.submit`, `.documents.cancel` and `.settings.manage`. Staff holds the first four. It does not hold `.settings.manage`: that capability is the `manage_capability` on the company settings, and holding it opens System settings under Administration. The module declares the verbs `issue`, `submit` and `cancel` (Bilibi merges verbs across modules). It contributes queue workers, pages, menu items and reviewed agent operations. It depends on `finance/ledger` (posting, reversal, source entries) and `base/artifacts` (the PDF), where Bilimbi has the same edges.
+Five keys, verbatim from Bilimbi, under the `finance` domain, all granted to `tenant_owner`: `finance.einvoice.view`, `.documents.issue`, `.documents.submit`, `.documents.cancel` and `.settings.manage`. Finance holds the first four. It does not hold `.settings.manage`: that capability is the `manage_capability` on the company settings, and holding it opens System settings under Administration. The module declares the verbs `issue`, `submit` and `cancel` (Bilibi merges verbs across modules). It contributes queue workers, pages, menu items and reviewed agent operations. It depends on `finance/ledger` (posting, reversal, source entries) and `base/artifacts` (the PDF), where Bilimbi has the same edges.
 
 ## Settings
 

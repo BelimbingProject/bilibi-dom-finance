@@ -1,0 +1,360 @@
+//! Upgrade a stored Staff grant and exercise the mounted pages and writes
+//! with ordinary accounts. Requires a fresh disposable database.
+#[path = "support/page.rs"]
+mod page;
+
+use bilibi_authz::grants::{Direct, Grants};
+use bilibi_database::Db;
+use bilibi_finance_ledger::{
+    JournalStatus, Ledger, LedgerError, Money, NewEntry, NewLine, PeriodStatus, PostOptions,
+    MANAGE_DUTY_SEPARATION, MANAGE_EXCHANGE_RATES, POST_ENTRIES, VIEW,
+};
+use bilibi_finance_payables::{Payables, PayablesError, Settings, SettingsInput};
+use bilibi_finance_walkthrough_fixture::{
+    adopter_setup::approval_grants::replace_role, install, install_platform, payments, sign_in,
+    vendors, without_step_up, COMPANY, FISCAL_YEAR_START, PASSWORD,
+};
+use bilibi_tenancy::Scope;
+use bilibi_web::App;
+use std::collections::BTreeSet;
+
+bilibi_walkthrough_fixture::walkthrough_vocabulary!();
+bilibi_walkthrough_fixture::walkthrough_module_roles!();
+bilibi_finance_walkthrough_fixture::walkthrough_ledger_roles!();
+
+type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
+
+// The twelve modules' former Staff grants. No duty policy, rate feed or
+// e-invoice credentials, even when Finance is the person's only role.
+fn accounting() -> BTreeSet<&'static str> {
+    [
+        bilibi_finance_ledger::CAPABILITIES.as_slice(),
+        &bilibi_finance_attachments::CAPABILITIES,
+        &bilibi_finance_consolidation::CAPABILITIES,
+        &bilibi_finance_einvoice::CAPABILITIES,
+        &bilibi_finance_fixed_assets::CAPABILITIES,
+        &bilibi_finance_payables::CAPABILITIES,
+        &bilibi_finance_payroll::CAPABILITIES,
+        &bilibi_finance_receivables::CAPABILITIES,
+        &bilibi_finance_reconciliation::CAPABILITIES,
+        &bilibi_finance_reports::CAPABILITIES,
+        &bilibi_finance_revaluation::CAPABILITIES,
+        &bilibi_finance_sst::CAPABILITIES,
+    ]
+    .into_iter()
+    .flatten()
+    .copied()
+    .filter(|key| {
+        ![
+            MANAGE_DUTY_SEPARATION,
+            MANAGE_EXCHANGE_RATES,
+            bilibi_finance_einvoice::SETTINGS,
+        ]
+        .contains(key)
+    })
+    .collect()
+}
+
+async fn rights(db: &Db, scope: &Scope) -> Outcome<BTreeSet<&'static str>> {
+    Ok(
+        bilibi_authz::effective_capabilities(&**db.get().await?, scope)
+            .await?
+            .into_iter()
+            .filter(|key| key.starts_with("finance."))
+            .collect(),
+    )
+}
+
+async fn collisions(db: &mut Db, grants: &Grants) -> Outcome<()> {
+    // Before the first install, try each conflict alone, including a custom
+    // grant and a member who must never inherit the new role's rights.
+    for (code, name) in [("finance", "Local team"), ("local_team", "Finance")] {
+        let tx = db.get_mut().await?.transaction().await?;
+        let id: i64 = tx
+            .query_one(
+                "INSERT INTO roles(tenant_id,company_id,code,name)
+                 VALUES(2,100,$1,$2) RETURNING id",
+                &[&code, &name],
+            )
+            .await?
+            .get(0);
+        tx.execute(
+            "INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES(2,$1,$2)",
+            &[&id, &VIEW],
+        )
+        .await?;
+        tx.execute(
+            "INSERT INTO principal_roles(tenant_id,user_id,role_id) VALUES(2,5,$1)",
+            &[&id],
+        )
+        .await?;
+        grants.reconcile_tenant_in(&tx, 2).await?;
+        let row = tx
+            .query_one(
+                "SELECT r.id,r.code,r.name,r.is_system,c.capability,p.user_id
+                 FROM roles r JOIN role_capabilities c ON (r.tenant_id,r.id)=(c.tenant_id,c.role_id)
+                 JOIN principal_roles p ON (r.tenant_id,r.id)=(p.tenant_id,p.role_id)
+                 WHERE r.tenant_id=2 AND (r.code='finance' OR r.name='Finance')",
+                &[],
+            )
+            .await?;
+        assert_eq!(row.get::<_, i64>(0), id);
+        assert_eq!(row.get::<_, &str>(1), code);
+        assert_eq!(row.get::<_, &str>(2), name);
+        assert!(!row.get::<_, bool>(3));
+        assert_eq!(row.get::<_, &str>(4), VIEW);
+        assert_eq!(row.get::<_, i64>(5), 5);
+        tx.rollback().await?;
+    }
+    println!("PASS Tenant roles that use the Finance name or code keep their grants and members");
+    Ok(())
+}
+
+async fn upgrade(db: &mut Db, app: &App, grants: &Grants) -> Outcome<Scope> {
+    let services = &app.services;
+    replace_role(db, services, 2, "viewer", "staff").await?;
+    let staff = sign_in(db, services, 1, 2).await?;
+    let admin = sign_in(db, services, 1, 4).await?;
+    grants
+        .set_direct(
+            db,
+            &admin,
+            3,
+            POST_ENTRIES,
+            Some(Direct::Allow(bilibi_authz::Reach::All)),
+        )
+        .await?;
+    grants
+        .set_direct(db, &admin, 3, VIEW, Some(Direct::Deny))
+        .await?;
+    let old = accounting();
+    db.get().await?.execute(
+        "INSERT INTO role_capabilities(tenant_id,role_id,capability)
+         SELECT tenant_id,id,unnest($1::text[]) FROM roles WHERE tenant_id=1 AND code='staff' AND is_system",
+        &[&old.iter().copied().collect::<Vec<_>>()],
+    ).await?;
+    assert_eq!(rights(db, &staff).await?, old);
+    assert_eq!(grants.reconcile(db).await?, (1, vec![]));
+    assert_eq!(grants.reconcile(db).await?, (0, vec![]));
+    assert!(rights(db, &staff).await?.is_empty());
+    assert!(bilibi_authz::holds(&**db.get().await?, &staff, "workflow.approvals.view").await?);
+    let clerk = sign_in(db, services, 1, 3).await?;
+    let effective = bilibi_authz::effective_grants(&**db.get().await?, &clerk).await?;
+    assert!(effective.direct_allowed.contains(POST_ENTRIES));
+    assert!(effective.direct_denied.contains(VIEW));
+    assert!(effective.allowed.contains(POST_ENTRIES));
+    assert!(!effective.allowed.contains(VIEW));
+    println!(
+        "PASS Reconciliation withdrew {} Staff grants and preserved direct allows and denies",
+        old.len()
+    );
+    Ok(staff)
+}
+
+async fn pages(db: &mut Db, app: &App, addr: &str) -> Outcome<()> {
+    let staff = app.user.login(db, "viewer@example.test", PASSWORD).await?;
+    let finance = app.user.login(db, "manager@example.test", PASSWORD).await?;
+    let message = bilibi_ui::forbidden("open this page");
+    for path in [
+        "/finance/ledger/journals",
+        "/finance/ledger/fiscal-years",
+        "/finance/payables/bills",
+        "/finance/payables/payments",
+        "/finance/receivables/invoices",
+        "/finance/payroll",
+        "/finance/reports",
+    ] {
+        let (status, html) = page::http_get(addr, path, &staff.token).await?;
+        assert_eq!(status, 403, "{path}");
+        assert!(
+            html.contains(&message),
+            "{path} lacks the permission message"
+        );
+        let (status, _) = page::http_get(addr, path, &finance.token).await?;
+        assert_eq!(status, 200, "{path}");
+        println!("PASS {path} opens for Finance. Staff sees “{message}”");
+    }
+    Ok(())
+}
+
+#[tokio::main]
+async fn main() -> Outcome<()> {
+    bilibi_base::link();
+    bilibi_core::link();
+    bilibi_domains::link();
+    bilibi_extensions::link();
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_database::migrate(db, &bilibi_module_registry::discover()?).await?;
+    install_platform(db).await?;
+    bilibi_walkthrough_fixture::set_instance_role(db, "development").await?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?.to_string();
+    let app = App::new(&pool, &format!("http://{addr}"))?;
+    let services = &app.services;
+    without_step_up(services)?;
+    let grants = services.get::<Grants>("base/authz.grants")?;
+    collisions(db, &grants).await?;
+    let installed = install(db, services).await?;
+    let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
+    let admin = sign_in(db, services, 1, 4).await?;
+    ledger
+        .set_duty_separation(db, &admin, COMPANY, true, None)
+        .await?;
+    let staff = upgrade(db, &app, &grants).await?;
+    replace_role(db, services, 1, "manager", "finance").await?;
+    let maker = sign_in(db, services, 1, 1).await?;
+    assert_eq!(rights(db, &maker).await?, accounting());
+    let roles = &grants.vocabulary().roles;
+    assert_eq!(roles["finance"].definition.name, "Finance");
+    assert!(roles["finance"]
+        .capabilities
+        .is_subset(&roles["tenant_owner"].capabilities));
+    let router = bilibi_web::staff_router(app.clone());
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+    });
+    pages(db, &app, &addr).await?;
+    server.abort();
+
+    let account = |code: &str| {
+        installed
+            .accounts
+            .iter()
+            .find(|a| a.code == code)
+            .unwrap()
+            .id
+    };
+    let units = installed.book.minor_units;
+    let amount = Money::parse("12.34", units)?;
+    let entry = NewEntry {
+        entry_date: FISCAL_YEAR_START,
+        description: "Cash sale".into(),
+        reference: None,
+        lines: vec![
+            NewLine::debit(account("1000"), amount),
+            NewLine::credit(account("4000"), amount),
+        ],
+    };
+    assert!(matches!(
+        ledger
+            .post_entry(db, &staff, COMPANY, &entry, &PostOptions::default())
+            .await,
+        Err(LedgerError::Unauthorized)
+    ));
+    assert!(matches!(
+        ledger.submit_journal(db, &staff, COMPANY, &entry).await,
+        Err(LedgerError::Unauthorized)
+    ));
+    let period = ledger.list_fiscal_years(db, &maker, COMPANY).await?[0].periods[0].id;
+    assert!(matches!(
+        ledger.close_period(db, &staff, COMPANY, period, None).await,
+        Err(LedgerError::Unauthorized)
+    ));
+    assert_eq!(
+        ledger
+            .close_period(db, &maker, COMPANY, period, None)
+            .await?
+            .status,
+        PeriodStatus::Closed
+    );
+    let reason = "Record a late sale";
+    assert!(matches!(
+        ledger
+            .reopen_period(db, &staff, COMPANY, period, reason)
+            .await,
+        Err(LedgerError::Unauthorized)
+    ));
+    assert_eq!(
+        ledger
+            .reopen_period(db, &maker, COMPANY, period, reason)
+            .await?
+            .status,
+        PeriodStatus::Open
+    );
+    let journal = ledger.submit_journal(db, &maker, COMPANY, &entry).await?;
+    assert!(matches!(
+        ledger
+            .approve_journal(db, &staff, COMPANY, journal.id)
+            .await,
+        Err(LedgerError::Unauthorized)
+    ));
+    assert!(matches!(
+        ledger
+            .approve_journal(db, &maker, COMPANY, journal.id)
+            .await,
+        Err(LedgerError::ApprovalRefused(_))
+    ));
+    let p = services.get::<Payables>(bilibi_finance_payables::SERVICE)?;
+    let settings = SettingsInput {
+        settings: Settings {
+            payable_account_id: account("2000"),
+            quantity_tolerance: None,
+            price_tolerance: None,
+            realized_fx_gain_account_id: None,
+            realized_fx_loss_account_id: None,
+            supplier_advance_account_id: None,
+        },
+        reason: Some("Start paying suppliers".into()),
+    };
+    assert!(matches!(
+        p.put_settings(db, &staff, COMPANY, &settings).await,
+        Err(PayablesError::Unauthorized)
+    ));
+    p.put_settings(db, &maker, COMPANY, &settings).await?;
+    let vendor = vendors::vendor(db, services, &maker, COMPANY, "SUP-1", "Stationery").await?;
+    let input = payments::bill_input(vendor, "SUP-100", account("5000"), amount);
+    assert!(matches!(
+        p.create_bill(db, &staff, COMPANY, &input).await,
+        Err(PayablesError::Unauthorized)
+    ));
+    let draft = p.create_bill(db, &maker, COMPANY, &input).await?;
+    assert!(matches!(
+        p.approve_document(db, &staff, COMPANY, draft.id).await,
+        Err(PayablesError::Unauthorized)
+    ));
+    assert!(matches!(
+        p.post_document(db, &staff, COMPANY, draft.id).await,
+        Err(PayablesError::Unauthorized)
+    ));
+    println!("PASS Staff cannot post entries, submit or approve journals, change periods or record bills");
+
+    replace_role(db, services, 2, "staff", "finance").await?;
+    let reviewer = sign_in(db, services, 1, 2).await?;
+    let approved = ledger
+        .approve_journal(db, &reviewer, COMPANY, journal.id)
+        .await?;
+    assert_eq!(approved.status, JournalStatus::Approved);
+    assert!(approved.decision.unwrap().entry_id.is_some());
+    println!("PASS Finance closed and reopened a period. A second Finance user approved the journal and posted it.");
+    let bill = p.approve_document(db, &reviewer, COMPANY, draft.id).await?;
+    assert_eq!(bill.status, "posted");
+    let input = payments::request(vendor, bill.id, account("1000"), amount, bill.document_date);
+    let request = p.submit_payment(db, &maker, COMPANY, &input).await?;
+    // A reviewer losing Finance cannot release a payment already waiting,
+    // even in the same session. The request remains for a valid decision.
+    replace_role(db, services, 2, "finance", "staff").await?;
+    assert!(matches!(
+        p.submit_payment(db, &reviewer, COMPANY, &input).await,
+        Err(PayablesError::Unauthorized)
+    ));
+    assert!(matches!(
+        p.approve_payment(db, &reviewer, COMPANY, request.id).await,
+        Err(PayablesError::Unauthorized)
+    ));
+    replace_role(db, services, 2, "staff", "finance").await?;
+    let payment = p
+        .approve_payment(db, &reviewer, COMPANY, request.id)
+        .await?;
+    assert_eq!(payment.amount, amount);
+    assert_eq!(payment.posted_by_user_id, reviewer.user());
+    println!(
+        "PASS Finance set up a supplier and posted a bill and payment with independent approval"
+    );
+    Ok(())
+}

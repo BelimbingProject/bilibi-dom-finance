@@ -16,7 +16,7 @@ inventory::submit! { Contribution::new(VOCABULARY, MODULE, Provenance { module: 
     verbs: &[],
     capabilities: &[C::tenant(VIEW), C::tenant(MANAGE), C::tenant(APPROVE)],
     roles: &[
-        RoleDefinition::staff(&CAPABILITIES),
+        RoleDefinition::extension("finance", &CAPABILITIES),
         RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: &CAPABILITIES },
     ],
     system_principals: &[],

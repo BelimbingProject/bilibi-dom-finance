@@ -17,7 +17,7 @@ pub const MANAGE_TEMPLATES: &str = "finance.ledger.templates.manage";
 /// Opens a book and maintains the chart of accounts.
 pub const MANAGE_ACCOUNTS: &str = "finance.ledger.accounts.manage";
 /// Maintains company exchange rate types and dated exchange rates, and the
-/// public rate feed settings. That opens System settings, so Staff does not
+/// public rate feed settings. That opens System settings, so Finance does not
 /// hold it.
 pub const MANAGE_EXCHANGE_RATES: &str = "finance.ledger.exchange-rates.manage";
 /// Maintains company analytical dimensions, dimension values, and account rules.
@@ -67,8 +67,8 @@ pub const CAPABILITIES: [&str; 15] = [
     REVIEW_EXCEPTIONS,
 ];
 
-/// Staff reads, posts and approves.
-const STAFF: [&str; 13] = [
+/// Ledger work excludes changing approval policy and the public rate feed.
+const FINANCE: [&str; 13] = [
     VIEW,
     MANAGE_ACCOUNTS,
     MANAGE_DIMENSIONS,
@@ -108,7 +108,18 @@ inventory::submit! { Contribution::new(VOCABULARY, "finance/ledger", provenance!
         C::tenant(APPROVE_JOURNALS), C::tenant(REVIEW_EXCEPTIONS),
     ],
     roles: &[
-        RoleDefinition::staff(&STAFF),
+        RoleDefinition {
+            code: "finance", name: "Finance",
+            description: "Keep the books, issue invoices, pay suppliers, post payroll, approve journals and close periods.",
+            grant_all: false, capabilities: &FINANCE,
+        },
+        // Finance can be the only role on an invitation. The shared approval
+        // inbox and the customer and supplier picker check their own keys.
+        RoleDefinition::extension("finance", &[
+            "workflow.approvals.view",
+            bilibi_company::LIST, bilibi_company::VIEW, bilibi_company::CREATE, bilibi_company::UPDATE,
+            bilibi_person::LIST, bilibi_person::VIEW, bilibi_person::CREATE,
+        ]),
         RoleDefinition::extension("tenant_admin", &[MANAGE_DUTY_SEPARATION, "workflow.approvals.view"]),
         RoleDefinition {
             code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly",

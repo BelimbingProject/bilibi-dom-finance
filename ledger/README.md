@@ -232,9 +232,23 @@ This is a side-by-side operational comparison. Balances are not summed across co
 
 Twelve keys, verbatim from Bilimbi, and three port additions (`.templates.manage`, which publishes reusable charts and sets the starter-chart proposal; `.exchange-rates.manage`, which maintains company exchange rate types and dated exchange rates; and `.dimensions.manage`, which maintains analytical dimensions, values and account rules), under the `finance` domain, all granted to `tenant_owner`: `finance.ledger.view`, `.accounts.manage`, `.exchange-rates.manage`, `.dimensions.manage`, `.templates.manage`, `.entries.post`, `.periods.manage`, `.periods.reopen`, `.periods.lock`, `.duty-separation.manage`, `.controlled-bookkeeping.manage`, `.late-recordings.review`, `.journals.submit`, `.journals.approve` and `.approval-exceptions.review`. The module declares the verbs `post`, `reopen` and `lock` as Bilimbi does, and also `submit` and `review`, which no Bilibi Platform module declares (Bilibi merges verbs across modules).
 
-Finance grants `finance.ledger.duty-separation.manage` through the Tenant Owner and Tenant Admin roles, and Staff does not hold it. Tenant Admin also gets `workflow.approvals.view`, so it opens **Approval rules** and publishes the Manual journals rules there. It gets no ledger read access: the Book page and the setting's history need `finance.ledger.view` from a Finance role as well, and without one a Tenant Admin sets separation of duties through `finance.ledger.duty_separation.set`, which answers only the setting. Writes using this capability also require work access to the target company.
+### Finance role and upgrades
 
-An installed site picks up these assignments when its built-in roles are updated: the launcher and `bilibi-web seed-production` do it during an upgrade, and `bilibi-web authz-reconcile` does it on its own. Custom roles, copies of Staff and direct grants or denials are left as they are, so review those that hold `finance.ledger.duty-separation.manage`. Books, saved separation settings, approval rules and pending journals do not change.
+Give **Finance** (`finance`) to the people who keep the books. Staff alone no longer grants any Finance permissions. People handles filing and following a personal claim. Posting an approved claim to the ledger requires Finance permissions.
+
+The ledger defines Finance. Each other module adds its accounting permissions with `RoleDefinition::extension("finance", …)`. The role includes the shared approval inbox, access to list, read and create companies and contacts, company updates to record customer and supplier relationships, and billing address reads. It excludes exchange rate management, e-invoice settings and changes to separation of duties. Approval rules still decide who can approve a particular transaction.
+
+On upgrade, check who relied on Staff for accounting. Run `bilibi-web seed-production` or `bilibi-web authz-reconcile`, then assign Finance to those people before they resume work. Nobody receives Finance automatically. Reconciliation removes accounting permissions from the stored Staff role and preserves its members, custom roles, direct grants and direct denies. If a tenant already uses the name **Finance** or the code `finance`, reconciliation reports the conflict and skips the new role in that tenant. Staff still loses its accounting permissions. Keep the existing role and its grants intact. Resolve the conflict with the tenant owner and rerun reconciliation before assigning the built-in role.
+
+Delivery invoices, counter sales, returns and inventory postings run under their own workers. Opening an invoice or retrying a held delivery by hand requires the person's own permissions. Use Sales workflow for customer and draft work only. Assign the appropriate accounting permissions for issue, posting or settlement.
+
+Run `cargo run -p bilibi-finance-walkthrough-fixture --bin finance-role` on a fresh disposable database to check the upgrade, page access, period controls, journal approval, bills and payments.
+
+### Approval controls
+
+Tenant Owner and Tenant Admin hold `finance.ledger.duty-separation.manage`. Tenant Admin also gets `workflow.approvals.view`, so it opens **Approval rules** and publishes the Manual journals rules there. It gets no ledger read access: the Book page and the setting's history need `finance.ledger.view` from a Finance role as well, and without one a Tenant Admin sets separation of duties through `finance.ledger.duty_separation.set`, which answers only the setting. Writes using this capability also require work access to the target company.
+
+Review any custom roles, copies of Staff and direct grants that hold `finance.ledger.duty-separation.manage`. Books, saved separation settings, approval rules and pending journals do not change.
 
 ## Money
 

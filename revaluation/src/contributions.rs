@@ -13,7 +13,7 @@ inventory::submit! { Contribution::new(VOCABULARY, MODULE, Provenance { module: 
     verbs: &[],
     capabilities: &[C::company(VIEW), C::company(POST), C::company(MANAGE_SETTINGS)],
     roles: &[
-        RoleDefinition::staff(&CAPABILITIES),
+        RoleDefinition::extension("finance", &CAPABILITIES),
         RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: &CAPABILITIES },
         RoleDefinition { code: "appointed_auditor", name: "Appointed auditor", description: "Read-only access to one company's ledger, reports and source evidence for a named audit engagement.", grant_all: false, capabilities: &[VIEW] },
     ],
