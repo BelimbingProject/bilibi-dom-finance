@@ -665,7 +665,7 @@ impl Einvoice {
             consolidated: false,
             places,
         };
-        let mut valid = match draft.validate_taxed(issued_at, &authority, &context, true) {
+        let mut valid = match draft.validate_taxed(issued_at, &authority, &context, true, &[]) {
             Ok(valid) => valid,
             Err(errors) => {
                 let message = errors

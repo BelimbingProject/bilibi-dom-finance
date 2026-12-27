@@ -246,8 +246,11 @@ impl Einvoice {
                 .draft_places(client, scope, draft.currency_code.as_deref())
                 .await?,
         };
+        let posted = self
+            .posted_lines(client, scope, company_id, draft, context.places)
+            .await?;
         let mut valid = draft
-            .validate(Timestamp::now(), &authority, &context)
+            .validate_taxed(Timestamp::now(), &authority, &context, false, &posted)
             .map_err(EinvoiceError::Invalid)?;
         if documents::code_number_taken(client, company_id, &environment, &valid.code_number)
             .await?

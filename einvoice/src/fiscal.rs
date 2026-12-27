@@ -13,8 +13,8 @@ use bilibi_agent_api::OperationClient;
 use bilibi_database::Db;
 use bilibi_finance_ledger::{
     FiscalAdjustment, FiscalAdjustmentPreview, FiscalDocuments, FiscalDocumentsDefinition,
-    FiscalFuture, FiscalSourceKind, FiscalStagingResult, FiscalStanding, FiscalStandings,
-    FiscalTone, FISCAL_DOCUMENTS,
+    FiscalFuture, FiscalLine, FiscalSourceKind, FiscalStagingResult, FiscalStanding,
+    FiscalStandings, FiscalTone, FISCAL_DOCUMENTS,
 };
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_tenancy::Scope;
@@ -313,7 +313,65 @@ const SOURCES_READ: i64 = 500;
 /// How many records of a module "+ E-invoice" offers.
 const SOURCES_SHOWN: usize = 100;
 
+/// Keep a quoted net price when it reproduces the posting. For an inclusive
+/// price or a partial invoice, divide the net actually billed across the units.
+/// Neither included tax nor a rounding remainder is a commercial allowance.
+pub(crate) fn net_price(line: &FiscalLine, places: bilibi_currency::Places) -> Option<Decimal> {
+    if (!line.price_includes_tax || line.tax_rate.unwrap_or_default().is_zero())
+        && places.line(line.quantity, line.unit_price) == Some(line.amount)
+    {
+        return Some(line.unit_price);
+    }
+    line.amount
+        .checked_div(line.quantity)
+        .map(|price| bilibi_locale::round_money(price, crate::draft::PRICE_PLACES))
+}
+
 impl Einvoice {
+    /// Only large quantities can multiply half a price unit into half a
+    /// currency unit. Recover the exact subtotal from the posted record in
+    /// that case, never from a caller-supplied amount.
+    pub(crate) async fn posted_lines(
+        &self,
+        client: &dyn OperationClient,
+        scope: &Scope,
+        company_id: i64,
+        draft: &crate::Draft,
+        places: bilibi_currency::Places,
+    ) -> Result<Vec<FiscalLine>> {
+        let Some(source) = &draft.source else {
+            return Ok(Vec::new());
+        };
+        let threshold =
+            Decimal::from(10_u64.pow(crate::draft::PRICE_PLACES.saturating_sub(places.get())));
+        if !draft
+            .lines
+            .iter()
+            .any(|l| l.quantity.is_some_and(|q| q >= threshold))
+        {
+            return Ok(Vec::new());
+        }
+        let posted = self
+            .ledger
+            .fiscal_source_on(
+                client,
+                scope,
+                company_id,
+                source.module.as_deref().unwrap_or_default().trim(),
+                source.record.as_deref().unwrap_or_default().trim(),
+            )
+            .await
+            .map_err(ledger_error)?;
+        Ok(posted
+            .filter(|p| {
+                Some(p.ledger_entry_id) == source.ledger_entry_id
+                    && Some(&p.currency_code) == draft.currency_code.as_ref()
+                    && p.lines.len() == draft.lines.len()
+            })
+            .map(|p| p.lines)
+            .unwrap_or_default())
+    }
+
     /// The records a document's source links name (`finance.einvoice.view`),
     /// each as the module that posted it describes it, in the links' order;
     /// `None` for one that module does not show this person or that is not
@@ -537,24 +595,11 @@ impl Einvoice {
                 let mut item = json!({
                     "description": line.description,
                     "quantity": line.quantity.normalize().to_string(),
-                    "unit_price": line.unit_price.normalize().to_string(),
+                    "unit_price": net_price(line, places).map(|price| price.normalize().to_string()),
                     "tax_rate": line.tax_rate.unwrap_or_default().normalize().to_string(),
                     "tax_type": tax_type,
                     "classification_code": memory.map(|row| row.get::<_, String>(1)),
                 });
-                // A line that completed a part of another document was posted
-                // at what was left: the document bills those same cents.
-                let left = places
-                    .line(line.quantity, line.unit_price)
-                    .map_or(Decimal::ZERO, |amount| line.amount - amount);
-                if !left.is_zero() {
-                    let key = if left.is_sign_negative() {
-                        "discount_amount"
-                    } else {
-                        "charge_amount"
-                    };
-                    item[key] = json!(left.abs().normalize().to_string());
-                }
                 let rate = line.tax_rate.unwrap_or_default();
                 if places.tax(line.amount, rate) != Some(line.tax_amount) {
                     item["tax_amount"] = json!(line.tax_amount.normalize().to_string());
@@ -637,7 +682,15 @@ impl Einvoice {
             .filter(|doc| !doc.replaceable)
             .map(|doc| doc.number.as_str());
         let (ready, missing, readiness) = self
-            .evaluate_prefill_on(client, scope, company_id, target.name, &draft, blocking)
+            .evaluate_prefill_on(
+                client,
+                scope,
+                company_id,
+                target.name,
+                &draft,
+                &source.lines,
+                blocking,
+            )
             .await?;
         Ok(json!({
             "draft": draft,
