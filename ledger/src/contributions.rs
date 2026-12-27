@@ -160,8 +160,9 @@ inventory::submit! { Contribution::new(VOCABULARY, "finance/ledger", provenance!
 
 // The shared projection still checks each owner's visibility; this permission
 // only opens the common list/history pages. It is a tenant-wide platform key,
-// shared by Tenant Owner and Tenant Admin. External accountant is limited to one company
-// when it is assigned, and a role that holds a tenant-wide key cannot be.
+// shared by Finance, Tenant Owner and Tenant Admin. External accountant is
+// limited to one company when it is assigned, and a role that holds a
+// tenant-wide key cannot be.
 inventory::submit! { Contribution::new(VOCABULARY,"finance/ledger.approval-pages",provenance!(),&VocabularyContribution {
     domains:&[],verbs:&[],capabilities:&[],system_principals:&[],
     roles:&[
