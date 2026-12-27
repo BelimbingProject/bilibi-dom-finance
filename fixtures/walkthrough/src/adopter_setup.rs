@@ -34,8 +34,8 @@ pub async fn opening(
         .reconcile(db)
         .await?;
     let manager = sign_in(db, services, 1, 1).await?;
-    approval_grants::replace_role(db, services, 3, "clerk", "staff").await?;
-    let staff = sign_in(db, services, 1, 3).await?;
+    approval_grants::replace_role(db, services, 3, "clerk", "finance").await?;
+    let finance = sign_in(db, services, 1, 3).await?;
     let registry = services.get::<Registry>("base/agent_api.registry")?;
     let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
     let handler = write(&registry, "finance.ledger.book.open")?;
@@ -48,20 +48,20 @@ pub async fn opening(
             true,
         ),
         (
-            "Staff keeps independent approval",
-            &staff,
+            "Finance keeps independent approval",
+            &finance,
             json!({"company_id":COMPANY,"currency_code":"MYR","minor_units":2,"separation_required":true}),
             true,
         ),
         (
-            "Staff omits the setting",
-            &staff,
+            "Finance omits the setting",
+            &finance,
             json!({"company_id":COMPANY,"currency_code":"MYR","minor_units":2}),
             true,
         ),
         (
-            "Staff cannot allow self-approval",
-            &staff,
+            "Finance cannot allow self-approval",
+            &finance,
             json!({"company_id":COMPANY,"currency_code":"MYR","minor_units":2,"separation_required":false}),
             false,
         ),
@@ -100,7 +100,7 @@ pub async fn opening(
                 assert!(state["result"]["book"].is_object());
                 assert_eq!(
                     state["result"]["duty_separation"].is_null(),
-                    scope.user() == staff.user(),
+                    scope.user() == finance.user(),
                     "{label}"
                 );
                 println!("{label} before rollback: {}", state["result"]);
@@ -119,7 +119,7 @@ pub async fn opening(
         }
         tx.rollback().await?;
     }
-    approval_grants::replace_role(db, services, 3, "staff", "clerk").await?;
+    approval_grants::replace_role(db, services, 3, "finance", "clerk").await?;
     let state = registry
         .read(
             db,

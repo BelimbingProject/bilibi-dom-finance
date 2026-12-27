@@ -112,7 +112,7 @@ The shared contracts are `finance.consolidation.group.list`, `.get` and `.create
 
 ## Authorization and the write boundary
 
-`finance.consolidation.view` reads; `finance.consolidation.manage` writes the group, the book and the templates, and prepares or repeats entries; `finance.consolidation.approve` posts, discards and reverses an entry. All three are tenant capabilities, granted to Staff and Tenant Owner. No company lock applies because no company owns the record. A write opens an audited `MutationBoundary` transaction with the scope's mutation context, asks the capability again inside it, and locks the group, member, book, template or entry row it changes. The member company is checked against the tenant in that same transaction, and an entry line's counterpart must be a member of the entry's group.
+`finance.consolidation.view` reads; `finance.consolidation.manage` writes the group, the book and the templates, and prepares or repeats entries; `finance.consolidation.approve` posts, discards and reverses an entry. All three are tenant capabilities, granted to Finance and Tenant Owner. No company lock applies because no company owns the record. A write opens an audited `MutationBoundary` transaction with the scope's mutation context, asks the capability again inside it, and locks the group, member, book, template or entry row it changes. The member company is checked against the tenant in that same transaction, and an entry line's counterpart must be a member of the entry's group.
 
 ## Proof
 

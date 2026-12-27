@@ -14,7 +14,7 @@ pub const APPOINTED_AUDITOR_PAYROLL: &str = "appointed_auditor_payroll";
 pub const CAPABILITIES: [&str; 3] = [VIEW, MANAGE_SETTINGS, POST_POSTINGS];
 inventory::submit! { Contribution::new(VOCABULARY, MODULE, Provenance { module: MODULE, source: file!(), line: line!() }, &VocabularyContribution {
     domains: &[], verbs: &[], capabilities: &[C::company(VIEW), C::tenant(MANAGE_SETTINGS), C::tenant(POST_POSTINGS)],
-    roles: &[RoleDefinition::staff(&CAPABILITIES), RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: &CAPABILITIES },
+    roles: &[RoleDefinition::extension("finance", &CAPABILITIES), RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: &CAPABILITIES },
         RoleDefinition { code: APPOINTED_AUDITOR_PAYROLL, name: "Appointed auditor: payroll evidence", description: "Read-only access to payroll postings and per-person evidence for an appointed auditor engagement.", grant_all: false, capabilities: &[VIEW] }],
     system_principals: &[],
 }) }

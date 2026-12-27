@@ -15,10 +15,9 @@ use bilibi_ui::{
 };
 use serde_json::json;
 use std::collections::HashMap;
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpStream,
-};
+#[path = "support/page.rs"]
+mod page;
+use page::http_get;
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
@@ -36,32 +35,6 @@ fn ensure(condition: bool, message: &str) -> Result<(), Box<dyn std::error::Erro
     condition
         .then_some(())
         .ok_or_else(|| message.to_owned().into())
-}
-
-async fn http_get(
-    addr: &str,
-    path: &str,
-    cookie_token: &str,
-) -> Result<(u16, String), Box<dyn std::error::Error>> {
-    let mut stream = TcpStream::connect(addr).await?;
-    let request = format!(
-        "GET {path} HTTP/1.1\r\nHost: {addr}\r\nCookie: {}={cookie_token}\r\nConnection: close\r\n\r\n",
-        bilibi_web::STAFF_COOKIE
-    );
-    stream.write_all(request.as_bytes()).await?;
-    let mut raw = Vec::new();
-    stream.read_to_end(&mut raw).await?;
-    let text = String::from_utf8_lossy(&raw).into_owned();
-    let (head, body) = text
-        .split_once("\r\n\r\n")
-        .ok_or("malformed HTTP response")?;
-    let status: u16 = head
-        .lines()
-        .next()
-        .and_then(|line| line.split_whitespace().nth(1))
-        .ok_or("missing HTTP status")?
-        .parse()?;
-    Ok((status, body.to_owned()))
 }
 
 #[tokio::main]

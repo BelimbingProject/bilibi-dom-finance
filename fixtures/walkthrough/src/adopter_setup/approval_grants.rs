@@ -12,7 +12,7 @@ const DUTY: &str = "finance.ledger.duty_separation.set";
 const RULE: &str = "finance.ledger.journal.approval.policy";
 const CASE: &str = "finance.ledger.manual_journal";
 
-pub(super) async fn replace_role(
+pub async fn replace_role(
     db: &mut Db,
     services: &Services,
     user: i64,
@@ -70,11 +70,11 @@ async fn refused(
 }
 
 pub async fn run(db: &mut Db, services: &Services) -> Outcome<()> {
-    replace_role(db, services, 1, "manager", "staff").await?;
+    replace_role(db, services, 1, "manager", "finance").await?;
     replace_role(db, services, 2, "viewer", "tenant_admin").await?;
     replace_role(db, services, 3, "clerk", "tenant_owner").await?;
     let owner = sign_in(db, services, 1, 3).await?;
-    let staff = sign_in(db, services, 1, 1).await?;
+    let finance = sign_in(db, services, 1, 1).await?;
     let admin = sign_in(db, services, 1, 2).await?;
     let authority = sign_in(db, services, 1, 4).await?;
     let grants = services.get::<Grants>("base/authz.grants")?;
@@ -98,7 +98,7 @@ pub async fn run(db: &mut Db, services: &Services) -> Outcome<()> {
     assert!(bilibi_authz::holds(&**db.get().await?, &admin, "workflow.approvals.view").await?);
     for key in [POST_ENTRIES, SUBMIT_JOURNALS, APPROVE_JOURNALS] {
         assert!(
-            bilibi_authz::holds(&**db.get().await?, &staff, key).await?,
+            bilibi_authz::holds(&**db.get().await?, &finance, key).await?,
             "{key}"
         );
     }
@@ -148,10 +148,10 @@ pub async fn run(db: &mut Db, services: &Services) -> Outcome<()> {
             .required
     );
     let history = ledger
-        .list_duty_separation_changes(db, &staff, COMPANY)
+        .list_duty_separation_changes(db, &finance, COMPANY)
         .await?;
-    for actor in [&staff, &admin, &owner] {
-        if actor.user() != staff.user() {
+    for actor in [&finance, &admin, &owner] {
+        if actor.user() != finance.user() {
             assert!(bilibi_authz::holds(&**db.get().await?, actor, MANAGE_DUTY_SEPARATION).await?);
             grants
                 .set_direct(
@@ -175,7 +175,7 @@ pub async fn run(db: &mut Db, services: &Services) -> Outcome<()> {
         assert_eq!(
             history,
             ledger
-                .list_duty_separation_changes(db, &staff, COMPANY)
+                .list_duty_separation_changes(db, &finance, COMPANY)
                 .await?
         );
         assert_eq!(
@@ -185,7 +185,7 @@ pub async fn run(db: &mut Db, services: &Services) -> Outcome<()> {
                 .await?
                 .0
         );
-        if actor.user() != staff.user() {
+        if actor.user() != finance.user() {
             grants
                 .set_direct(db, &authority, actor.user(), MANAGE_DUTY_SEPARATION, None)
                 .await?;
@@ -213,7 +213,7 @@ pub async fn run(db: &mut Db, services: &Services) -> Outcome<()> {
         .await?;
     assert_eq!(view.change.unwrap().changed_by_user_id, admin.user());
     assign(db, services, 2, "viewer", false).await?;
-    let changed = ledger.get_duty_separation(db, &staff, COMPANY).await?;
+    let changed = ledger.get_duty_separation(db, &finance, COMPANY).await?;
     assert!(!changed.required);
     assert_eq!(changed.change.unwrap().changed_by_user_id, admin.user());
     commit_write_operation(db, services, &admin, RULE, &withdraw).await?;
@@ -227,9 +227,9 @@ pub async fn run(db: &mut Db, services: &Services) -> Outcome<()> {
         version,
         workflow.approval_policy(db, &admin, CASE, COMPANY).await?.0
     );
-    replace_role(db, services, 1, "staff", "manager").await?;
+    replace_role(db, services, 1, "finance", "manager").await?;
     replace_role(db, services, 2, "tenant_admin", "viewer").await?;
     replace_role(db, services, 3, "tenant_owner", "clerk").await?;
-    println!("PASS Staff operations, Tenant Admin controls, direct deny and journal rules");
+    println!("PASS Finance operations, Tenant Admin controls, direct deny and journal rules");
     Ok(())
 }
