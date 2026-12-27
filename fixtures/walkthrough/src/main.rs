@@ -114,7 +114,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         !duty.required && duty.change.as_ref().is_some_and(|change| !change.required),
         "a new book records that the preparer may approve: {duty:?}"
     );
-    println!("new book default: the preparer may approve their own");
+    println!("new book default for an authorized opener: the preparer may approve their own");
+    bilibi_finance_walkthrough_fixture::adopter_setup::approval_grants::run(db, &services).await?;
     bilibi_finance_walkthrough_fixture::receivables::run(&pool, db, &services).await?;
     println!("fixture book: {:?}", installed.book);
     for account in &installed.accounts {

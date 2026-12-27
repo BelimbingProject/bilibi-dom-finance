@@ -309,14 +309,14 @@ impl Book {
         if self.options.listed() {
             let hint = match (&self.options.proposed, chosen) {
                 (Some(proposed), Some(c)) if proposed.code == c.code => format!(
-                    "Proposed from the {} base currency. You cannot change it later.",
+                    "This is the {} base currency.",
                     if proposed.source == "company" {
                         "company's"
                     } else {
                         "organisation's"
                     }
                 ),
-                _ => "Search by code or name. You cannot change it later.".into(),
+                _ => String::new(),
             };
             body.push(&render(
                 Combobox::new("ledger-book-currency-code", "book[currency_code]")
@@ -345,7 +345,7 @@ impl Book {
                     .label("Currency code")
                     .value(&self.currency)
                     .required()
-                    .hint("Enter three letters, like MYR. It cannot be changed later.")
+                    .hint("Enter the three-letter currency code.")
                     .errors(errors("currency_code"))
                     .attr("maxlength", "3")
                     .attr("data-debounce", "300"),
@@ -353,17 +353,14 @@ impl Book {
         }
         let units_hint = match chosen {
             Some(c) if self.units.parse::<u32>().ok() != Some(c.minor_units) => format!(
-                "Nonstandard: ISO 4217 uses {} for {}. You cannot change it later.",
+                "The standard is {} decimal places for {}.",
                 c.minor_units, c.code
             ),
-            Some(c) => format!(
-                "ISO 4217 standard for {}. You cannot change it later.",
-                c.code
-            ),
+            Some(c) => format!("Standard for {}.", c.code),
             None if self.options.listed() => {
                 "Choose a currency to see its standard decimal places.".into()
             }
-            None => "How many digits follow the point in an amount: 2 for 12.50. You cannot change it later.".into(),
+            None => "For example, 12.50 has two decimal places.".into(),
         };
         body.push(&render(
             Field::in_form("book", "minor_units")
@@ -379,16 +376,17 @@ impl Book {
                 .hint(units_hint)
                 .errors(errors("minor_units")),
         )?);
-        if let Some(required) = saved_approval {
+        let can_choose = crate::duties::can_choose(&**db.get().await?, scope, self.company).await?;
+        if let Some(required) = saved_approval.or_else(|| (!can_choose).then_some(true)) {
             body.push(&render(Facts {
                 id: "ledger-book-approver-saved",
                 items: vec![Fact {
                     title: "Finance approvals",
                     id: "ledger-book-approver",
                     value: Html::text(if required {
-                        "Someone else must approve. This is the company's saved setting; you can change it here after opening the book."
+                        "Someone else must approve"
                     } else {
-                        "The preparer may approve their own. This is the company's saved setting; you can change it here after opening the book."
+                        "The preparer may approve their own"
                     }),
                 }],
             })?);
@@ -403,7 +401,7 @@ impl Book {
                         Choice::new("Someone else must approve", "someone_else"),
                         Choice::new("The preparer may approve their own", "one_person"),
                     ])
-                    .hint("Applies to bills, payments and Finance records (manual journals use separate rules)."),
+                    .hint("Manual journals have separate approval rules."),
             )?);
         }
         let actions = render(Button {
@@ -417,6 +415,7 @@ impl Book {
         let mut card = render(SectionHeading {
             id: "ledger-book-open-heading",
             title: "Open the book",
+            description: "You cannot change the currency or decimal places after opening the book.",
             ..SectionHeading::default()
         })?;
         card.push(&render(Form {
@@ -454,7 +453,9 @@ impl Book {
             if currency["reference"].as_str() == Some("unchecked") {
                 detail.push_str(&format!("{code} was not checked. Make sure it is right. "));
             }
-            let separation_required = saved_approval.unwrap_or(self.approver != "one_person");
+            let separation_required = after["separation_required"]
+                .as_bool()
+                .ok_or(Error::Internal)?;
             detail.push_str(if separation_required { "The currency and decimal places are permanent. Bills, payments and other Finance records need someone else's approval. Manual journals follow their own approval rules." } else { "The currency and decimal places are permanent. The preparer may approve their own bills, payments and other Finance records; each such approval is listed in Approval exceptions. Manual journals follow their own approval rules." });
             html.push(&render(ConfirmDialog {
                 id: "ledger-book-confirm",
@@ -510,6 +511,13 @@ impl LiveState<Scope, Error> for Book {
                         self.refusal = Refusal::default();
                         self.notice.clear();
                         let units: i64 = self.units.parse().unwrap_or(-1);
+                        let required = self.approver != "one_person"
+                            || !crate::duties::can_choose(
+                                &**r.db.get().await?,
+                                r.scope,
+                                self.company,
+                            )
+                            .await?;
                         match self
                             .pages
                             .review_in(r.db,
@@ -518,7 +526,7 @@ impl LiveState<Scope, Error> for Book {
                                 r.credential,
                                 "review_open",
                                 "finance.ledger.book.open",
-                                json!({"currency_code": self.currency.trim().to_uppercase(), "minor_units": units,"separation_required":self.approver != "one_person"}),
+                                json!({"currency_code": self.currency.trim().to_uppercase(), "minor_units": units,"separation_required":required}),
                             )
                             .await?
                         {

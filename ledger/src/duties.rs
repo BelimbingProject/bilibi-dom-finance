@@ -81,9 +81,44 @@ pub(crate) async fn changes(
 /// The same sentence is on the open-book confirmation.
 pub(crate) const SELF_APPROVAL_REASON: &str = "The preparer may approve their own bills, payments and other Finance records; each such approval is listed in Approval exceptions.";
 
-/// Whether the latest change requires a second person to approve.
-/// No change means it is required. A new book records an explicit row that
-/// allows the preparer to approve (Owner, 8 Dec 2026).
+/// The opening form and the default for an omitted choice use the same company.
+pub(super) async fn can_choose(
+    client: &dyn bilibi_tenancy::ReadClient,
+    scope: &bilibi_tenancy::Scope,
+    company: i64,
+) -> Result<bool> {
+    Ok(bilibi_authz::companies_reaching(
+        client,
+        scope,
+        &[company],
+        &[crate::MANAGE_DUTY_SEPARATION],
+    )
+    .await?
+    .contains(&company))
+}
+
+/// A saved policy stands. Only an authorized opener can record self-approval.
+pub(super) async fn opening_required(
+    client: &dyn OperationClient,
+    scope: &bilibi_tenancy::Scope,
+    company: i64,
+    saved: Option<&DutySeparationChange>,
+    requested: Option<bool>,
+) -> crate::Result<bool> {
+    if let Some(change) = saved {
+        return Ok(change.required);
+    }
+    if requested == Some(true)
+        || (requested.is_none() && !can_choose(client, scope, company).await?)
+    {
+        return Ok(true);
+    }
+    crate::agent_operations::authorize_on(client, scope, company, crate::MANAGE_DUTY_SEPARATION)
+        .await?;
+    Ok(false)
+}
+
+/// No change means a second person must approve.
 pub(crate) fn required(latest: Option<&DutySeparationChange>) -> bool {
     latest.map(|change| change.required).unwrap_or(true)
 }

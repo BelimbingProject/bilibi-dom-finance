@@ -1,5 +1,6 @@
 //! First-adopter setup proof against real contracts and a disposable database.
 use crate::{sign_in, COMPANY};
+pub mod approval_grants;
 use bilibi_agent_api::{Handler, Registry, WriteHandler};
 use bilibi_database::{Db, Error, MutationBoundary};
 use bilibi_finance_ledger::{Ledger, MinorUnits, Money};
@@ -33,6 +34,7 @@ pub async fn opening(
         .reconcile(db)
         .await?;
     let manager = sign_in(db, services, 1, 1).await?;
+    approval_grants::replace_role(db, services, 3, "clerk", "staff").await?;
     let staff = sign_in(db, services, 1, 3).await?;
     let registry = services.get::<Registry>("base/agent_api.registry")?;
     let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
@@ -46,9 +48,21 @@ pub async fn opening(
             true,
         ),
         (
-            "chart manager cannot require a second approver",
+            "Staff keeps independent approval",
             &staff,
             json!({"company_id":COMPANY,"currency_code":"MYR","minor_units":2,"separation_required":true}),
+            true,
+        ),
+        (
+            "Staff omits the setting",
+            &staff,
+            json!({"company_id":COMPANY,"currency_code":"MYR","minor_units":2}),
+            true,
+        ),
+        (
+            "Staff cannot allow self-approval",
+            &staff,
+            json!({"company_id":COMPANY,"currency_code":"MYR","minor_units":2,"separation_required":false}),
             false,
         ),
         ("one-person company", &manager, input, true),
@@ -83,17 +97,29 @@ pub async fn opening(
                         &json!({"company_id":COMPANY}),
                     )
                     .await?;
+                assert!(state["result"]["book"].is_object());
+                assert_eq!(
+                    state["result"]["duty_separation"].is_null(),
+                    scope.user() == staff.user(),
+                    "{label}"
+                );
                 println!("{label} before rollback: {}", state["result"]);
             }
             Err(error) => {
                 if accepted {
                     return Err(error.into());
                 }
+                assert!(matches!(error, bilibi_agent_api::Error::Forbidden));
+                assert!(matches!(
+                    handler.commit(&mut tx, scope, &input).await,
+                    Err(bilibi_agent_api::Error::Forbidden)
+                ));
                 println!("{label}: refused ({error})");
             }
         }
         tx.rollback().await?;
     }
+    approval_grants::replace_role(db, services, 3, "staff", "clerk").await?;
     let state = registry
         .read(
             db,

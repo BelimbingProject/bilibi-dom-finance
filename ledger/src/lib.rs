@@ -44,7 +44,7 @@
 //! entry's owner from anywhere else reverses it without the owner's record, and
 //! the owner's control-account tie-out then shows the difference.
 //!
-//! A new book records that the preparer may approve their own Finance records.
+//! Only an opener who manages separation of duties can allow self-approval.
 //! No duty-separation row means a second person must approve, which is what an
 //! existing book keeps until someone changes it. A company
 //! that has recorded separation of duties keeps that setting: the person who
@@ -1060,8 +1060,7 @@ pub struct DutySeparationChange {
     pub changed_at: Timestamp,
 }
 /// The company's separation of duties: the setting and its latest change. No
-/// change means a second person must approve. A new book records a change that
-/// lets the preparer approve.
+/// change means a second person must approve.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct DutySeparation {
     pub required: bool,
@@ -1522,7 +1521,7 @@ impl Ledger {
                 "finance.ledger.open_book",
             )
             .await?;
-        let book = Self::open_book_on(&mut tx, scope, company_id, new, true).await?;
+        let book = Self::open_book_on(&mut tx, scope, company_id, new, None).await?;
         tx.commit().await?;
         Ok(book)
     }
@@ -1532,7 +1531,7 @@ impl Ledger {
         scope: &Scope,
         company_id: i64,
         new: &NewBook,
-        self_approval: bool,
+        separation_required: Option<bool>,
     ) -> Result<Book> {
         join(tx, scope, company_id, MANAGE_ACCOUNTS).await?;
         let tenant = scope.tenant();
@@ -1546,10 +1545,16 @@ impl Ledger {
         let controlled = bookkeeping::controlled(tx.sql(), tenant, company_id).await?;
         // A saved separation setting stands. Only a company with none records
         // the one the person chose while opening the book.
-        let record_self_approval = self_approval
-            && duties::latest_change(tx.sql(), tenant, company_id)
-                .await?
-                .is_none();
+        let saved = duties::latest_change(tx.sql(), tenant, company_id).await?;
+        let record_self_approval = saved.is_none()
+            && !duties::opening_required(
+                tx.sql(),
+                scope,
+                company_id,
+                saved.as_ref(),
+                separation_required,
+            )
+            .await?;
         let actor = scope.user();
         let impersonator = scope.impersonator().map(|operator| operator.user());
         let book = tx
@@ -2647,8 +2652,7 @@ impl Ledger {
 
     /// The company's separation of duties (`finance.ledger.view`): the
     /// setting and its latest change. No recorded change means someone else
-    /// must approve. Opening a book records that the preparer may approve
-    /// their own Finance records.
+    /// must approve. An authorized opener may allow self-approval.
     pub async fn get_duty_separation(
         &self,
         db: &Db,

@@ -109,7 +109,7 @@ inventory::submit! { Contribution::new(VOCABULARY, "finance/ledger", provenance!
     ],
     roles: &[
         RoleDefinition::staff(&STAFF),
-        RoleDefinition::extension("tenant_admin", &[MANAGE_DUTY_SEPARATION]),
+        RoleDefinition::extension("tenant_admin", &[VIEW, MANAGE_DUTY_SEPARATION, "workflow.approvals.view"]),
         RoleDefinition {
             code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly",
             grant_all: false, capabilities: &CAPABILITIES,
@@ -149,7 +149,7 @@ inventory::submit! { Contribution::new(VOCABULARY, "finance/ledger", provenance!
 
 // The shared projection still checks each owner's visibility; this permission
 // only opens the common list/history pages. It is a tenant-wide platform key,
-// so it stays on Tenant Owner. External accountant is limited to one company
+// shared by Tenant Owner and Tenant Admin. External accountant is limited to one company
 // when it is assigned, and a role that holds a tenant-wide key cannot be.
 inventory::submit! { Contribution::new(VOCABULARY,"finance/ledger.approval-pages",provenance!(),&VocabularyContribution {
     domains:&[],verbs:&[],capabilities:&[],system_principals:&[],
