@@ -19,22 +19,31 @@ pub(super) async fn replace_role(
     old: &str,
     new: &str,
 ) -> Outcome<()> {
+    assign(db, services, user, new, true).await?;
+    assign(db, services, user, old, false).await
+}
+
+async fn assign(
+    db: &mut Db,
+    services: &Services,
+    user: i64,
+    code: &str,
+    assigned: bool,
+) -> Outcome<()> {
     let grants = services.get::<Grants>("base/authz.grants")?;
     let authority = sign_in(db, services, 1, 4).await?;
-    for (code, assigned) in [(new, true), (old, false)] {
-        let role: i64 = db
-            .get()
-            .await?
-            .query_one(
-                "SELECT id FROM roles WHERE tenant_id=1 AND code=$1",
-                &[&code],
-            )
-            .await?
-            .get(0);
-        grants
-            .assign_role(db, &authority, user, role, assigned)
-            .await?;
-    }
+    let role: i64 = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT id FROM roles WHERE tenant_id=1 AND code=$1",
+            &[&code],
+        )
+        .await?
+        .get(0);
+    grants
+        .assign_role(db, &authority, user, role, assigned)
+        .await?;
     Ok(())
 }
 
@@ -71,7 +80,21 @@ pub async fn run(db: &mut Db, services: &Services) -> Outcome<()> {
     let grants = services.get::<Grants>("base/authz.grants")?;
     let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
     let workflow = services.get::<bilibi_workflow::Engine>(bilibi_workflow::SERVICE)?;
-    ledger.get_book(db, &admin, COMPANY).await?;
+    // Tenant Admin sets the approval controls without reading the ledger.
+    assert!(matches!(
+        ledger.get_book(db, &admin, COMPANY).await,
+        Err(LedgerError::Unauthorized)
+    ));
+    assert!(matches!(
+        ledger.get_duty_separation(db, &admin, COMPANY).await,
+        Err(LedgerError::Unauthorized)
+    ));
+    assert!(matches!(
+        ledger
+            .list_entries(db, &admin, COMPANY, &Default::default())
+            .await,
+        Err(LedgerError::Unauthorized)
+    ));
     assert!(bilibi_authz::holds(&**db.get().await?, &admin, "workflow.approvals.view").await?);
     for key in [POST_ENTRIES, SUBMIT_JOURNALS, APPROVE_JOURNALS] {
         assert!(
@@ -168,7 +191,28 @@ pub async fn run(db: &mut Db, services: &Services) -> Outcome<()> {
                 .await?;
         }
     }
+    // Setting it hands back who changed it, when and why only to a ledger
+    // reader, whether the call changes the setting or finds it already set.
     commit_write_operation(db, services, &admin, DUTY, &off).await?;
+    let on = json!({"company_id":COMPANY,"required":true});
+    let answer = commit_write_operation(db, services, &admin, DUTY, &on).await?;
+    assert!(!answer.to_string().contains("Single preparer"), "{answer}");
+    for wanted in [false, false, true, true, false] {
+        let view = ledger
+            .set_duty_separation(db, &admin, COMPANY, wanted, Some("Single preparer"))
+            .await?;
+        assert_eq!(view.required, wanted);
+        assert!(view.change.is_none(), "{view:?}");
+    }
+    // With a Finance role that reads the ledger, the same person sees it.
+    assign(db, services, 2, "viewer", true).await?;
+    let reader = sign_in(db, services, 1, 2).await?;
+    ledger.get_book(db, &reader, COMPANY).await?;
+    let view = ledger
+        .set_duty_separation(db, &reader, COMPANY, false, Some("Single preparer"))
+        .await?;
+    assert_eq!(view.change.unwrap().changed_by_user_id, admin.user());
+    assign(db, services, 2, "viewer", false).await?;
     let changed = ledger.get_duty_separation(db, &staff, COMPANY).await?;
     assert!(!changed.required);
     assert_eq!(changed.change.unwrap().changed_by_user_id, admin.user());

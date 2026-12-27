@@ -232,7 +232,9 @@ This is a side-by-side operational comparison. Balances are not summed across co
 
 Twelve keys, verbatim from Bilimbi, and three port additions (`.templates.manage`, which publishes reusable charts and sets the starter-chart proposal; `.exchange-rates.manage`, which maintains company exchange rate types and dated exchange rates; and `.dimensions.manage`, which maintains analytical dimensions, values and account rules), under the `finance` domain, all granted to `tenant_owner`: `finance.ledger.view`, `.accounts.manage`, `.exchange-rates.manage`, `.dimensions.manage`, `.templates.manage`, `.entries.post`, `.periods.manage`, `.periods.reopen`, `.periods.lock`, `.duty-separation.manage`, `.controlled-bookkeeping.manage`, `.late-recordings.review`, `.journals.submit`, `.journals.approve` and `.approval-exceptions.review`. The module declares the verbs `post`, `reopen` and `lock` as Bilimbi does, and also `submit` and `review`, which no Bilibi Platform module declares (Bilibi merges verbs across modules).
 
-Finance grants `finance.ledger.duty-separation.manage` through the Tenant Owner and Tenant Admin roles. Tenant Admin also receives ledger read access and can open Book and Approval rules. Writes using this capability also require work access to the target company.
+Finance grants `finance.ledger.duty-separation.manage` through the Tenant Owner and Tenant Admin roles, and Staff does not hold it. Tenant Admin also gets `workflow.approvals.view`, so it opens **Approval rules** and publishes the Manual journals rules there. It gets no ledger read access: the Book page and the setting's history need `finance.ledger.view` from a Finance role as well, and without one a Tenant Admin sets separation of duties through `finance.ledger.duty_separation.set`, which answers only the setting. Writes using this capability also require work access to the target company.
+
+An installed site picks up these assignments when its built-in roles are updated: the launcher and `bilibi-web seed-production` do it during an upgrade, and `bilibi-web authz-reconcile` does it on its own. Custom roles, copies of Staff and direct grants or denials are left as they are, so review those that hold `finance.ledger.duty-separation.manage`. Books, saved separation settings, approval rules and pending journals do not change.
 
 ## Money
 
@@ -260,7 +262,7 @@ A posted entry is never edited or deleted. `reverse_entry(scope, company_id, ent
 
 ## Separation of duties
 
-This setting covers Finance approvals that use `check_approval`. The company Book page and `set_duty_separation` both require the [duty-separation management capability](#capabilities) to change it. Manual journals follow their own Workflow rules.
+This setting covers Finance approvals that use `check_approval`. The company Book page and `set_duty_separation` both require the [duty-separation management capability](#capabilities) to change it; the Book page also needs `finance.ledger.view` to open. `set_duty_separation` returns the latest change (who, when, why) only to a person with `finance.ledger.view`. Manual journals follow their own Workflow rules.
 
 A company requires separation of duties unless it turns it off. The setting is the latest of its append-only changes (`DutySeparationChange`); with none, separation is required. `set_duty_separation(scope, company_id, required, reason)` turns it off only with a reason (`reason is required to turn separation off`).
 

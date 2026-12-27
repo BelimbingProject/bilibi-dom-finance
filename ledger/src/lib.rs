@@ -2681,7 +2681,8 @@ impl Ledger {
     /// appended with the actor, any impersonator and the database's time; a
     /// call that changes nothing records nothing. While separation is off, an
     /// approval by the person who prepared the record is allowed and listed
-    /// in the approval exceptions with this change's reason.
+    /// in the approval exceptions with this change's reason. The latest change
+    /// comes back only to a person with `finance.ledger.view` in the company.
     pub async fn set_duty_separation(
         &self,
         db: &mut Db,

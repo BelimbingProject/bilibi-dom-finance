@@ -83,18 +83,11 @@ pub(crate) const SELF_APPROVAL_REASON: &str = "The preparer may approve their ow
 
 /// The opening form and the default for an omitted choice use the same company.
 pub(super) async fn can_choose(
-    client: &dyn bilibi_tenancy::ReadClient,
+    client: &dyn OperationClient,
     scope: &bilibi_tenancy::Scope,
     company: i64,
 ) -> Result<bool> {
-    Ok(bilibi_authz::companies_reaching(
-        client,
-        scope,
-        &[company],
-        &[crate::MANAGE_DUTY_SEPARATION],
-    )
-    .await?
-    .contains(&company))
+    crate::agent_operations::allowed_on(client, scope, company, crate::MANAGE_DUTY_SEPARATION).await
 }
 
 /// A saved policy stands. Only an authorized opener can record self-approval.
@@ -108,14 +101,14 @@ pub(super) async fn opening_required(
     if let Some(change) = saved {
         return Ok(change.required);
     }
-    if requested == Some(true)
-        || (requested.is_none() && !can_choose(client, scope, company).await?)
-    {
+    if requested == Some(true) {
         return Ok(true);
     }
-    crate::agent_operations::authorize_on(client, scope, company, crate::MANAGE_DUTY_SEPARATION)
-        .await?;
-    Ok(false)
+    match (can_choose(client, scope, company).await?, requested) {
+        (true, _) => Ok(false),
+        (false, None) => Ok(true),
+        (false, Some(_)) => Err(LedgerError::Unauthorized),
+    }
 }
 
 /// No change means a second person must approve.

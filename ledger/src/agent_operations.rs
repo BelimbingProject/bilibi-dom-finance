@@ -62,6 +62,21 @@ pub(crate) async fn authorize_on(
         .map_err(refusal)
 }
 
+/// Whether the person holds the capability in this company, for what to show
+/// or default. A write still authorizes with [`authorize_on`].
+pub(crate) async fn allowed_on(
+    client: &dyn OperationClient,
+    scope: &Scope,
+    company: i64,
+    capability: &str,
+) -> bilibi_database::Result<bool> {
+    match bilibi_company::authorize_work_target(client, scope, company, capability).await {
+        Ok(_) => Ok(true),
+        Err(bilibi_database::Error::Forbidden | bilibi_database::Error::Unauthorized) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 fn id(input: &Value, field: &str) -> Result<i64> {
     input[field]
         .as_i64()

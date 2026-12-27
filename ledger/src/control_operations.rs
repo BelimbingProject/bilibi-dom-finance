@@ -2,7 +2,7 @@
 //! The reports pages and an agent plan call these; each write joins the plan
 //! transaction and rechecks its capability there.
 use crate::{
-    agent_operations::{fence, invalid},
+    agent_operations::{allowed_on, fence, invalid},
     bookkeeping, controlled_view, duties, join, people, preview_lock, same_person, separation_view,
     ApprovalExceptionQuery, FieldError, Ledger, LedgerError, Result, MANAGE_CONTROLLED_BOOKKEEPING,
     MANAGE_DUTY_SEPARATION, MODULE, REVIEW_EXCEPTIONS, VIEW,
@@ -231,11 +231,9 @@ async fn can_read(
     scope: &Scope,
     company_id: i64,
 ) -> bilibi_agent_api::Result<bool> {
-    match crate::agent_operations::authorize_on(client, scope, company_id, VIEW).await {
-        Ok(()) => Ok(true),
-        Err(LedgerError::Unauthorized) => Ok(false),
-        Err(error) => Err(invalid(error)),
-    }
+    allowed_on(client, scope, company_id, VIEW)
+        .await
+        .map_err(|error| invalid(crate::support::refusal(error)))
 }
 
 impl Ledger {
@@ -307,12 +305,15 @@ impl Ledger {
         join(tx, scope, company_id, MANAGE_DUTY_SEPARATION).await?;
         let tenant = scope.tenant();
         let reason = duties::validate_change(required, reason).map_err(LedgerError::Invalid)?;
+        // Who changed it, when and why is ledger history: only a ledger reader
+        // gets it back, whether or not this call changes the setting.
+        let reads = allowed_on(tx.sql(), scope, company_id, VIEW).await?;
         let latest = duties::latest_change(tx.sql(), tenant, company_id).await?;
         if duties::required(latest.as_ref()) == required {
             return Ok((
                 crate::DutySeparation {
                     required,
-                    change: latest,
+                    change: latest.filter(|_| reads),
                 },
                 false,
             ));
@@ -334,7 +335,9 @@ impl Ledger {
             })
         })
         .await?;
-        Ok((separation_view(tx.sql(), tenant, company_id).await?, true))
+        let mut view = separation_view(tx.sql(), tenant, company_id).await?;
+        view.change = view.change.filter(|_| reads);
+        Ok((view, true))
     }
 
     pub(crate) async fn review_approval_exception_on(

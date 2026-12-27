@@ -109,7 +109,7 @@ inventory::submit! { Contribution::new(VOCABULARY, "finance/ledger", provenance!
     ],
     roles: &[
         RoleDefinition::staff(&STAFF),
-        RoleDefinition::extension("tenant_admin", &[VIEW, MANAGE_DUTY_SEPARATION, "workflow.approvals.view"]),
+        RoleDefinition::extension("tenant_admin", &[MANAGE_DUTY_SEPARATION, "workflow.approvals.view"]),
         RoleDefinition {
             code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly",
             grant_all: false, capabilities: &CAPABILITIES,
