@@ -67,7 +67,7 @@ pub const CAPABILITIES: [&str; 15] = [
     REVIEW_EXCEPTIONS,
 ];
 
-/// Staff reads, posts and approves. Tenant administrators manage duty separation.
+/// Staff reads, posts and approves.
 const STAFF: [&str; 13] = [
     VIEW,
     MANAGE_ACCOUNTS,
