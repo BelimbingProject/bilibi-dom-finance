@@ -9,6 +9,7 @@ use crate::{
     store::{self, Table},
     ReceivableError as R, Receivables, Result, MANAGE_DOCUMENTS, MODULE,
 };
+use bilibi_agent_api::OperationClient;
 use bilibi_authz::SystemScope;
 use bilibi_database::{Change, Db, Error, MutationTransaction};
 use bilibi_events::{Event, Handoff, On, Subscribe, Subscriber, SubscriberFuture, SUBSCRIBERS};
@@ -64,6 +65,40 @@ inventory::submit! {Contribution::new(HANDLERS,WORKER,provenance!(),&HandlerBind
 
 fn positive(row: &Value, key: &str) -> bilibi_database::Result<i64> {
     row[key].as_i64().filter(|n| *n > 0).ok_or(Error::Invalid)
+}
+
+pub(super) async fn has_document_link(
+    client: &dyn OperationClient,
+    tenant: i64,
+    company: i64,
+    document: &crate::Document,
+) -> Result<bool> {
+    Ok(client
+        .query_one(
+            "SELECT EXISTS (
+                SELECT 1 FROM finance_receivables_counter_sales c
+                JOIN finance_receivables_sale_invoices i USING (tenant_id, company_id, order_id)
+                WHERE c.tenant_id=$1 AND c.company_id=$2 AND c.posted IS NOT NULL
+                  AND i.document_id=COALESCE($4::bigint,$3::bigint) AND i.matches_order AND (
+                    NOT i.partial OR EXISTS (
+                        SELECT 1 FROM finance_receivables_sales_deliveries d
+                        WHERE d.tenant_id=$1 AND d.company_id=$2 AND d.order_id=c.order_id
+                          AND d.delivery_id=c.delivery_id AND d.document_id=i.document_id))
+                  AND (c.invoice_id IS NULL OR c.invoice_id=i.document_id)
+                  AND ($4 IS NULL OR EXISTS (
+                    SELECT 1 FROM finance_receivables_sales_returns r
+                    WHERE r.tenant_id=$1 AND r.company_id=$2 AND r.order_id=c.order_id
+                      AND r.document_id=$3 AND c.undone->'return_id'=to_jsonb(r.return_id)))
+            )",
+            &[
+                &tenant,
+                &company,
+                &document.id,
+                &document.credited_document_id,
+            ],
+        )
+        .await?
+        .get(0))
 }
 
 struct Sales;

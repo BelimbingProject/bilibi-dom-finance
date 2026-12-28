@@ -194,9 +194,13 @@ impl Receivables {
             .is_some()
         {
             let invoice = documents::read(client, tenant, company, invoice_id).await?;
-            crate::commerce_invoice::verify_lines(&json!(lines), &invoice)
-                .is_ok()
-                .then_some(invoice)
+            crate::commerce_invoice::verify_lines(
+                &json!(lines),
+                &invoice,
+                crate::commerce_invoice::LineOrder::Unordered,
+            )
+            .is_ok()
+            .then_some(invoice)
         } else {
             None
         };

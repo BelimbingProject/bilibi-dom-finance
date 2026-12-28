@@ -134,8 +134,15 @@ impl Receivables {
         let units = verify(&invoice, sale)?;
         let mut source = facts;
         source["lines"] = source_line_facts;
-        crate::commerce_invoice::verify_invoice(tx.sql(), tenant, company, &source, &invoice)
-            .await?;
+        crate::commerce_invoice::verify_invoice(
+            tx.sql(),
+            tenant,
+            company,
+            &source,
+            &invoice,
+            crate::commerce_invoice::LineOrder::Unordered,
+        )
+        .await?;
         if invoice.status == "draft" {
             invoice = self
                 .issue_document_on(tx, scope, company, invoice.id, &json!({}))
@@ -350,17 +357,20 @@ impl Receivables {
     }
 }
 
-// A credit drafted before settlement can still be in return order. Ignore only
-// the row number, keeping the original accounts, taxes and dimensions exact.
 fn same_credit_lines(credit: &Document, invoice: &Document) -> bool {
     if credit.lines.len() != invoice.lines.len() {
         return false;
     }
     let mut remaining: Vec<_> = invoice.lines.iter().collect();
-    for mut line in credit.lines.iter().rev().cloned() {
+    for line in credit.lines.iter().rev() {
+        let mut candidate = line.clone();
         let Some(index) = remaining.iter().rposition(|original| {
-            line.line_number = original.line_number;
-            &line == *original
+            if !crate::records::same_dimensions(&line.dimensions, &original.dimensions) {
+                return false;
+            }
+            candidate.dimensions.clone_from(&original.dimensions);
+            candidate.line_number = original.line_number;
+            &candidate == *original
         }) else {
             return false;
         };

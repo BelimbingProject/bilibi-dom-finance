@@ -154,7 +154,7 @@ fn reordered_lines(lines: &[Value], previous: &[DocumentLine]) -> Result<Option<
                     && original.account_id == line.account_id
                     && original.tax_code_id == line.tax_code_id
                     && original.tariff_code == line.tariff_code
-                    && original.dimensions == line.dimensions
+                    && crate::records::same_dimensions(&original.dimensions, &line.dimensions)
             })
         }) else {
             return Ok(None);

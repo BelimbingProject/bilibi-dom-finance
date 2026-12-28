@@ -636,6 +636,15 @@ impl Receivables {
                     && document.currency_minor_units == i16::from(txn_units.get())
                     && document.credited_document_id == credited
             });
+            let previous = match previous {
+                Some(document)
+                    if crate::counter::has_document_link(client, tenant, company, document)
+                        .await? =>
+                {
+                    Some(document)
+                }
+                _ => None,
+            };
             let (lines, mut taxes, subtotal, tax_total, total) = calculate(
                 &lines_in,
                 &setup,

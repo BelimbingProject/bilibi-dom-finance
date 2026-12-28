@@ -251,7 +251,15 @@ impl CommerceInvoice {
                 .save_draft_on(&mut tx, scope, company, None, &filled)
                 .await?
         };
-        verify_invoice(tx.sql(), scope.tenant(), company, &args, &document).await?;
+        verify_invoice(
+            tx.sql(),
+            scope.tenant(),
+            company,
+            &args,
+            &document,
+            LineOrder::Positional,
+        )
+        .await?;
         owner
             .publish_source_invoice(&mut tx, company, kind, source, document.id)
             .await?;
@@ -343,6 +351,7 @@ pub(super) async fn verify_invoice(
     company: i64,
     args: &Value,
     document: &Document,
+    order: LineOrder,
 ) -> Result<()> {
     let customer_kind = args["customer_kind"].as_str().ok_or(R::InvalidOption)?;
     let customer_id = args["customer_id"]
@@ -381,7 +390,7 @@ pub(super) async fn verify_invoice(
     ] {
         verify_amount(&args[key], actual, key)?;
     }
-    verify_lines(&args["lines"], document)
+    verify_lines(&args["lines"], document, order)
 }
 
 fn source_decimal(value: &Value) -> Result<Option<Decimal>> {
@@ -411,7 +420,13 @@ fn verify_amount(value: &Value, actual: Decimal, field: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn verify_lines(source: &Value, document: &Document) -> Result<()> {
+#[derive(Clone, Copy)]
+pub(super) enum LineOrder {
+    Positional,
+    Unordered,
+}
+
+pub(super) fn verify_lines(source: &Value, document: &Document, order: LineOrder) -> Result<()> {
     let source = source.as_array().ok_or(R::InvalidOption)?;
     let mismatch = || {
         crate::invalid(
@@ -422,8 +437,6 @@ pub(super) fn verify_lines(source: &Value, document: &Document) -> Result<()> {
     if source.len() != document.lines.len() {
         return Err(mismatch());
     }
-    // Invoice rows can move before issue. Consume each match once, even when
-    // several items have the same description or price.
     let mut remaining: Vec<_> = document
         .lines
         .iter()
@@ -437,13 +450,14 @@ pub(super) fn verify_lines(source: &Value, document: &Document) -> Result<()> {
             (line, tax)
         })
         .collect();
-    for src in source.iter().rev() {
+    for index in 0..source.len() {
+        let src = match order {
+            LineOrder::Positional => &source[index],
+            LineOrder::Unordered => &source[source.len() - 1 - index],
+        };
         let description = src["description"].as_str().map(str::trim);
         let quantity = source_decimal(&src["quantity"])?;
         let price = source_decimal(&src["unit_price"])?;
-        let subtotal = source_decimal(&src["subtotal"])?;
-        let tax_total = source_decimal(&src["tax_total"])?;
-        let total = source_decimal(&src["total"])?;
         let code = src["tax_code"]
             .as_str()
             .map(str::trim)
@@ -458,33 +472,61 @@ pub(super) fn verify_lines(source: &Value, document: &Document) -> Result<()> {
             }
             _ => return Err(mismatch()),
         };
-        let index = remaining
-            .iter()
-            .rposition(|&(line, tax)| {
-                let code_matches = if let Some(id) = src["tax_code_id"].as_i64() {
-                    Some(id) == line.tax_code_id
-                        && tax.is_some()
-                        && code.is_none_or(|code| tax.is_some_and(|row| row.tax_code == code))
-                } else {
-                    tax.map(|row| row.tax_code.as_str()) == code
-                        && tax.is_some() == line.tax_code_id.is_some()
-                };
-                description == Some(line.description.as_str())
-                    && quantity == Some(line.quantity)
-                    && price == Some(line.unit_price)
-                    && inclusive == line.price_includes_tax
-                    && code_matches
-                    && tax_rate.is_none_or(|rate| rate == line.tax_rate.unwrap_or_default())
-                    && tax.is_none_or(|row| Some(row.tax_rate) == line.tax_rate)
-                    && src["tariff_code"]
-                        .as_str()
-                        .is_none_or(|code| code.trim() == line.tariff_code)
-                    && subtotal.is_none_or(|n| n == line.amount.amount())
-                    && tax_total.is_none_or(|n| n == line.tax_amount.amount())
-                    && total.is_none_or(|n| n == line.amount.amount() + line.tax_amount.amount())
-            })
-            .ok_or_else(mismatch)?;
-        remaining.swap_remove(index);
+        let matches_line = |&(line, tax): &(&crate::DocumentLine, Option<&crate::TaxLine>)| {
+            let code_matches = if let Some(id) = src["tax_code_id"].as_i64() {
+                Some(id) == line.tax_code_id
+                    && tax.is_some()
+                    && code.is_none_or(|code| tax.is_some_and(|row| row.tax_code == code))
+            } else {
+                tax.map(|row| row.tax_code.as_str()) == code
+                    && tax.is_some() == line.tax_code_id.is_some()
+            };
+            description == Some(line.description.as_str())
+                && quantity == Some(line.quantity)
+                && price == Some(line.unit_price)
+                && inclusive == line.price_includes_tax
+                && code_matches
+                && tax_rate.is_none_or(|rate| rate == line.tax_rate.unwrap_or_default())
+                && tax.is_none_or(|row| Some(row.tax_rate) == line.tax_rate)
+                && src["tariff_code"]
+                    .as_str()
+                    .is_none_or(|code| code.trim() == line.tariff_code)
+        };
+        let matches_amounts = |line: &crate::DocumentLine| {
+            verify_amount(&src["subtotal"], line.amount.amount(), "lines")?;
+            verify_amount(&src["tax_total"], line.tax_amount.amount(), "lines")?;
+            verify_amount(
+                &src["total"],
+                line.amount.amount() + line.tax_amount.amount(),
+                "lines",
+            )
+        };
+        match order {
+            LineOrder::Positional => {
+                let candidate = &remaining[index];
+                if !matches_line(candidate) {
+                    return Err(mismatch());
+                }
+                matches_amounts(candidate.0)?;
+            }
+            LineOrder::Unordered => {
+                let subtotal = source_decimal(&src["subtotal"])?;
+                let tax_total = source_decimal(&src["tax_total"])?;
+                let total = source_decimal(&src["total"])?;
+                let index = remaining
+                    .iter()
+                    .rposition(|candidate @ (line, _)| {
+                        matches_line(candidate)
+                            && subtotal.is_none_or(|n| n == line.amount.amount())
+                            && tax_total.is_none_or(|n| n == line.tax_amount.amount())
+                            && total.is_none_or(|n| {
+                                n == line.amount.amount() + line.tax_amount.amount()
+                            })
+                    })
+                    .ok_or_else(mismatch)?;
+                remaining.swap_remove(index);
+            }
+        }
     }
     Ok(())
 }
