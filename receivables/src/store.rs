@@ -27,6 +27,7 @@ pub(crate) const SETUPS: Table = Table {
         "counter_card_account_id",
         "counter_qr_account_id",
         "auto_issue_delivery_invoices",
+        "default_tax_code_id",
         "invoice_layout",
     ],
     timestamps: true,
@@ -73,6 +74,7 @@ pub(crate) const CUSTOMERS: Table = Table {
     kind: "finance.receivables.customer",
     columns: &[
         "payment_terms_days",
+        "default_tax_code_id",
         "cash_discount_term_id",
         "active",
         "record_kind",

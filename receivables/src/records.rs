@@ -25,6 +25,7 @@ pub struct Setup {
     pub counter_qr_account_id: Option<i64>,
     #[serde(default)]
     pub auto_issue_delivery_invoices: bool,
+    pub default_tax_code_id: Option<i64>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SetupChange {
@@ -65,6 +66,7 @@ pub struct Customer {
     pub name: String,
     pub party: bilibi_finance_ledger::PartyFacts,
     pub payment_terms_days: i32,
+    pub default_tax_code_id: Option<i64>,
     #[serde(default)]
     pub cash_discount_term_id: Option<i64>,
     pub active: bool,

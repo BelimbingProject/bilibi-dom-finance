@@ -23,6 +23,7 @@ mod owing;
 mod payment;
 mod payments;
 mod settings;
+mod tax;
 mod write_offs;
 
 use crate::{MODULE, VIEW};

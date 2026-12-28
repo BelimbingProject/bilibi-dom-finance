@@ -94,6 +94,7 @@ impl Receivables {
             data["auto_issue_delivery_invoices"] = json!(false);
         }
         v::flag(&mut data, "auto_issue_delivery_invoices")?;
+        crate::default_tax::validate(client, tenant, company, attrs, &mut data).await?;
         let layout: crate::InvoiceLayout = serde_json::from_value(layout_value)
             .map_err(|_| invalid("invoice_layout", "is invalid"))?;
         for (field, text, limit) in [
@@ -630,6 +631,7 @@ impl Receivables {
                 target = Some(prepared);
             }
             v::range(&mut data, "payment_terms_days", 0, 3650)?;
+            crate::default_tax::validate(client, tenant, company, attrs, &mut data).await?;
             if attrs
                 .get("clear_cash_discount_term")
                 .and_then(Value::as_bool)
@@ -777,7 +779,7 @@ pub(crate) async fn write_setup(
             } else {
                 let saved = store::save(sql, SETUPS, tenant, company, old.clone(), data, &mut changes).await?;
                 for field in fields.into_iter().filter(|field| {
-                    !matches!(*field, "invoice_layout" | "auto_issue_delivery_invoices")
+                    !matches!(*field, "invoice_layout" | "auto_issue_delivery_invoices" | "default_tax_code_id")
                 }) {
                     store::save(sql, HISTORY, tenant, company, None, json!({"field": field, "old_value": old.as_ref().map(|o| &o[field]), "new_value": saved[field], "changed_by_user_id": actor, "changed_by_impersonator_id": impersonator}), &mut changes).await?;
                 }

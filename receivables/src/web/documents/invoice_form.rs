@@ -30,6 +30,7 @@ pub(in crate::web) struct InvoiceForm {
     pub credited: String,
     pub cash_discount_term_id: String,
     term_touched: bool,
+    pub(super) company_tax: Option<i64>,
     pub fx: FxFormState,
     series: String,
     issue_date: String,
@@ -57,6 +58,7 @@ impl InvoiceForm {
             credited: String::new(),
             cash_discount_term_id: String::new(),
             term_touched: false,
+            company_tax: None,
             fx: FxFormState::new(book_currency, default_rate_type),
             series: series.map(|id| id.to_string()).unwrap_or_default(),
             issue_date: today,
@@ -266,6 +268,15 @@ impl Documents {
                     self.customers.reread(&self.pages, db, scope, id).await?;
                 }
                 if let Some(form) = &mut self.create {
+                    if !form.credit() && form.customer != prev_customer {
+                        let customer_tax = self
+                            .customers
+                            .iter()
+                            .find(|c| Some(c.id) == picked)
+                            .and_then(|c| c.default_tax_code_id);
+                        form.lines
+                            .suggest_tax(&self.tax_codes, customer_tax, form.company_tax);
+                    }
                     if !form.credit() && form.customer != prev_customer && !form.term_touched {
                         let default_term = self
                             .customers
