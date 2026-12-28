@@ -403,7 +403,7 @@ impl Receivables {
                     ),
                 ));
             }
-            json!({"active": true, "cash_discount_term_id": null})
+            json!({"active": true, "cash_discount_term_id": null, "record_kind": kind, "record_id": record_id.to_string()})
         } else {
             store::find(
                 client,
@@ -561,6 +561,19 @@ impl Receivables {
         let issue_date_parsed = data["issue_date"]
             .as_str()
             .and_then(|d| d.parse::<jiff::civil::Date>().ok());
+        if let Some(issue) = issue_date_parsed {
+            if attrs.get("issue_date").is_some()
+                && data["due_date"].is_null()
+                && attrs.get("due_date").is_none()
+            {
+                data["due_date"] = json!(
+                    crate::payment_terms::source_due_date(
+                        client, tenant, company, &data, &customer, issue,
+                    )
+                    .await?
+                );
+            }
+        }
         let resolved_rate = self
             .resolve_draft_rate(
                 client,

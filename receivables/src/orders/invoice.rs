@@ -419,6 +419,7 @@ impl Receivables {
             "customer_id": customer.as_ref().map(|c| c["id"].clone()),
             "currency_code": resolved_currency.code,
             "issue_date": issue,
+            "due_date": crate::payment_terms::order_due_date(issue_date, &row["facts"])?,
             "description": format!("Sales order {}", order_head.order_number),
             "lines": lines,
         });
