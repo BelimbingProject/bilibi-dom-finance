@@ -422,25 +422,32 @@ pub(super) fn verify_lines(source: &Value, document: &Document) -> Result<()> {
     if source.len() != document.lines.len() {
         return Err(mismatch());
     }
-    for (src, line) in source.iter().zip(&document.lines) {
-        let tax = line.tax_code_id.and_then(|id| {
-            document
-                .tax_lines
-                .iter()
-                .find(|row| row.tax_code_id == id && row.tariff_code == line.tariff_code)
-        });
+    // Invoice rows can move before issue. Consume each match once, even when
+    // several items have the same description or price.
+    let mut remaining: Vec<_> = document
+        .lines
+        .iter()
+        .map(|line| {
+            let tax = line.tax_code_id.and_then(|id| {
+                document
+                    .tax_lines
+                    .iter()
+                    .find(|row| row.tax_code_id == id && row.tariff_code == line.tariff_code)
+            });
+            (line, tax)
+        })
+        .collect();
+    for src in source.iter().rev() {
+        let description = src["description"].as_str().map(str::trim);
+        let quantity = source_decimal(&src["quantity"])?;
+        let price = source_decimal(&src["unit_price"])?;
+        let subtotal = source_decimal(&src["subtotal"])?;
+        let tax_total = source_decimal(&src["tax_total"])?;
+        let total = source_decimal(&src["total"])?;
         let code = src["tax_code"]
             .as_str()
             .map(str::trim)
             .filter(|code| !code.is_empty() && !code.eq_ignore_ascii_case("NONE"));
-        let code_matches = if let Some(id) = src["tax_code_id"].as_i64() {
-            Some(id) == line.tax_code_id
-                && tax.is_some()
-                && code.is_none_or(|code| tax.is_some_and(|row| row.tax_code == code))
-        } else {
-            tax.map(|row| row.tax_code.as_str()) == code
-                && tax.is_some() == line.tax_code_id.is_some()
-        };
         let tax_rate = source_decimal(&src["tax_rate"])?;
         let inclusive = match src["price_includes_tax"] {
             Value::Bool(value) => value,
@@ -451,26 +458,33 @@ pub(super) fn verify_lines(source: &Value, document: &Document) -> Result<()> {
             }
             _ => return Err(mismatch()),
         };
-        if src["description"].as_str().map(str::trim) != Some(line.description.as_str())
-            || source_decimal(&src["quantity"])? != Some(line.quantity)
-            || source_decimal(&src["unit_price"])? != Some(line.unit_price)
-            || inclusive != line.price_includes_tax
-            || !code_matches
-            || tax_rate.is_some_and(|rate| rate != line.tax_rate.unwrap_or_default())
-            || tax.is_some_and(|row| Some(row.tax_rate) != line.tax_rate)
-            || src["tariff_code"]
-                .as_str()
-                .is_some_and(|code| code.trim() != line.tariff_code)
-        {
-            return Err(mismatch());
-        }
-        verify_amount(&src["subtotal"], line.amount.amount(), "lines")?;
-        verify_amount(&src["tax_total"], line.tax_amount.amount(), "lines")?;
-        verify_amount(
-            &src["total"],
-            line.amount.amount() + line.tax_amount.amount(),
-            "lines",
-        )?;
+        let index = remaining
+            .iter()
+            .rposition(|&(line, tax)| {
+                let code_matches = if let Some(id) = src["tax_code_id"].as_i64() {
+                    Some(id) == line.tax_code_id
+                        && tax.is_some()
+                        && code.is_none_or(|code| tax.is_some_and(|row| row.tax_code == code))
+                } else {
+                    tax.map(|row| row.tax_code.as_str()) == code
+                        && tax.is_some() == line.tax_code_id.is_some()
+                };
+                description == Some(line.description.as_str())
+                    && quantity == Some(line.quantity)
+                    && price == Some(line.unit_price)
+                    && inclusive == line.price_includes_tax
+                    && code_matches
+                    && tax_rate.is_none_or(|rate| rate == line.tax_rate.unwrap_or_default())
+                    && tax.is_none_or(|row| Some(row.tax_rate) == line.tax_rate)
+                    && src["tariff_code"]
+                        .as_str()
+                        .is_none_or(|code| code.trim() == line.tariff_code)
+                    && subtotal.is_none_or(|n| n == line.amount.amount())
+                    && tax_total.is_none_or(|n| n == line.tax_amount.amount())
+                    && total.is_none_or(|n| n == line.amount.amount() + line.tax_amount.amount())
+            })
+            .ok_or_else(mismatch)?;
+        remaining.swap_remove(index);
     }
     Ok(())
 }

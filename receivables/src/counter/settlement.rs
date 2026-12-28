@@ -311,7 +311,7 @@ impl Receivables {
             )
             .await?;
         verify(&credit, undo)?;
-        if credit.lines != invoice.lines
+        if !same_credit_lines(&credit, invoice)
             || credit.tax_lines.len() != invoice.tax_lines.len()
             || credit
                 .tax_lines
@@ -348,4 +348,23 @@ impl Receivables {
         )
         .await
     }
+}
+
+// A credit drafted before settlement can still be in return order. Ignore only
+// the row number, keeping the original accounts, taxes and dimensions exact.
+fn same_credit_lines(credit: &Document, invoice: &Document) -> bool {
+    if credit.lines.len() != invoice.lines.len() {
+        return false;
+    }
+    let mut remaining: Vec<_> = invoice.lines.iter().collect();
+    for mut line in credit.lines.iter().rev().cloned() {
+        let Some(index) = remaining.iter().rposition(|original| {
+            line.line_number = original.line_number;
+            &line == *original
+        }) else {
+            return false;
+        };
+        remaining.swap_remove(index);
+    }
+    true
 }

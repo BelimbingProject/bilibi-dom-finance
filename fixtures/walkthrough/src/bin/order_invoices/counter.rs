@@ -47,8 +47,15 @@ pub(super) async fn run(
         )
         .await?
         .id;
-    write(db,services,manager,"finance.receivables.setup.configure",json!({"company_id":1,
-        "counter_cash_account_id":cash,"counter_card_account_id":bank,"create_default_series":true})).await?;
+    write(
+        db,
+        services,
+        manager,
+        "finance.receivables.setup.configure",
+        json!({"company_id":1,
+        "counter_cash_account_id":cash,"create_default_series":true}),
+    )
+    .await?;
     let lines = json!([{"description":"Counter item","unit":"piece","quantity":"1","unit_price":"106.00","tax_code":"STANDARD","tax_rate":"6"}]);
     let replacement_income = ledger
         .create_account(
@@ -68,7 +75,12 @@ pub(super) async fn run(
         )
         .await?
         .id;
-    for auto in [false, true] {
+    let pair = json!([
+        {"description":"First item","unit":"piece","quantity":"1","unit_price":"53.00","tax_code":"STANDARD","tax_rate":"6"},
+        {"description":"Second item","unit":"piece","quantity":"1","unit_price":"53.00","tax_code":"STANDARD","tax_rate":"6"}
+    ]);
+    for (auto, reorder) in [(false, true), (false, false), (true, false)] {
+        let lines = if reorder { &pair } else { &lines };
         ar.configure(
             db,
             manager,
@@ -93,10 +105,25 @@ pub(super) async fn run(
         let original = ar
             .get_document(db, manager, 1, posted.invoice_ids[0])
             .await?;
+        // The missing card account leaves a delivery draft that staff can rearrange.
+        let original = if reorder {
+            assert_eq!(original.status, "draft");
+            let mut reversed = json!(original.lines);
+            reversed.as_array_mut().unwrap().reverse();
+            ar.update_draft(db, manager, 1, original.id, &json!({"lines":reversed}))
+                .await?;
+            let invoice = ar.issue_document(db, manager, 1, original.id).await?;
+            assert_eq!(invoice.lines[0].description, "Second item");
+            ar.configure(db, manager, 1, &json!({"counter_card_account_id":bank}))
+                .await?;
+            invoice
+        } else {
+            assert!(original.outstanding.unwrap().is_zero());
+            original
+        };
         assert_eq!(original.status, "issued");
         assert_eq!(original.total.amount(), Decimal::from(106));
         assert_eq!(original.tax_total.amount(), Decimal::from(6));
-        assert!(original.outstanding.unwrap().is_zero());
         let income = original.lines[0].account_id;
         let tax = &original.tax_lines[0];
         ar.configure(
@@ -119,7 +146,7 @@ pub(super) async fn run(
             services,
             manager,
             "commerce.sales.counter_sale.undo",
-            json!({"company_id":1,"id":order}),
+            json!({"company_id":1,"id":order,"reason":"Customer returned the sale"}),
         )
         .await?;
         drain_events_and_jobs(pool, db, services, admin).await?;
@@ -136,6 +163,7 @@ pub(super) async fn run(
         let credit = ar
             .get_document(db, manager, 1, settlement["credit_id"].as_i64().unwrap())
             .await?;
+        assert_eq!(credit.lines, original.lines);
         assert_eq!(credit.lines[0].account_id, income);
         assert_eq!(credit.tax_lines[0].account_id, tax.account_id);
         ar.configure(db, manager, 1, &json!({"income_account_id":income}))
@@ -169,7 +197,7 @@ pub(super) async fn run(
             assert!(paid.reversal.is_some());
         }
         println!(
-            "PASS counter 106 inclusive, cash 70 less 10 change, card 46, Undo, auto issue {auto}"
+            "PASS counter 106 inclusive, cash 70 less 10 change, card 46, Undo, auto issue {auto}, reordered {reorder}"
         );
     }
     for first in [true, false] {
