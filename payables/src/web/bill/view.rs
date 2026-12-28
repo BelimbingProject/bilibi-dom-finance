@@ -5,11 +5,15 @@
 //! primary verb for its state in the header
 //! (`bilibi_finance_ledger::DocumentLayout`, `RecordActions`).
 use super::{
-    super::{format as f, render, INDEX, NEW_PAYMENT},
+    super::{
+        bill_form::setup::{heads_up, payables_step},
+        company, format as f, render, INDEX, NEW_PAYMENT,
+    },
     table, Attention, Bill, Corrects, Dialog, DialogView, ExceptionView, MatchResult, Missing,
 };
 use crate::{
-    Document, APPROVE_DOCUMENTS, APPROVE_MATCH, CREATE_DOCUMENTS, POST_DOCUMENTS, SUBMIT_PAYMENTS,
+    Document, APPROVE_DOCUMENTS, APPROVE_MATCH, CREATE_DOCUMENTS, MANAGE_SETTINGS, POST_DOCUMENTS,
+    SUBMIT_PAYMENTS,
 };
 use askama::Template;
 use bilibi_database::{Error, Result};
@@ -155,6 +159,15 @@ impl Bill {
         summary.push(&render(AttachmentsSlot)?);
 
         let mut parts = Vec::new();
+        // Approving is refused until Payables is set up; say so, and where,
+        // before the person presses Approve.
+        if let (true, Some(company)) = (d.status == "draft" && can.approve, company(scope)) {
+            let can_settings = self.pages.holds(db, scope, MANAGE_SETTINGS).await?;
+            if let Some(step) = payables_step(&self.pages, db, scope, company, can_settings).await?
+            {
+                parts.push(heads_up("payables-bill-setup", &[step])?);
+            }
+        }
         if let Some(attention) = self.attention(d)? {
             parts.push(attention);
         }

@@ -6,7 +6,7 @@
 //! `.debit_note.create` contracts the agent doors call, and leaves approving
 //! and posting to the bill's own page.
 mod orders;
-mod setup;
+pub(super) mod setup;
 mod view;
 
 use super::{bill_accounts, company, format as f, record_id, render, Pages, Written, INDEX};
@@ -987,7 +987,7 @@ impl BillForm {
                 ..Button::default()
             })?)?,
             None => {
-                let mut body = setup::heads_up(&self.soon)?;
+                let mut body = setup::heads_up("payables-record-heads-up", &self.soon)?;
                 body.push(&Html::raw(self.body()?));
                 body
             }

@@ -13,7 +13,7 @@ use bilibi_ui::{
 };
 
 /// One thing the company still has to set up.
-pub(super) struct Step {
+pub(in crate::web) struct Step {
     id: &'static str,
     title: &'static str,
     /// What is missing, and whom to ask when the person cannot fix it.
@@ -109,8 +109,9 @@ fn checklist(steps: &[Step], close: Html) -> Result<Html> {
 }
 
 /// A step that does not stop a bill being recorded but will stop it being
-/// posted, shown above the form.
-pub(super) fn heads_up(steps: &[Step]) -> Result<Html> {
+/// approved or posted, shown above the form or above a draft bill. `id` is the
+/// alert's element id.
+pub(in crate::web) fn heads_up(id: &'static str, steps: &[Step]) -> Result<Html> {
     if steps.is_empty() {
         return Ok(Html::EMPTY);
     }
@@ -134,7 +135,7 @@ pub(super) fn heads_up(steps: &[Step]) -> Result<Html> {
     }
     render(Alert {
         kind: StatusKind::Warning,
-        id: "payables-record-heads-up",
+        id,
         class: "mb-2",
         body,
     })
@@ -270,25 +271,8 @@ pub(super) async fn needed(
         }
     }
     let mut soon = Vec::new();
-    // Only the missing setup itself counts: a refused or failed read says
-    // nothing about it.
-    if matches!(
-        pages.payables.get_settings(db, scope, company).await,
-        Err(PayablesError::PayablesNotConfigured)
-    ) {
-        soon.push(Step {
-            id: "payables-record-setup-payables",
-            title: "Payables setup",
-            detail: format!(
-                "Payables is not set up yet, so a bill cannot be posted to the books. {}",
-                if can_settings {
-                    "Choose the account that holds what you owe suppliers."
-                } else {
-                    "Ask a person with the Finance role to choose the account that holds what you owe suppliers."
-                }
-            ),
-            go: can_settings.then(|| ("Open Payables setup", super::super::SETUP.into())),
-        });
+    if let Some(step) = payables_step(pages, db, scope, company, can_settings).await? {
+        soon.push(step);
     }
     // The setup is one list: when the form is stopped anyway, the person
     // sees every step still open in one place.
@@ -296,4 +280,36 @@ pub(super) async fn needed(
         stops.append(&mut soon);
     }
     Ok((stops, soon))
+}
+
+/// The Payables setup step while the company has none: without it a bill can
+/// be recorded but not approved or posted (the approval is refused up front,
+/// `documents::require_setup`). Only the missing setup itself counts: a refused
+/// or failed read says nothing about it.
+pub(in crate::web) async fn payables_step(
+    pages: &Pages,
+    db: &Db,
+    scope: &Scope,
+    company: i64,
+    can_settings: bool,
+) -> Result<Option<Step>> {
+    if !matches!(
+        pages.payables.get_settings(db, scope, company).await,
+        Err(PayablesError::PayablesNotConfigured)
+    ) {
+        return Ok(None);
+    }
+    Ok(Some(Step {
+        id: "payables-record-setup-payables",
+        title: "Payables setup",
+        detail: format!(
+            "Payables is not set up yet, so a bill cannot be approved or posted to the books. {}",
+            if can_settings {
+                "Choose the account that holds what you owe suppliers."
+            } else {
+                "Ask a person with the Finance role to choose the account that holds what you owe suppliers."
+            }
+        ),
+        go: can_settings.then(|| ("Open Payables setup", super::super::SETUP.into())),
+    }))
 }

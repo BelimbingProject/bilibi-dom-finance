@@ -24,6 +24,26 @@ pub enum NotPosted {
     /// owner's words.
     Refused { message: String },
 }
+/// What approving a bill needs first, in the words a person and an agent both
+/// read. Approving posts in the same write and posting needs the account that
+/// holds what is owed, so a company without Payables setup refuses the approval
+/// before anything is saved: an approved bill that can never post has no way
+/// back. The New bill dialog lists the same step (`web/bill_form/setup.rs`).
+pub(crate) const SETUP_FIRST: &str = "Payables is not set up yet, so this bill cannot be approved or posted. Open Payables setup and choose the account that holds what you owe suppliers, then approve it again. Nothing was changed.";
+
+/// Refuses an approval, as the field `base`, while the company has no Payables
+/// setup. Read on the approval's own connection, ahead of every write.
+pub(crate) async fn require_setup(
+    c: &dyn OperationClient,
+    tenant: i64,
+    company: i64,
+) -> Result<()> {
+    match store::settings(c, tenant, company).await? {
+        Some(_) => Ok(()),
+        None => Err(invalid("base", SETUP_FIRST)),
+    }
+}
+
 fn not_posted<T>(e: PayablesError) -> Result<std::result::Result<T, NotPosted>> {
     use bilibi_finance_ledger::LedgerError;
     match e {
@@ -678,6 +698,7 @@ impl Payables {
         if d.status != "draft" {
             return Err(PayablesError::NotDraft);
         }
+        require_setup(tx.sql(), s.tenant(), company).await?;
         orders::check_bill(tx.sql(), s.tenant(), company, &d).await?;
         self.ledger
             .check_approval(tx, s, company, &approval(&d))
