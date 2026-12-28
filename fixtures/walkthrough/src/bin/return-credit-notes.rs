@@ -240,6 +240,7 @@ async fn main() -> Result<()> {
         "commerce.sales.view",
         "commerce.sales.manage",
         "commerce.sales.confirm",
+        "commerce.sales.returns.manage",
         "finance.receivables.documents.issue",
         "admin.address.view",
         "admin.company.view",
@@ -383,7 +384,11 @@ async fn main() -> Result<()> {
         "expected waiting for issued invoice, got: {held_row:?}"
     );
 
-    // Issue the invoice, then Retry the held return -> creates draft credit note!
+    // Staff rearrange the draft before issuing. Retry must still credit Widget B.
+    let draft = ar.get_document(db, &manager, 1, inv_id).await?;
+    let reversed = json!([draft.lines[1], draft.lines[0]]);
+    ar.update_draft(db, &manager, 1, inv_id, &json!({"lines": reversed}))
+        .await?;
     ar.issue_document(db, &manager, 1, inv_id).await?;
     let retried = write(
         db,
@@ -395,6 +400,7 @@ async fn main() -> Result<()> {
     .await?;
     let cn1_id = retried["record"]["id"].as_i64().unwrap();
     let cn1 = ar.get_document(db, &manager, 1, cn1_id).await?;
+    assert_eq!(cn1.lines[0].description, "Widget B");
     assert_eq!(cn1.kind, "credit_note");
     assert_eq!(cn1.status, "draft");
     assert_eq!(cn1.credited_document_id, Some(inv_id));

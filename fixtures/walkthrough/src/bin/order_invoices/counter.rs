@@ -390,7 +390,7 @@ pub(super) async fn run(
     let history = ar.sales_orders(db, manager, 1, 0, 100).await?;
     let datasets = Receivables::evidence_datasets();
     assert_eq!(datasets.len(), 36);
-    for (name, count) in [("setup", 1), ("conversion", 4), ("counter_sale", 2)] {
+    for (name, count) in [("setup", 1), ("conversion", 4), ("counter_sale", 3)] {
         assert!(datasets.contains(&name));
         let page = ar.evidence_page(db, manager, 1, name, None, None).await?;
         assert_eq!(page.rows.len(), count);
