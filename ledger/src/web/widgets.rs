@@ -143,7 +143,10 @@ pub(crate) fn owner_page(module: &str, record: &str) -> Option<(String, &'static
         ("finance/receivables", "document") => ("/finance/receivables/invoices", "invoice"),
         ("finance/receivables", "payment") => ("/finance/receivables/receipts", "receipt"),
         ("finance/payables", "document") => ("/finance/payables/bills", "bill"),
-        ("finance/payables", "payment") => ("/finance/payables/payments", "payment"),
+        // Payables owns the mapping from posted payments to their requests.
+        ("finance/payables", "payment") => {
+            return Some((format!("/finance/payables/payments/posted-{id}"), "payment"));
+        }
         ("finance/ledger", "inventory_batch") => {
             ("/finance/ledger/inventory/batches", "inventory batch")
         }

@@ -345,6 +345,7 @@ pub async fn run(
         Err(AttachmentError::DocumentFinal)
     ));
     assert_eq!(paid.payment_number, 1);
+    assert_eq!(paid.request_id, r.id);
     assert_eq!(paid.posted_by_user_id, reviewer.user());
     assert!(
         !p.payment_awaits_someone_else(db, &manager, COMPANY, r.id)
@@ -421,6 +422,7 @@ pub async fn run(
         .await?;
     assert!(reversal.allocations.is_empty());
     assert_eq!(reversal.reverses_payment_id, Some(paid.id));
+    assert_eq!(reversal.request_id, r.id);
     assert_eq!(
         p.get_payment(db, &manager, COMPANY, paid.id)
             .await?

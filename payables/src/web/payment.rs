@@ -25,6 +25,7 @@ const HEADER_ACTION_SLOT: &str = "record.payables_payment.actions";
 pub(super) struct Request {
     pages: Pages,
     id: i64,
+    posted_id: Option<i64>,
     request: Option<PaymentRequest>,
     payment: Option<Payment>,
     reversal: Option<Payment>,
@@ -57,9 +58,11 @@ impl Request {
         query: &HashMap<String, String>,
     ) -> Result<Self> {
         let available_panels = pages.panels.clone();
+        let key = path.get("id").map(String::as_str);
         Ok(Self {
             pages,
-            id: params::positive_id(path.get("id").map(String::as_str)).unwrap_or(0),
+            id: params::positive_id(key).unwrap_or(0),
+            posted_id: params::positive_id(key.and_then(|k| k.strip_prefix("posted-"))),
             request: None,
             payment: None,
             reversal: None,
@@ -118,6 +121,27 @@ impl Request {
         let Some(company) = company(scope) else {
             return Ok(());
         };
+        // A journal names the posted payment. Only a request ID may reach
+        // the page's decisions, attachments and panels.
+        if let Some(payment_id) = self.posted_id {
+            let Ok(payment) = self
+                .pages
+                .contracts
+                .read(
+                    db,
+                    scope,
+                    "finance.payables.payment.get",
+                    &json!({"company_id": company, "payment_id": payment_id}),
+                )
+                .await
+            else {
+                return Ok(());
+            };
+            self.id = payment["result"]["request_id"]
+                .as_i64()
+                .ok_or(Error::Invalid)?;
+            self.posted_id = None;
+        }
         self.awaits_someone_else = self
             .pages
             .payables
@@ -225,10 +249,17 @@ impl Request {
         Ok(())
     }
 
+    fn heading(&self, r: &PaymentRequest) -> String {
+        match &self.payment {
+            Some(p) => format!("Payment #{}", p.payment_number),
+            None => format!("Payment request #{}", r.request_number),
+        }
+    }
+
     pub(super) fn title(&self) -> Option<String> {
         self.request
             .as_ref()
-            .map(|r| format!("Payment #{} to {}", r.request_number, r.party_name))
+            .map(|r| format!("{} to {}", self.heading(r), r.party_name))
     }
 
     pub(super) async fn body(&self, db: &bilibi_database::Db, scope: &Scope) -> Result<String> {
@@ -441,7 +472,10 @@ impl Request {
             }
         }
         if let Some(p) = &self.payment {
-            summary.push(f::fact("Payment", &format!("#{}", p.payment_number)));
+            summary.push(f::fact(
+                "Payment request",
+                &format!("#{}", r.request_number),
+            ));
             summary.push(bilibi_ui::Fact {
                 title: "Journal",
                 value: EntryLink::html(Some(p.entry_id), Some(p.entry_number))?,
@@ -556,7 +590,7 @@ impl Request {
             HEADER_ACTION_SLOT,
             render(Sections { facts, allocations })?,
         )?;
-        let title = format!("Payment #{}", r.request_number);
+        let title = self.heading(r);
         let mut parts = Html::EMPTY;
         if self.awaits_someone_else {
             parts.push(&render(Waiting {
@@ -581,7 +615,6 @@ impl Request {
         View {
             flash,
             title_actions: f::request_status(&r.status)?,
-            subtitle: format!("Payment to {}", r.party_name),
             actions: self.header_actions(r, &title)?,
             layout: DocumentLayout::render(
                 "payables-payment-layout",
@@ -889,7 +922,6 @@ struct View<'a> {
     flash: FlashMap<'a>,
     title_actions: Html,
     title: String,
-    subtitle: String,
     actions: Html,
     layout: Html,
     dialog: Option<Html>,

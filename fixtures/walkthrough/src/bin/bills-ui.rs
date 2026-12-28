@@ -265,6 +265,62 @@ async fn main() -> Outcome<()> {
             .await?
             .documents
             .remove(0);
+        // The first payment belongs to the second request. Using a payment
+        // ID as a request ID would open the rejection instead.
+        let mut payment = bilibi_finance_walkthrough_fixture::payments::request(
+            vendor,
+            bill.id,
+            account("1000")?,
+            Money::parse("25", units)?,
+            date(2026, 10, 20),
+        );
+        payment.reference = Some("North Paper transfer".into());
+        let rejected = p.submit_payment(db, &manager, COMPANY, &payment).await?;
+        p.reject_payment(db, &admin, COMPANY, rejected.id, "Wrong date")
+            .await?;
+        payment.payment_date = date(2026, 10, 21);
+        let request = p.submit_payment(db, &manager, COMPANY, &payment).await?;
+        let paid = p.approve_payment(db, &admin, COMPANY, request.id).await?;
+        assert_ne!(paid.id, request.id);
+        assert_ne!(paid.payment_number, request.request_number);
+        let pages = services.get::<PageService<Scope, Error>>("finance/payables.pages")?;
+        let ledger = services.get::<PageService<Scope, Error>>("finance/ledger.pages")?;
+        let path = |id: String| HashMap::from([("id".into(), id)]);
+        let query = HashMap::new();
+        let bill_html = page_html(
+            db,
+            &pages,
+            "bill",
+            &manager,
+            &path(bill.id.to_string()),
+            &query,
+        )
+        .await?;
+        assert!(bill_html.contains(&format!("PAY #{}", paid.payment_number)));
+        assert!(bill_html.contains(&format!(
+            "href=\"/finance/payables/payments/{}\"",
+            request.id
+        )));
+        let journal = page_html(
+            db,
+            &ledger,
+            "journal",
+            &manager,
+            &path(format!("entry-{}", paid.entry_id)),
+            &query,
+        )
+        .await?;
+        let posted = format!("posted-{}", paid.id);
+        assert!(journal.contains(&format!("href=\"/finance/payables/payments/{posted}\"")));
+        for key in [request.id.to_string(), posted] {
+            let html = page_html(db, &pages, "payment", &manager, &path(key), &query).await?;
+            assert!(html.contains(&format!("Payment #{}", paid.payment_number)));
+            assert!(html.contains(&format!("journals/entry-{}", paid.entry_id)));
+        }
+        println!(
+            "Bill {} and journal {} open payment {} on request {}",
+            bill.id, paid.entry_id, paid.id, request.id
+        );
         let note = p
             .create_debit_note(
                 db,

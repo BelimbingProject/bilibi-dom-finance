@@ -86,6 +86,8 @@ pub struct PaymentDecision {
 #[derive(Clone, Debug, Serialize)]
 pub struct Payment {
     pub id: i64,
+    /// The request that posted this payment or, for a reversal, its original.
+    pub request_id: i64,
     pub vendor_id: Option<i64>,
     pub payment_number: i64,
     #[serde(serialize_with = "as_text")]
@@ -1126,10 +1128,26 @@ pub(crate) async fn payment(
     company: i64,
     id: i64,
 ) -> Result<Payment> {
-    let r=c.query_opt("SELECT payment_number,payment_date::text,party_key,party_name,paid_from_account_id,amount,currency_code,book_currency_code,exchange_rate,functional_amount,realized_fx_gain_loss,reference,description,reverses_payment_id,entry_id,entry_number,posted_by_user_id,posted_by_impersonator_id,posted_at::text FROM finance_payables_payments WHERE tenant_id=$1 AND company_id=$2 AND id=$3",&[&tenant,&company,&id]).await?.ok_or(PayablesError::PaymentNotFound)?;
+    let r = c
+        .query_opt(
+            "SELECT p.payment_number, p.payment_date::text, p.party_key, p.party_name,
+                    p.paid_from_account_id, p.amount, p.currency_code, p.book_currency_code,
+                    p.exchange_rate, p.functional_amount, p.realized_fx_gain_loss, p.reference,
+                    p.description, p.reverses_payment_id, p.entry_id, p.entry_number,
+                    p.posted_by_user_id, p.posted_by_impersonator_id, p.posted_at::text, e.request_id
+             FROM finance_payables_payments p
+             JOIN finance_payables_payment_request_events e
+               ON e.tenant_id=p.tenant_id AND e.company_id=p.company_id
+              AND e.payment_id=COALESCE(p.reverses_payment_id,p.id)
+             WHERE p.tenant_id=$1 AND p.company_id=$2 AND p.id=$3",
+            &[&tenant, &company, &id],
+        )
+        .await?
+        .ok_or(PayablesError::PaymentNotFound)?;
     let reversed=c.query_opt("SELECT id FROM finance_payables_payments WHERE tenant_id=$1 AND company_id=$2 AND reverses_payment_id=$3",&[&tenant,&company,&id]).await?.map(|r|r.get(0));
     Ok(Payment {
         id,
+        request_id: r.get(19),
         vendor_id: vendors::of_key(c, tenant, company, &r.get::<_, String>(2)).await?,
         payment_number: r.get(0),
         payment_date: r.get::<_, String>(1).parse().map_err(|_| Error::Invalid)?,
