@@ -441,10 +441,20 @@ impl Request {
                 ..bilibi_ui::Fact::default()
             })
         };
+        // The request stays posted even after the payment is reversed.
+        let status = if self
+            .payment
+            .as_ref()
+            .is_some_and(|p| p.reversed_by_payment_id.is_some())
+        {
+            f::badge("Reversed", bilibi_ui::BadgeKind::Warning, false)?
+        } else {
+            f::request_status(&r.status)?
+        };
         let mut summary = vec![
             bilibi_ui::Fact {
                 title: "Status",
-                value: f::request_status(&r.status)?,
+                value: status.clone(),
                 ..bilibi_ui::Fact::default()
             },
             stamp(
@@ -614,7 +624,7 @@ impl Request {
         }
         View {
             flash,
-            title_actions: f::request_status(&r.status)?,
+            title_actions: status,
             actions: self.header_actions(r, &title)?,
             layout: DocumentLayout::render(
                 "payables-payment-layout",
