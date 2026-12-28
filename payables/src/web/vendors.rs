@@ -257,15 +257,17 @@ impl Vendors {
 }
 impl LiveState<Scope, Error> for Vendors {
     fn update<'a>(&'a mut self, r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
-        Box::pin(async move {
-            match r.input {
-                LiveInput::Event(v) => return self.event(r.db, r.scope, r.credential, v).await,
-                LiveInput::Refresh | LiveInput::Params(_) => self.reload(r.db, r.scope).await?,
-            }
-            Ok(LiveBody {
-                html: self.body()?,
-                ..LiveBody::default()
-            })
-        })
+        // Hand the event future straight to the host so a write does not
+        // also carry a page refresh on the worker stack.
+        match r.input {
+            LiveInput::Event(v) => Box::pin(self.event(r.db, r.scope, r.credential, v)),
+            LiveInput::Refresh | LiveInput::Params(_) => Box::pin(async move {
+                self.reload(r.db, r.scope).await?;
+                Ok(LiveBody {
+                    html: self.body()?,
+                    ..LiveBody::default()
+                })
+            }),
+        }
     }
 }

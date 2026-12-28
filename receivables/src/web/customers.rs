@@ -832,15 +832,18 @@ pub(super) fn company_badge(c: &Customer) -> Result<Html> {
 
 impl LiveState<Scope, Error> for Customers {
     fn update<'a>(&'a mut self, r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
+        let params = match r.input {
+            // Return the event future directly to keep refresh work off the write path.
+            LiveInput::Event(v) => return Box::pin(self.event(r.db, r.scope, r.credential, v)),
+            LiveInput::Refresh => None,
+            LiveInput::Params(values) => Some(values),
+        };
         Box::pin(async move {
-            match r.input {
-                LiveInput::Refresh => self.load(r.db, r.scope).await?,
-                LiveInput::Params(values) => {
-                    self.list =
-                        ListState::parse(values, SPEC.clone()).map_err(|_| Error::Internal)?;
-                    self.show(r.db, r.scope).await?;
-                }
-                LiveInput::Event(v) => return self.event(r.db, r.scope, r.credential, v).await,
+            if let Some(values) = params {
+                self.list = ListState::parse(values, SPEC.clone()).map_err(|_| Error::Internal)?;
+                self.show(r.db, r.scope).await?;
+            } else {
+                self.load(r.db, r.scope).await?;
             }
             Ok(LiveBody {
                 html: self.body()?,

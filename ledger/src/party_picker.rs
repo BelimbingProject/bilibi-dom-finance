@@ -898,11 +898,10 @@ impl PartyPickerContext {
         contract: &'static str,
         input: Value,
     ) -> Result<Reviewed> {
-        match self
-            .contracts
-            .preview(db, &self.call(scope, credential, event, contract), input)
-            .await
-        {
+        // Keep both plan futures on the heap. Otherwise the picker and each
+        // enclosing dialog event carry the larger plan through every poll.
+        let call = self.call(scope, credential, event, contract);
+        match Box::pin(self.contracts.preview(db, &call, input)).await {
             Ok(value) => {
                 let result = &value["results"][0];
                 if result["valid"].as_bool() == Some(true) {
@@ -955,9 +954,8 @@ impl PartyPickerContext {
         contract: &'static str,
         input: Value,
     ) -> Result<Written> {
-        let answer = self
-            .contracts
-            .commit(db, &self.call(scope, credential, event, contract), input)
+        let call = self.call(scope, credential, event, contract);
+        let answer = Box::pin(self.contracts.commit(db, &call, input))
             .await
             .map(|mut value| value["results"][0]["result"].take());
         Self::written(contract, event, answer)
