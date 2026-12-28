@@ -157,7 +157,9 @@ async fn upgrade(db: &mut Db, app: &App, grants: &Grants) -> Outcome<Scope> {
 async fn pages(db: &mut Db, app: &App, addr: &str) -> Outcome<()> {
     let staff = app.user.login(db, "viewer@example.test", PASSWORD).await?;
     let finance = app.user.login(db, "manager@example.test", PASSWORD).await?;
-    let message = bilibi_ui::forbidden("open this page");
+    // The page may name the permission to ask for, so match the refusal's sentence.
+    let forbidden = bilibi_ui::forbidden("open this page");
+    let message = forbidden.split(" Ask ").next().unwrap_or(&forbidden);
     for path in [
         "/finance/ledger/journals",
         "/finance/ledger/fiscal-years",
@@ -170,7 +172,7 @@ async fn pages(db: &mut Db, app: &App, addr: &str) -> Outcome<()> {
         let (status, html) = page::http_get(addr, path, &staff.token).await?;
         assert_eq!(status, 403, "{path}");
         assert!(
-            html.contains(&message),
+            html.contains(message),
             "{path} lacks the permission message"
         );
         let (status, _) = page::http_get(addr, path, &finance.token).await?;
@@ -282,6 +284,12 @@ async fn partners(db: &mut Db, app: &App, maker: &Scope) -> Outcome<()> {
 async fn ordinary_accounts(db: &mut Db, app: &App) -> Outcome<()> {
     let services = &app.services;
     const TARGET: i64 = 3;
+    // Direct permissions keep the full comparison, so clear the ones set earlier.
+    let grants = services.get::<Grants>("base/authz.grants")?;
+    let authority = sign_in(db, services, 1, 4).await?;
+    for key in [POST_ENTRIES, VIEW] {
+        grants.set_direct(db, &authority, TARGET, key, None).await?;
+    }
     replace_role(db, services, 2, "finance", "tenant_admin").await?;
     replace_role(db, services, TARGET, "clerk", bilibi_finance_receivables::SALES_WORKFLOW).await?;
     let helper = sign_in(db, services, 1, 2).await?;
