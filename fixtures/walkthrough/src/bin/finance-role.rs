@@ -156,7 +156,7 @@ async fn upgrade(db: &mut Db, app: &App, grants: &Grants) -> Outcome<Scope> {
     Ok(staff)
 }
 
-async fn pages(db: &mut Db, app: &App, addr: &str) -> Outcome<()> {
+async fn pages(db: &mut Db, app: &App, addr: &str) -> Outcome<String> {
     let staff = app.user.login(db, "viewer@example.test", PASSWORD).await?;
     let finance = app.user.login(db, "manager@example.test", PASSWORD).await?;
     // The page may name the permission to ask for, so match the refusal's sentence.
@@ -181,7 +181,7 @@ async fn pages(db: &mut Db, app: &App, addr: &str) -> Outcome<()> {
         assert_eq!(status, 200, "{path}");
         println!("PASS {path} opens for Finance. Staff sees “{message}”");
     }
-    Ok(())
+    Ok(finance.token)
 }
 
 /// Send the actual dialog events through the staff router so the reviewed
@@ -256,7 +256,7 @@ async fn add_company(addr: &str, token: &str, code: &str) -> Outcome<()> {
 
 /// Finance adds a customer or supplier that Companies already records. A new
 /// one is Sales or Supply chain, and the refusal names that role.
-async fn partners(db: &mut Db, app: &App, maker: &Scope, addr: &str) -> Outcome<()> {
+async fn partners(db: &mut Db, app: &App, maker: &Scope, addr: &str, token: &str) -> Outcome<()> {
     let services = &app.services;
     let core = services.get::<bilibi_company::CompanyService>(bilibi_company::SERVICE)?;
     let admin = sign_in(db, services, 1, 4).await?;
@@ -332,9 +332,8 @@ async fn partners(db: &mut Db, app: &App, maker: &Scope, addr: &str) -> Outcome<
         commit_write_operation(db, services, maker, key, &existing).await?;
         assign(db, services, maker.user(), role, true).await?;
         commit_write_operation(db, services, maker, key, &new).await?;
-        let token = bilibi_finance_walkthrough_fixture::session_token(maker);
         db.release();
-        add_company(addr, &token, code).await?;
+        add_company(addr, token, code).await?;
         println!("PASS Finance adds a recorded {code}; a new one needs the {role} role");
         // Sales alone also adds a customer in Finance.
         if role == bilibi_company::SALES_ROLE {
@@ -485,7 +484,7 @@ async fn main() -> Outcome<()> {
         )
         .await
     });
-    pages(db, &app, &addr).await?;
+    let token = pages(db, &app, &addr).await?;
 
     let account = |code: &str| {
         installed
@@ -572,7 +571,7 @@ async fn main() -> Outcome<()> {
         Err(PayablesError::Unauthorized)
     ));
     p.put_settings(db, &maker, COMPANY, &settings).await?;
-    partners(db, &app, &maker, &addr).await?;
+    partners(db, &app, &maker, &addr, &token).await?;
     server.abort();
     let vendor = vendors::vendor(db, services, &maker, COMPANY, "SUP-1", "Stationery").await?;
     let input = payments::bill_input(vendor, "SUP-100", account("5000"), amount);
