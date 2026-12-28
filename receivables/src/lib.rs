@@ -26,6 +26,7 @@ mod opening_lifecycle;
 mod opening_operations;
 mod order_operations;
 mod orders;
+mod payment_terms;
 mod pdf;
 mod ports;
 mod posting;

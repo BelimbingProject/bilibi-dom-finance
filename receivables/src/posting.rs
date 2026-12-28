@@ -154,7 +154,7 @@ impl Receivables {
         let customer_row = store::find(client, CUSTOMERS, tenant, company, Some(draft.customer_id))
             .await?
             .ok_or(R::CustomerNotFound)?;
-        let customer = self.customer(client, scope, customer_row).await?;
+        let customer = self.customer(client, scope, customer_row.clone()).await?;
         let series = store::find(client, SERIES, tenant, company, Some(draft.series_id))
             .await?
             .ok_or(R::SeriesNotFound)?;
@@ -269,11 +269,20 @@ impl Receivables {
                 .map_err(|p| invalid("lines", format!("tax code {} account {p}", line.tax_code)))?;
         }
         if !credit && draft.due_date.is_none() {
+            let due = crate::payment_terms::source_due_date(
+                client,
+                tenant,
+                company,
+                &data,
+                &customer_row,
+                date,
+            )
+            .await?;
             let days = i64::from(customer.payment_terms_days);
-            data["due_date"] = json!(date
-                .checked_add(jiff::SignedDuration::from_hours(days * 24))
-                .map_err(|_| invalid("due_date", "is invalid"))?
-                .to_string());
+            data["due_date"] = json!(match due {
+                Some(due) => due,
+                None => crate::payment_terms::due_date(date, days)?,
+            });
         }
 
         let parsed_rate =

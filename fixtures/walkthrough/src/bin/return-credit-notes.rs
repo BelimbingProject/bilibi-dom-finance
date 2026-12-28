@@ -240,6 +240,7 @@ async fn main() -> Result<()> {
         "commerce.sales.view",
         "commerce.sales.manage",
         "commerce.sales.confirm",
+        "commerce.sales.returns.manage",
         "finance.receivables.documents.issue",
         "admin.address.view",
         "admin.company.view",

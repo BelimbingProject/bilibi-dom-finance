@@ -94,6 +94,24 @@ pub struct DocumentLine {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dimensions: Vec<LineDimensionTag>,
 }
+
+pub(crate) fn same_dimensions(left: &[LineDimensionTag], right: &[LineDimensionTag]) -> bool {
+    if left == right {
+        return true;
+    }
+    if left.len() != right.len() {
+        return false;
+    }
+    let sorted = |tags: &[LineDimensionTag]| {
+        let mut pairs: Vec<_> = tags
+            .iter()
+            .map(|tag| (tag.dimension_id, tag.value_id))
+            .collect();
+        pairs.sort_unstable();
+        pairs
+    };
+    sorted(left) == sorted(right)
+}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaxLine {
     #[serde(default)]

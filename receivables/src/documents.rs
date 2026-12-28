@@ -403,7 +403,7 @@ impl Receivables {
                     ),
                 ));
             }
-            json!({"active": true, "cash_discount_term_id": null})
+            json!({"active": true, "cash_discount_term_id": null, "record_kind": kind, "record_id": record_id.to_string()})
         } else {
             store::find(
                 client,
@@ -561,6 +561,19 @@ impl Receivables {
         let issue_date_parsed = data["issue_date"]
             .as_str()
             .and_then(|d| d.parse::<jiff::civil::Date>().ok());
+        if let Some(issue) = issue_date_parsed {
+            if attrs.get("issue_date").is_some()
+                && data["due_date"].is_null()
+                && attrs.get("due_date").is_none()
+            {
+                data["due_date"] = json!(
+                    crate::payment_terms::source_due_date(
+                        client, tenant, company, &data, &customer, issue,
+                    )
+                    .await?
+                );
+            }
+        }
         let resolved_rate = self
             .resolve_draft_rate(
                 client,
@@ -648,6 +661,20 @@ impl Receivables {
                 None
             };
             let lines_in = map_tax(&attrs["lines"], &tax_codes, usual)?;
+            let previous = before.as_ref().filter(|document| {
+                currency_unchanged
+                    && document.currency_minor_units == i16::from(txn_units.get())
+                    && document.credited_document_id == credited
+            });
+            let previous = match previous {
+                Some(document)
+                    if crate::counter::has_document_link(client, tenant, company, document)
+                        .await? =>
+                {
+                    Some(document)
+                }
+                _ => None,
+            };
             let (lines, mut taxes, subtotal, tax_total, total) = calculate(
                 &lines_in,
                 &setup,
@@ -655,6 +682,7 @@ impl Receivables {
                 &tax_codes,
                 txn_units,
                 whole.as_ref(),
+                previous,
             )?;
             computed_func_tax = apply_functional_taxes(
                 &mut taxes,
@@ -679,6 +707,7 @@ impl Receivables {
                 &tax_codes,
                 txn_units,
                 whole.as_ref(),
+                None,
             )?;
             computed_func_tax = apply_functional_taxes(
                 &mut taxes,

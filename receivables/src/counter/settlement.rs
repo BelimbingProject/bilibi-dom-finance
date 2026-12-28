@@ -134,8 +134,15 @@ impl Receivables {
         let units = verify(&invoice, sale)?;
         let mut source = facts;
         source["lines"] = source_line_facts;
-        crate::commerce_invoice::verify_invoice(tx.sql(), tenant, company, &source, &invoice)
-            .await?;
+        crate::commerce_invoice::verify_invoice(
+            tx.sql(),
+            tenant,
+            company,
+            &source,
+            &invoice,
+            crate::commerce_invoice::LineOrder::Unordered,
+        )
+        .await?;
         if invoice.status == "draft" {
             invoice = self
                 .issue_document_on(tx, scope, company, invoice.id, &json!({}))
@@ -311,7 +318,7 @@ impl Receivables {
             )
             .await?;
         verify(&credit, undo)?;
-        if credit.lines != invoice.lines
+        if !same_credit_lines(&credit, invoice)
             || credit.tax_lines.len() != invoice.tax_lines.len()
             || credit
                 .tax_lines
@@ -348,4 +355,26 @@ impl Receivables {
         )
         .await
     }
+}
+
+fn same_credit_lines(credit: &Document, invoice: &Document) -> bool {
+    if credit.lines.len() != invoice.lines.len() {
+        return false;
+    }
+    let mut remaining: Vec<_> = invoice.lines.iter().collect();
+    for line in credit.lines.iter().rev() {
+        let mut candidate = line.clone();
+        let Some(index) = remaining.iter().rposition(|original| {
+            if !crate::records::same_dimensions(&line.dimensions, &original.dimensions) {
+                return false;
+            }
+            candidate.dimensions.clone_from(&original.dimensions);
+            candidate.line_number = original.line_number;
+            &candidate == *original
+        }) else {
+            return false;
+        };
+        remaining.swap_remove(index);
+    }
+    true
 }
