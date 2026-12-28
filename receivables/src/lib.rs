@@ -51,7 +51,7 @@ pub use cash_discounts::{
 pub use contra::ContraSettlement;
 pub use contributions::{
     APPROVE_WRITE_OFFS, CAPABILITIES, ISSUE, MANAGE_CUSTOMERS, MANAGE_DOCUMENTS, MANAGE_SETUP,
-    POST_PAYMENTS, SUBMIT_WRITE_OFFS, VIEW,
+    POST_PAYMENTS, SALES_WORKFLOW, SUBMIT_WRITE_OFFS, VIEW,
 };
 pub use deliveries::SalesDelivery;
 pub use documents::parts::{Whole, WholeLine, WholeTax};

@@ -16,6 +16,7 @@ use bilibi_finance_walkthrough_fixture::{
     without_step_up, COMPANY, FISCAL_YEAR_START, PASSWORD,
 };
 use bilibi_tenancy::Scope;
+use bilibi_user::{AccountError, AccountField};
 use bilibi_web::App;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -156,7 +157,9 @@ async fn upgrade(db: &mut Db, app: &App, grants: &Grants) -> Outcome<Scope> {
 async fn pages(db: &mut Db, app: &App, addr: &str) -> Outcome<()> {
     let staff = app.user.login(db, "viewer@example.test", PASSWORD).await?;
     let finance = app.user.login(db, "manager@example.test", PASSWORD).await?;
-    let message = bilibi_ui::forbidden("open this page");
+    // The page may name the permission to ask for, so match the refusal's sentence.
+    let forbidden = bilibi_ui::forbidden("open this page");
+    let message = forbidden.split(" Ask ").next().unwrap_or(&forbidden);
     for path in [
         "/finance/ledger/journals",
         "/finance/ledger/fiscal-years",
@@ -169,7 +172,7 @@ async fn pages(db: &mut Db, app: &App, addr: &str) -> Outcome<()> {
         let (status, html) = page::http_get(addr, path, &staff.token).await?;
         assert_eq!(status, 403, "{path}");
         assert!(
-            html.contains(&message),
+            html.contains(message),
             "{path} lacks the permission message"
         );
         let (status, _) = page::http_get(addr, path, &finance.token).await?;
@@ -273,6 +276,95 @@ async fn partners(db: &mut Db, app: &App, maker: &Scope) -> Outcome<()> {
             assign(db, services, maker.user(), role, false).await?;
         }
     }
+    Ok(())
+}
+
+/// A Tenant Admin keeps accounts that hold only an ordinary sales job in
+/// order, and leaves one that also holds Finance to a Tenant Owner.
+async fn ordinary_accounts(db: &mut Db, app: &App) -> Outcome<()> {
+    let services = &app.services;
+    const TARGET: i64 = 3;
+    // Direct permissions keep the full comparison, so clear the ones set earlier.
+    let grants = services.get::<Grants>("base/authz.grants")?;
+    let authority = sign_in(db, services, 1, 4).await?;
+    for key in [POST_ENTRIES, VIEW] {
+        grants.set_direct(db, &authority, TARGET, key, None).await?;
+    }
+    replace_role(db, services, 2, "finance", "tenant_admin").await?;
+    replace_role(
+        db,
+        services,
+        TARGET,
+        "clerk",
+        bilibi_finance_receivables::SALES_WORKFLOW,
+    )
+    .await?;
+    let helper = sign_in(db, services, 1, 2).await?;
+    let owner = sign_in(db, services, 1, 4).await?;
+    for (job, name) in [
+        (
+            bilibi_finance_receivables::SALES_WORKFLOW,
+            "Sales workflow person",
+        ),
+        (bilibi_company::SALES_ROLE, "Sales person"),
+    ] {
+        if job == bilibi_company::SALES_ROLE {
+            replace_role(
+                db,
+                services,
+                TARGET,
+                bilibi_finance_receivables::SALES_WORKFLOW,
+                job,
+            )
+            .await?;
+        }
+        let account = app.user.account(db, &helper, TARGET).await?;
+        let renamed = app
+            .user
+            .update_account(
+                db,
+                &helper,
+                TARGET,
+                account.version,
+                AccountField::Name,
+                name,
+            )
+            .await?;
+        assert_eq!(renamed.name, name);
+        println!("PASS A Tenant Admin renames an account that holds {job}");
+    }
+    assign(db, services, TARGET, "finance", true).await?;
+    let account = app.user.account(db, &helper, TARGET).await?;
+    assert!(matches!(
+        app.user
+            .update_account(
+                db,
+                &helper,
+                TARGET,
+                account.version,
+                AccountField::Name,
+                "Not allowed"
+            )
+            .await,
+        Err(AccountError::Outranked)
+    ));
+    let account = app.user.account(db, &owner, TARGET).await?;
+    app.user
+        .update_account(
+            db,
+            &owner,
+            TARGET,
+            account.version,
+            AccountField::Name,
+            "Sales and Finance",
+        )
+        .await?;
+    println!(
+        "PASS A Tenant Admin cannot rename an account that also holds Finance; a Tenant Owner can"
+    );
+    assign(db, services, TARGET, "finance", false).await?;
+    replace_role(db, services, TARGET, bilibi_company::SALES_ROLE, "clerk").await?;
+    replace_role(db, services, 2, "tenant_admin", "finance").await?;
     Ok(())
 }
 
@@ -456,5 +548,6 @@ async fn main() -> Outcome<()> {
     println!(
         "PASS Finance set up a supplier and posted a bill and payment with independent approval"
     );
+    ordinary_accounts(db, &app).await?;
     Ok(())
 }

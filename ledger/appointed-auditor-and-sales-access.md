@@ -28,6 +28,8 @@ These are decisions Finance cannot make. The stricter choice is implemented.
 
 It adds customers Companies already records. To add new customers and edit their company records, give the person the built-in **Sales** role. Sales holds the same Receivables keys and **Edit customers**, which covers the whole tenant, so use Sales workflow alone for someone limited to one company: a role with a tenant-wide permission cannot be limited to one.
 
+Both **Sales** and **Sales workflow** are marked as ordinary job roles for account maintenance (`ORDINARY_JOBS` in `receivables/src/contributions.rs`), so a Tenant Admin can manage accounts that hold only those roles (such as editing a name or sending a password email), while an account that also holds **Finance** stays with a Tenant Owner.
+
 What the role does **not** hide, because Receivables records it: the income and tax accounts a draft line uses, saved lines and amounts of drafts and issued invoices, receipts and their deposit accounts as Receivables shows them, and customer facts as Core allows. Strict segregation (hiding records by account, customer or line, with a mixed-entry rule, restricted drill-downs, search, notifications and exports) is **not** built. If a company needs it, define the authorized records and the mixed-entry treatment first; the practitioner's advice is that mixed journals stay hidden from a restricted person unless every line is authorized, and that a restricted total is never shown as a complete statement. Until then a person who must see complete statements needs an oversight grant (ledger view), not this role.
 
 Two details to know:

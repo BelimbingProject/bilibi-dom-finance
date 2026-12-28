@@ -45,6 +45,12 @@ inventory::submit! { Contribution::new(VOCABULARY, MODULE, Provenance { module: 
         RoleDefinition { code: SALES_WORKFLOW, name: "Sales workflow", description: "Customers and draft invoices only. It does not hide other data.", grant_all: false, capabilities: &SALES }],
     system_principals: &[bilibi_authz::SystemPrincipalDefinition {name:crate::orders::PRINCIPAL,capabilities:&[MANAGE_DOCUMENTS,MANAGE_CUSTOMERS,ISSUE,POST_PAYMENTS,bilibi_finance_ledger::VIEW,bilibi_finance_ledger::POST_ENTRIES,bilibi_company::VIEW,bilibi_company::UPDATE,"admin.person.view","admin.address.view"]}, bilibi_authz::SystemPrincipalDefinition {name:crate::mail::PRINCIPAL,capabilities:&[MANAGE_DOCUMENTS,VIEW]}, bilibi_authz::SystemPrincipalDefinition {name:crate::mail::MONITOR,capabilities:&[crate::mail::MONITOR_CAPABILITY]}, bilibi_authz::SystemPrincipalDefinition {name:crate::commerce_invoice::FAILURE_PRINCIPAL,capabilities:&[crate::commerce_invoice::RECORD_FAILURE]}],
 }) }
+// Only the two sales jobs are ordinary for account maintenance: they hold
+// customers and draft documents, never issuing, payments or write-offs. The
+// Finance extensions in the entry above stay unmarked, so Finance stays protected.
+inventory::submit! { Contribution::new(bilibi_authz::ORDINARY_JOBS, MODULE, Provenance { module: MODULE, source: file!(), line: line!() },
+    &bilibi_authz::OrdinaryJobs(&[bilibi_company::SALES_ROLE, SALES_WORKFLOW]),
+) }
 // Customer audit rows from before the Core party link can still hold these fields.
 inventory::submit! {
     Contribution::new(
