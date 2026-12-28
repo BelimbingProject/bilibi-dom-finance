@@ -372,7 +372,7 @@ impl Reports {
                 true,
                 book_page.clone(),
                 SetupState::NotTracked,
-                "They start when the book is opened.",
+                "Open the book to set approval and posting rules.",
             ),
             (Ok(controlled), Ok(duties)) => area(
                 "controls",
@@ -381,9 +381,13 @@ impl Reports {
                 book_page.clone(),
                 SetupState::SetUp,
                 format!(
-                    "Controlled bookkeeping is {}. Separation of duties is {}.",
+                    "Controlled bookkeeping is {}. {}",
                     if controlled.controlled { "on" } else { "off" },
-                    if duties.required { "on" } else { "off" }
+                    if duties.required {
+                        "A second person must approve bills and payments."
+                    } else {
+                        "Approvers can approve their own bills and payments."
+                    }
                 ),
             ),
             (Err(LedgerError::Unauthorized), _) | (_, Err(LedgerError::Unauthorized)) => area(
@@ -405,7 +409,9 @@ impl Reports {
         });
 
         let (state, summary) = match read(
-            self.ledger.opening_progress_on(client, scope, company_id).await,
+            self.ledger
+                .opening_progress_on(client, scope, company_id)
+                .await,
             |e| matches!(e, LedgerError::Unauthorized),
             |_| false,
         ) {
@@ -413,14 +419,21 @@ impl Reports {
                 use bilibi_finance_ledger::JournalStatus;
                 let (state, status) = match (opening.status, opening.reversed_by_entry_id) {
                     (_, Some(_)) => (SetupState::Incomplete, "was posted and has been reversed"),
-                    (JournalStatus::Approved | JournalStatus::Posted, _) => (SetupState::SetUp, "is posted"),
-                    (JournalStatus::Submitted, _) => (SetupState::Incomplete, "is awaiting approval"),
+                    (JournalStatus::Approved | JournalStatus::Posted, _) => {
+                        (SetupState::SetUp, "is posted")
+                    }
+                    (JournalStatus::Submitted, _) => {
+                        (SetupState::Incomplete, "is awaiting approval")
+                    }
                     (JournalStatus::Rejected, _) => (SetupState::Incomplete, "was rejected"),
                     (JournalStatus::Withdrawn, _) => (SetupState::Incomplete, "was withdrawn"),
                 };
-                (state, format!("Opening journal {} dated {} {status}. Open invoices, bills and historical transactions are excluded; this does not establish a complete conversion.", opening.journal_number, bilibi_finance_ledger::dates::display(opening.conversion_date)))
+                (state, format!("Opening journal {} dated {} {status}. Import unpaid invoices, bills and assets separately.", opening.journal_number, bilibi_finance_ledger::dates::display(opening.conversion_date)))
             }
-            Ok(Some(None)) => (SetupState::NotSetUp, "No opening balances have been submitted. Only needed when converting from another accounting system; a new company can start without them.".into()),
+            Ok(Some(None)) => (
+                SetupState::NotSetUp,
+                "Enter balances only if you are moving existing books here.".into(),
+            ),
             Err(state) => (state, failed(state)),
             Ok(None) => unreachable!("`missing` is never true for opening balances"),
         };

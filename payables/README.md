@@ -120,6 +120,8 @@ Confirm the treatment with your accountant before posting. `cargo run -p bilibi-
 
 Approve and Post act immediately and call `finance.payables.document.approve` / `.post` / `.void`. Approve answers "Bill approved and posted as #3."; when the bill stays approved the message says why and Post remains the primary button. The shared flash reserves page space so approval feedback cannot cover Post and consume its first click. Void and Approve exceptions use shared reason modals with the reference confirmations and 1–500-character reasons. Exception approval retains the displayed hold ID when the dialog opens; a new hold refuses the stale approval and requires a fresh review. Every write-shaped event checks its capability again, and the facade checks inside the audited write. Refusals stay on the page as flashes, including separation of duties, archival and ledger refusals (the ledger's own access or archive refusal reads as the page's, as Bilimbi's shared `:unauthorized`/`:company_archived` do); a successful post returning a held bill is a warning, not success.
 
+In **New bill**, a recorder with permission to attach files can choose one supplier invoice (PDF or photo, up to 8 MiB). **Save draft** keeps the file and the draft together through `finance.payables.bill.create`. A refusal keeps the file in the dialog. Cancel discards the upload.
+
 The page mounts `finance.attachments-panel` for `finance/payables/document`. The source re-reads finality on every action: approval hides replace/remove but still allows additional evidence. Attachments owns uploads, retention and downloads; Payables owns no CSS or JavaScript.
 
 ## Recording and payment pages (NP5)

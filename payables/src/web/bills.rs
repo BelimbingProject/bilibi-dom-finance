@@ -630,6 +630,10 @@ fn requested(query: &HashMap<String, String>) -> Option<(bool, HashMap<String, S
 }
 
 impl LiveState<Scope, Error> for Bills {
+    fn uploads(&mut self) -> Option<&mut bilibi_ui::Uploads> {
+        self.record.as_mut()?.uploads.as_mut()
+    }
+
     fn update<'a>(&'a mut self, mut r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             if let LiveInput::Event(value) = r.input {

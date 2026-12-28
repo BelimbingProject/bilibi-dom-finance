@@ -102,9 +102,9 @@ impl BillForm {
                 "number",
                 "number",
                 if self.note {
-                    "Supplier's credit note number"
+                    "Supplier credit note number"
                 } else {
-                    "Supplier's invoice number"
+                    "Supplier invoice number"
                 },
                 &d.number,
             ),
@@ -395,6 +395,13 @@ impl BillForm {
             told,
             order_picker: self.order_picker().map(render).transpose()?,
             replaces,
+            invoice_file: self.uploads.as_ref().map(|uploads| {
+                uploads
+                    .input(INVOICE_FILE, "payables-record-file")
+                    .label("Supplier invoice")
+                    .hint("Choose a PDF or photo up to 8 MiB.")
+                    .wrapper_class("mb-0")
+            }),
             suppliers,
             party,
             source_facts,
@@ -438,7 +445,8 @@ struct LineView {
 
 #[derive(Template)]
 #[template(path = "bill_form.html")]
-struct View {
+struct View<'a> {
+    invoice_file: Option<bilibi_ui::FileInput<'a>>,
     summary: Option<Html>,
     notice: Option<Html>,
     told: Option<Html>,

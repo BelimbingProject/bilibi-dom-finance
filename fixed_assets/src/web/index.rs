@@ -7,7 +7,7 @@ use crate::{
     Category, RegisterReport, ReportPins, Run, ACQUIRE, CONFIGURE, DEPRECIATE, DISPOSE, REVERSE,
     VIEW,
 };
-use bilibi_datetime::{filter::Outcome, Clock, Period, PeriodFilter};
+use bilibi_datetime::{Clock, Period};
 use bilibi_ui::{
     Choice, CreateButton, Filter, FilterToolbar, FlashMap, ListSpec, ListState, Pagination,
     RecordLink, SectionHeading, ToolbarControl,
@@ -125,7 +125,7 @@ pub(super) struct Index {
     list: ListState,
     columns: ListColumns,
     framed: bool,
-    period: Option<PeriodFilter>,
+    as_of: String,
     query: HashMap<String, String>,
     browser_zone: Option<String>,
     flash: Option<(StatusKind, String)>,
@@ -156,15 +156,6 @@ struct View<'a> {
     after: Html,
     dialogs: Html,
 }
-#[derive(Template)]
-#[template(
-    source = r#"<div class="flex flex-wrap items-start gap-x-3"><div class="min-w-0 flex-1">{{ toolbar|safe }}</div>{{ period|safe }}</div>"#,
-    ext = "html"
-)]
-struct Filters {
-    toolbar: Html,
-    period: Html,
-}
 impl Index {
     pub(super) fn new(
         pages: &Pages,
@@ -179,7 +170,7 @@ impl Index {
             list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
             columns: cols(&format!("assets-{}-table", kind.key()), kind.columns())?,
             framed,
-            period: None,
+            as_of: String::new(),
             query: query.clone(),
             browser_zone: None,
             flash: None,
@@ -308,20 +299,25 @@ impl Index {
             jiff::Timestamp::now(),
         ))
     }
-    async fn period(&mut self, db: &bilibi_database::Db, s: &Scope) -> Result<()> {
-        let clock = self.clock(db, s).await?;
-        let parsed = Period::parse(|k| self.query.get(k).cloned(), clock.today);
-        if let Some(filter) = &mut self.period {
-            filter.set(parsed, &clock);
-        } else {
-            self.period =
-                Some(PeriodFilter::new("assets-report-period", parsed, &clock).label("As of"));
+    async fn report_date(&mut self, db: &bilibi_database::Db, s: &Scope) -> Result<()> {
+        if self.kind == Kind::Register {
+            let today = self.clock(db, s).await?.today;
+            // Saved register links used a period. Only the end date ever
+            // reached register.get, so keep that date with the four pins.
+            self.as_of = self
+                .query
+                .get("as_of")
+                .and_then(|date| date.parse::<jiff::civil::Date>().ok())
+                .unwrap_or_else(|| Period::parse(|key| self.query.get(key).cloned(), today).to)
+                .to_string();
         }
         Ok(())
     }
     fn canonical(&self) -> HashMap<String, String> {
         let mut query = self.list.to_params();
-        query.extend(self.period_params());
+        if self.kind == Kind::Register {
+            query.insert("as_of".into(), self.as_of.clone());
+        }
         query.extend(
             PINS.into_iter()
                 .filter_map(|key| self.query.get(key).map(|value| (key.into(), value.clone()))),
@@ -338,12 +334,6 @@ impl Index {
         for key in PINS {
             self.query.remove(key);
         }
-    }
-    fn period_params(&self) -> HashMap<String, String> {
-        self.period
-            .iter()
-            .flat_map(|p| p.period.params().map(|(k, v)| (k.into(), v)))
-            .collect()
     }
     async fn rows(
         &mut self,
@@ -587,6 +577,12 @@ impl Index {
             )],
         );
         if self.kind == Kind::Register {
+            toolbar.controls.push(ToolbarControl::date(
+                "assets-as-of",
+                "as_of",
+                "As of",
+                &self.as_of,
+            ));
             toolbar.controls.push(ToolbarControl::select(
                 "assets-source",
                 "source",
@@ -657,14 +653,7 @@ impl Index {
         }
         dialogs.push(&self.categories.dialog(&accounts)?);
         dialogs.push(&self.runs.dialogs(&self.run_list)?);
-        let filters = render(Filters {
-            toolbar: render(toolbar)?,
-            period: if self.kind == Kind::Register {
-                render(self.period.as_ref().expect("period initialized").clone())?
-            } else {
-                Html::EMPTY
-            },
-        })?;
+        let filters = render(toolbar)?;
         let year_notice = if matches!(self.kind, Kind::Register | Kind::Runs) {
             match bilibi_finance_ledger::read_next_year_notice(
                 &self.pages.contracts,
@@ -717,25 +706,6 @@ impl Index {
         v: &serde_json::Value,
     ) -> Result<()> {
         let event = v["type"].as_str().unwrap_or("");
-        let clock = self.clock(db, s).await?;
-        let applied = match self.period.as_mut() {
-            Some(p) => p
-                .event_checked(event, v, &clock)
-                .map_err(bilibi_database::Error::refused)?,
-            None => None,
-        };
-        if let Some(outcome) = applied {
-            if let Outcome::Applied(p) = outcome {
-                self.clear_pins();
-                self.period
-                    .as_mut()
-                    .expect("period initialized")
-                    .set(p, &clock);
-                self.query.extend(p.params().map(|(k, v)| (k.into(), v)));
-                self.list.put_page(Some("1"));
-            }
-            return Ok(());
-        }
         match event {
             "clear-flash" => {
                 clear_flash(&mut self.flash, v);
@@ -753,11 +723,20 @@ impl Index {
                 self.flash = Some(outcome);
             }
             "filter" => {
+                let fields = params::form_values_checked(v, "filters", params::FIELD_LIMIT)
+                    .map_err(bilibi_database::Error::refused)?;
+                if self.kind == Kind::Register {
+                    if let Some(date) = fields.get("as_of") {
+                        if !date.is_empty() && date.parse::<jiff::civil::Date>().is_err() {
+                            self.flash = Some((StatusKind::Error, "Enter a valid date.".into()));
+                            return Ok(());
+                        }
+                        self.query.remove("period");
+                        self.query.insert("as_of".into(), date.clone());
+                    }
+                }
                 self.clear_pins();
-                self.list.apply_filters(
-                    &params::form_values_checked(v, "filters", params::FIELD_LIMIT)
-                        .map_err(bilibi_database::Error::refused)?,
-                );
+                self.list.apply_filters(&fields);
             }
             "page" => {
                 self.clear_pins();
@@ -777,7 +756,6 @@ impl Index {
             }
             "browser_timezone" => {
                 self.browser_zone = v["timezone"].as_str().map(str::to_owned);
-                self.period(db, s).await?;
             }
             "new" => {
                 self.open_new(db, s).await?;
@@ -945,7 +923,6 @@ impl Index {
 impl LiveState<Scope, Error> for Index {
     fn update<'a>(&'a mut self, mut r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
-            self.period(r.db, r.scope).await?;
             let mut notice = None;
             match r.input {
                 LiveInput::Refresh => self.purchases = None,
@@ -954,7 +931,6 @@ impl LiveState<Scope, Error> for Index {
                     self.query = query.clone();
                     self.list =
                         ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?;
-                    self.period(r.db, r.scope).await?;
                 }
                 LiveInput::Event(v) => match v["type"].as_str().unwrap_or("") {
                     "open_opening"
@@ -990,8 +966,6 @@ impl LiveState<Scope, Error> for Index {
                                 ("status".into(), "".into()),
                             ]));
                             self.query.clear();
-                            self.period = None;
-                            self.period(r.db, r.scope).await?;
                         }
                     }
                     "clear-flash" => self.event(r.db, r.scope, r.credential, v).await?,
@@ -1004,6 +978,7 @@ impl LiveState<Scope, Error> for Index {
                     }
                 },
             }
+            self.report_date(r.db, r.scope).await?;
             self.open_from_query(r.db, r.scope).await?;
             let html = self.body(r.db, r.scope).await?;
             Ok(LiveBody {

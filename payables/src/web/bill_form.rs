@@ -16,17 +16,19 @@ use crate::{
     Document, TaxCode, Vendor, APPROVE_DOCUMENTS, CREATE_DOCUMENTS,
 };
 use askama::Template;
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use bilibi_database::{Error, Result};
 use bilibi_finance_ledger::{Account, MinorUnits, Money};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     error_sentence, params, AddMore, Alert, Button, ButtonVariant, Choice, Combobox, ErrorSummary,
-    Fact, Facts, Field, Html, InputKind, Modal, ModalWidth, StatusKind,
+    Fact, Facts, Field, Html, InputKind, Modal, ModalWidth, StatusKind, UploadSpec, Uploads,
 };
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 
+const INVOICE_FILE: &str = "invoice_file";
 const MAX_LINES: usize = 100;
 // The browser sends a field as `bill[<key>]`; a line's are `line_<id>_<field>`.
 const PREFIX: &str = "bill";
@@ -140,6 +142,7 @@ pub(super) struct BillForm {
     correcting: Option<i64>,
     source: Option<Document>,
     draft: Draft,
+    pub(super) uploads: Option<Uploads>,
     started: bool,
     errors: Vec<(String, String)>,
     submitted: bool,
@@ -171,6 +174,7 @@ impl BillForm {
             correcting: if note { None } else { id("correct") },
             source: None,
             draft: Draft::default(),
+            uploads: None,
             started: false,
             errors: vec![],
             submitted: false,
@@ -327,6 +331,27 @@ impl BillForm {
                 return Ok(());
             }
             self.soon = soon;
+        }
+        if !self.note
+            && self.correcting.is_none()
+            && self
+                .pages
+                .holds(db, scope, bilibi_finance_attachments::CREATE)
+                .await?
+        {
+            self.uploads = Some(Uploads::new([UploadSpec::new(
+                INVOICE_FILE,
+                bilibi_agent_api::INLINE_FILE_BYTES as u64,
+            )
+            .accept([
+                "application/pdf",
+                ".pdf",
+                "image/*",
+                ".jpg",
+                ".jpeg",
+                ".png",
+            ])
+            .not_accepted("Choose a PDF or photo.")]));
         }
         self.start(db, scope).await?;
         if !self.note {
@@ -853,7 +878,7 @@ impl BillForm {
         let top = |id: &str, label: &str| Some((format!("payables-record-{id}"), label.to_owned()));
         match path {
             "vendor_id" => top("vendor", "Supplier"),
-            "party_document_number" => top("number", "Supplier's invoice number"),
+            "party_document_number" => top("number", "Supplier invoice number"),
             "document_date" => top("date", "Date"),
             "due_date" => top("due", "Due date"),
             "currency_code" => top("currency", "Currency"),
@@ -922,7 +947,29 @@ impl BillForm {
             input["document_id"] = json!(old);
             ("finance.payables.bill.replace_draft", input)
         } else {
-            ("finance.payables.bill.create", self.input(company))
+            let mut input = self.input(company);
+            if let Some(uploads) = &self.uploads {
+                if uploads.in_progress(INVOICE_FILE) {
+                    self.notice = Some("Wait for the invoice file to finish uploading.".into());
+                    return Ok(None);
+                }
+                if !uploads.errors(INVOICE_FILE).is_empty()
+                    || uploads.entries(INVOICE_FILE).any(|entry| !entry.valid())
+                {
+                    self.notice =
+                        Some("Remove or replace the invoice file before you save.".into());
+                    return Ok(None);
+                }
+                // bill.create binds inline files to the reviewed draft. Borrow
+                // the upload so a refusal keeps the file until the dialog closes.
+                if let Some(file) = uploads.ready(INVOICE_FILE).first() {
+                    input["attachments"] = json!([{
+                        "file_name": file.name,
+                        "content": STANDARD.encode(file.bytes),
+                    }]);
+                }
+            }
+            ("finance.payables.bill.create", input)
         };
         let written = self
             .pages

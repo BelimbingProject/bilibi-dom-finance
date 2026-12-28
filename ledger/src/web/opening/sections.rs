@@ -191,7 +191,7 @@ impl Opening {
                 .kind(InputKind::Date)
                 .value(&self.draft.date)
                 .required()
-                .hint("First day recorded in Bilibi (must be in an open month).")
+                .hint("Choose the first day in the new books, in an open month.")
                 .errors(errors("conversion_date"))
                 .wrapper_class("mb-0"),
         )?;
@@ -201,9 +201,7 @@ impl Opening {
                 .label("Name of the report")
                 .value(&self.draft.reference)
                 .required()
-                .hint(
-                    "Where these balances came from, like “SQL Account trial balance 31 Dec 2025”.",
-                )
+                .hint("For example, “Trial balance at 31 Dec 2025”.")
                 .errors(errors("source_reference"))
                 .attr("data-debounce", "400")
                 .wrapper_class("mb-0"),

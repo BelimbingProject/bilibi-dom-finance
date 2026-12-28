@@ -12,7 +12,7 @@ struct Reproduce {
 }
 
 impl Index {
-    /// The register's rows as of the period's end, each with its next step
+    /// The register's rows on the selected date, each with its next step
     /// as an icon button, and the dated report they came from.
     pub(super) async fn register_rows(
         &self,
@@ -22,7 +22,6 @@ impl Index {
         units: Option<bilibi_finance_ledger::MinorUnits>,
         rows: &mut Vec<(String, FlexRow)>,
     ) -> crate::Result<RegisterReport> {
-        let as_of = self.period.as_ref().expect("period initialized").period.to;
         let report = self
             .pages
             .read::<RegisterReport>(
@@ -33,7 +32,7 @@ impl Index {
                     let mut value =
                         serde_json::to_value(self.pins()).map_err(|_| Error::Internal)?;
                     value["company_id"] = c.into();
-                    value["as_of"] = serde_json::json!(as_of.to_string());
+                    value["as_of"] = serde_json::json!(self.as_of);
                     for key in ["source", "status"] {
                         if let Some(filter) = self.list.filters.get(key).filter(|v| !v.is_empty()) {
                             value[key] = serde_json::json!(filter);
@@ -137,9 +136,9 @@ impl Index {
         units: Option<bilibi_finance_ledger::MinorUnits>,
         accounts: &categories::Accounts,
     ) -> Result<Html> {
-        // The link keeps the filters, the period and the four report pins.
+        // The link keeps the filters, the date and the four report pins.
         let mut query = self.list.to_params();
-        query.extend(self.period_params());
+        query.insert("as_of".into(), r.as_of.to_string());
         for (key, value) in PINS.into_iter().zip([
             r.through_entry_number,
             r.through_asset_number,

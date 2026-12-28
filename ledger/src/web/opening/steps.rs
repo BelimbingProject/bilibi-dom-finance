@@ -36,7 +36,7 @@ const LATER: [Later; 3] = [
         title: "Assets",
         owner: "finance/fixed_assets",
         href: "/finance/fixed-assets/register?opening=1",
-        ready: "Import the asset register, with each asset's cost and depreciation so far. Skip this if the company has no fixed assets.",
+        ready: "Import the cost and depreciation to date for each fixed asset.",
     },
 ];
 
@@ -79,7 +79,7 @@ impl Opening {
                 BadgeKind::Danger,
                 "Rejected",
                 format!(
-                    "Journal #{} was rejected. Its balances are filled in below: correct them and submit again.",
+                    "Journal #{} was rejected. Correct the balances below and try again.",
                     p.journal_number
                 ),
             ),
@@ -87,20 +87,20 @@ impl Opening {
                 BadgeKind::Neutral,
                 "Withdrawn",
                 format!(
-                    "Journal #{} was withdrawn. Its balances are filled in below: correct them and submit again.",
+                    "Journal #{} was withdrawn. Correct the balances below and try again.",
                     p.journal_number
                 ),
             ),
             _ if requires_approval => (
                 BadgeKind::Neutral,
                 "Not started",
-                "Fill in each account's opening balance below, then submit them for approval."
+                "Enter the opening balance for each account and submit for approval."
                     .to_owned(),
             ),
             _ => (
                 BadgeKind::Neutral,
                 "Not started",
-                "Fill in each account's opening balance below, then post them.".to_owned(),
+                "Enter and post the opening balance for each account.".to_owned(),
             ),
         };
         let journal_link = match (stage, progress) {
