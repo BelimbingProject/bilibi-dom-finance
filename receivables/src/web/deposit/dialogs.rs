@@ -109,7 +109,7 @@ impl Deposit {
 
         if open.is_empty() {
             fields.push(&Html::text(&format!(
-                "This customer has no open {} invoices to allocate this deposit to.",
+                "This customer has no open invoices in {}.",
                 p.currency_code
             )));
         } else {
@@ -117,10 +117,11 @@ impl Deposit {
                 let inv_ref = reference(inv);
                 let owed = inv.outstanding.unwrap_or_default();
                 let label = format!(
-                    "{} · due {} · owes {}",
+                    "{} · due {} · owed {} {}",
                     inv_ref,
                     bilibi_finance_ledger::dates::display_text(f::optional(&inv.due_date)),
                     txn_fig.money(owed),
+                    p.currency_code,
                 );
                 let mut inv_errors = Vec::new();
                 for (idx, &doc_id) in draft.doc_ids.iter().enumerate() {

@@ -108,14 +108,14 @@ impl Aging {
         // 31–60, 61–90 and over 90 days late.
         let mut columns = vec![("customer", "Customer")];
         columns.extend([
+            ("total", "Net owed"),
+            ("held", "Deposits held"),
             ("b0", "Not yet due"),
             ("b1", "1–30 days late"),
             ("b2", "31–60 days late"),
             ("b3", "61–90 days late"),
             ("b4", "Over 90 days late"),
             ("credits", "Unapplied credits"),
-            ("total", "Net owed"),
-            ("held", "Deposits held"),
             ("statement", "Last statement"),
         ]);
         let (customer, bucket) = narrow(query);

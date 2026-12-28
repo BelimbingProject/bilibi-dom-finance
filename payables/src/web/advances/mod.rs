@@ -376,7 +376,7 @@ impl AdvancesTab {
             let mut row_actions = Vec::new();
             if can_post && p.reversal.is_none() && p.remaining_amount.is_positive() {
                 row_actions.push(RecordAction::next(
-                    "Allocate",
+                    "Apply",
                     format!("{href}?do=allocate"),
                 ));
             }

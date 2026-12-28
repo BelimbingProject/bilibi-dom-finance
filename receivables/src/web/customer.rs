@@ -522,9 +522,13 @@ impl Customer {
                 .parties
                 .iter()
                 .map(|p| {
-                    let figures =
-                        f::Figures::for_currency(&p.currency_code, p.currency_minor_units);
-                    format!("{} {}", figures.money(p.remaining_amount), p.currency_code)
+                    super::fx::dual_fact_text(
+                        p.remaining_amount,
+                        &p.currency_code,
+                        p.currency_minor_units,
+                        Some(p.functional_remaining_amount),
+                        &self.figures,
+                    )
                 })
                 .collect::<Vec<_>>();
             if !balances.is_empty() {

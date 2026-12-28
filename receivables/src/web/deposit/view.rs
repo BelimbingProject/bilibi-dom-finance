@@ -124,7 +124,7 @@ impl Deposit {
                 ),
             ),
             f::fact(
-                "Remaining unallocated",
+                "Remaining",
                 &fx::dual_fact_text(
                     p.remaining_amount,
                     &p.currency_code,
@@ -265,7 +265,7 @@ impl Deposit {
                 table.zoom = self.allocations.zoom;
                 table.suggestions = self.allocations.flex_suggestions();
                 table.empty = Some(TableEmpty::Content(Html::text(
-                    "This deposit has not been allocated to any invoice yet.",
+                    "No invoices paid with this deposit yet.",
                 )));
                 b.push(&render(table)?);
                 b

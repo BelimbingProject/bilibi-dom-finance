@@ -315,7 +315,7 @@ impl DepositsTab {
             let mut items = Vec::new();
             if can_record && p.reversal.is_none() && p.remaining_amount.is_positive() {
                 items.push(RecordAction::next(
-                    "Allocate",
+                    "Apply",
                     format!("{DEPOSITS}/{}?do=allocate", p.id),
                 ));
             }
@@ -618,7 +618,7 @@ impl DepositsTab {
         f::modal(
             "deposit-modal",
             "Record customer deposit",
-            "Posts cash to the customer deposit liability account. Allocate it to invoices later.",
+            "You can apply the deposit to invoices later.",
             "cancel_deposit",
             ModalWidth::Wide,
             flash,
