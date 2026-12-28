@@ -2,7 +2,9 @@
 //! the invoice or order they take part of), tax aggregation, and
 //! functional-currency tax conversion for Receivables drafts.
 use super::parts::{Part, Whole};
-use crate::{invalid, store, validation as v, ReceivableError as R, Result};
+use crate::{
+    invalid, store, validation as v, Document, DocumentLine, ReceivableError as R, Result,
+};
 use bilibi_database::Error;
 use bilibi_finance_ledger::{Account, AccountType, MinorUnits, Money};
 use rust_decimal::Decimal;
@@ -51,6 +53,7 @@ pub(super) fn calculate(
     codes: &[Value],
     units: MinorUnits,
     whole: Option<&Whole>,
+    previous: Option<&Document>,
 ) -> Result<Calculation> {
     let inputs = match input {
         Value::Null => Vec::new(),
@@ -70,6 +73,17 @@ pub(super) fn calculate(
                 other => other,
             })?,
         );
+    }
+    if let Some(previous) = previous {
+        if let Some(lines) = reordered_lines(&lines, &previous.lines)? {
+            return Ok((
+                lines,
+                previous.tax_lines.iter().map(|tax| json!(tax)).collect(),
+                previous.subtotal,
+                previous.tax_total,
+                previous.total,
+            ));
+        }
     }
     if let Some(whole) = whole {
         share(&mut lines, units, whole)?;
@@ -121,6 +135,37 @@ pub(super) fn calculate(
         tax_total,
         total,
     ))
+}
+
+fn reordered_lines(lines: &[Value], previous: &[DocumentLine]) -> Result<Option<Vec<Value>>> {
+    if lines.len() != previous.len() {
+        return Ok(None);
+    }
+    let mut remaining: Vec<_> = previous.iter().map(Some).collect();
+    let mut reordered = Vec::with_capacity(lines.len());
+    for value in lines {
+        let line: DocumentLine = store::decode(value.clone())?;
+        let Some(original) = remaining.iter_mut().find(|slot| {
+            slot.is_some_and(|original| {
+                original.description == line.description
+                    && original.quantity == line.quantity
+                    && original.unit_price == line.unit_price
+                    && original.price_includes_tax == line.price_includes_tax
+                    && original.account_id == line.account_id
+                    && original.tax_code_id == line.tax_code_id
+                    && original.tariff_code == line.tariff_code
+                    && crate::records::same_dimensions(&original.dimensions, &line.dimensions)
+            })
+        }) else {
+            return Ok(None);
+        };
+        let original = original.take().expect("matched line");
+        let mut snapshot = json!(original);
+        snapshot["line_number"] = json!(line.line_number);
+        snapshot["dimensions"] = json!(original.dimensions);
+        reordered.push(snapshot);
+    }
+    Ok(Some(reordered))
 }
 
 /// Turns each line's own amount and tax into its share of the whole.

@@ -631,6 +631,20 @@ impl Receivables {
         } else if !attrs["lines"].is_null() || id.is_none() {
             let tax_codes = store::list(client, TAX, tenant, company).await?;
             let lines_in = map_tax(&attrs["lines"], &tax_codes)?;
+            let previous = before.as_ref().filter(|document| {
+                currency_unchanged
+                    && document.currency_minor_units == i16::from(txn_units.get())
+                    && document.credited_document_id == credited
+            });
+            let previous = match previous {
+                Some(document)
+                    if crate::counter::has_document_link(client, tenant, company, document)
+                        .await? =>
+                {
+                    Some(document)
+                }
+                _ => None,
+            };
             let (lines, mut taxes, subtotal, tax_total, total) = calculate(
                 &lines_in,
                 &setup,
@@ -638,6 +652,7 @@ impl Receivables {
                 &tax_codes,
                 txn_units,
                 whole.as_ref(),
+                previous,
             )?;
             computed_func_tax = apply_functional_taxes(
                 &mut taxes,
@@ -662,6 +677,7 @@ impl Receivables {
                 &tax_codes,
                 txn_units,
                 whole.as_ref(),
+                None,
             )?;
             computed_func_tax = apply_functional_taxes(
                 &mut taxes,
