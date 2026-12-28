@@ -247,20 +247,21 @@ impl Opening {
                             opening,
                             has_posted_entries: true,
                         }) if self.stage(opening.as_ref(), None, scope.user()) == Stage::Open => {
-                            body.push(&render(
-                                EmptyState::missing(
-                                    "This book already has posted entries",
-                                    "Use a journal to adjust the balances.",
-                                )
-                                .id("opening-has-entries"),
-                            )?);
-                            body.push(&render(Button {
+                            let journals = render(Button {
                                 id: "opening-journals",
                                 href: super::journals::INDEX,
                                 variant: ButtonVariant::Primary,
                                 body: Html::text("Go to Journals"),
                                 ..Button::default()
-                            })?);
+                            })?;
+                            body.push(&render(
+                                EmptyState::missing(
+                                    "This book already has posted entries",
+                                    "Use a journal to adjust the balances.",
+                                )
+                                .id("opening-has-entries")
+                                .action(journals),
+                            )?);
                         }
                         Ok(BookProgress {
                             opening: progress,
