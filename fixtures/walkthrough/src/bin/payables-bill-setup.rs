@@ -7,8 +7,10 @@
 //! read them at all.
 use bilibi_authz::grants::{Direct, Grants};
 use bilibi_database::{Db, Error};
-use bilibi_finance_ledger::{AccountType, Ledger, NewAccount, NewBook};
-use bilibi_finance_payables::{Payables, Settings, SettingsInput, VendorInput};
+use bilibi_finance_ledger::{AccountType, Ledger, Money, NewAccount, NewBook};
+use bilibi_finance_payables::{
+    DocumentLineInput, NewDocument, Payables, PayablesError, Settings, SettingsInput, VendorInput,
+};
 use bilibi_finance_walkthrough_fixture::{install_platform, install_staff, sign_in};
 use bilibi_tenancy::Scope;
 use bilibi_ui::page::{LiveInput, LiveRequest, PageRequest, PageService};
@@ -119,8 +121,7 @@ async fn main() -> Outcome<()> {
     says(&html, "There is no supplier yet.");
     says(&html, "href=\"/finance/payables/vendors\"");
     says(&html, "Payables is not set up yet");
-    says(&html, "so a bill cannot be posted");
-    not_says(&html, "so a bill cannot be approved");
+    says(&html, "so a bill cannot be approved or posted");
     says(&html, "href=\"/finance/payables/setup\"");
     says(&html, "payables-record-close");
     not_says(&html, "Nothing to record here");
@@ -192,7 +193,7 @@ async fn main() -> Outcome<()> {
     says(&html, "There is no supplier yet.");
     says(&html, "href=\"/finance/payables/vendors\"");
     says(&html, "Payables is not set up yet");
-    says(&html, "so a bill cannot be posted");
+    says(&html, "so a bill cannot be approved or posted");
     says(&html, "href=\"/finance/payables/setup\"");
     not_says(&html, "book is not open yet");
     println!(
@@ -219,14 +220,15 @@ async fn main() -> Outcome<()> {
         )
         .await?
         .id;
-    ledger
+    let expense = ledger
         .create_account(
             db,
             &manager,
             COMPANY,
             &account("5000", "Office supplies", AccountType::Expense),
         )
-        .await?;
+        .await?
+        .id;
     let html = dialog(db, &pages, &manager).await?;
     not_says(&html, "Chart of accounts");
     says(&html, "There is no supplier yet.");
@@ -303,12 +305,128 @@ async fn main() -> Outcome<()> {
     let html = dialog(db, &pages, &manager).await?;
     says(&html, "payables-record-vendor");
     says(&html, "payables-record-heads-up");
-    says(&html, "so a bill cannot be posted");
-    not_says(&html, "so a bill cannot be approved");
+    says(&html, "so a bill cannot be approved or posted");
     not_says(&html, "Set up before recording a bill");
     println!(
-        "PASS: only Payables setup left: the form opens with a note that posting waits for it"
+        "PASS: only Payables setup left: the form opens with a note that approving and posting wait for it"
     );
+
+    // 3b. A draft can be recorded, but approving it before Payables is set up
+    // is refused before anything is saved; the bill page says what is missing
+    // and where, and withholds Approve until setup is complete.
+    for capability in [
+        "finance.payables.documents.create",
+        "finance.payables.documents.approve",
+    ] {
+        grants
+            .set_direct(
+                db,
+                &admin,
+                1,
+                capability,
+                Some(Direct::Allow(bilibi_authz::Reach::All)),
+            )
+            .await?;
+    }
+    let units = ledger.get_book(db, &manager, COMPANY).await?.minor_units;
+    let draft = payables
+        .create_bill(
+            db,
+            &manager,
+            COMPANY,
+            &NewDocument {
+                vendor_id: Some(vendor_id),
+                party_document_number: Some("SETUP-001".into()),
+                document_date: jiff::civil::date(2026, 12, 15),
+                due_date: None,
+                currency_code: None,
+                exchange_rate: None,
+                description: None,
+                lines: vec![DocumentLineInput {
+                    description: "Paper".into(),
+                    account_id: expense,
+                    amount: Money::parse("100.00", units)?,
+                    tax_code_id: None,
+                    external_order_line_id: None,
+                    order_line_id: None,
+                    quantity: None,
+                    tariff_code: None,
+                    dimensions: Vec::new(),
+                }],
+                tax_lines: None,
+            },
+        )
+        .await?;
+    assert_eq!(draft.status, "draft");
+    let (path, query) = (
+        HashMap::from([("id".into(), draft.id.to_string())]),
+        HashMap::new(),
+    );
+    let mut state = pages
+        .0
+        .mount(PageRequest {
+            db,
+            operation: "bill",
+            scope: Some(&manager),
+            path: &path,
+            query: &query,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or(Error::Internal)?;
+    let body = state
+        .update(LiveRequest {
+            db,
+            scope: &manager,
+            credential: "",
+            input: LiveInput::Refresh,
+        })
+        .await?;
+    let html = body.html.to_string();
+    says(&html, "payables-bill-setup");
+    says(&html, "Payables is not set up yet");
+    says(&html, "href=\"/finance/payables/setup\"");
+    says(&html, "Open Payables setup");
+    not_says(&html, "payables-bill-approve");
+    println!(
+        "PASS: a draft bill page says Payables setup is missing, links to it, and withholds Approve"
+    );
+
+    match payables
+        .approve_document(db, &manager, COMPANY, draft.id)
+        .await
+    {
+        Err(PayablesError::Invalid(errors)) => assert!(
+            errors
+                .iter()
+                .any(|e| e.message.contains("Payables is not set up yet")),
+            "{errors:?}"
+        ),
+        other => panic!("approval before setup should be refused, got {other:?}"),
+    }
+    let kept = payables
+        .get_document(db, &manager, COMPANY, draft.id)
+        .await?;
+    assert_eq!(
+        kept.status, "draft",
+        "the refused approval left the draft as it was"
+    );
+    assert!(kept.approved_by_user_id.is_none());
+    println!("PASS: the facade refuses approving the draft before setup and leaves it unchanged");
+
+    // `serve` keeps this company as it stands now (a draft bill, Payables not
+    // set up) behind the real app, to inspect the bill page in a browser.
+    // Accounts: manager@example.test, admin@example.test, viewer@example.test.
+    if std::env::args().nth(1).as_deref() == Some("serve") {
+        let listener = tokio::net::TcpListener::bind(
+            std::env::var("BIND_ADDR").unwrap_or_else(|_| "127.0.0.1:4316".into()),
+        )
+        .await?;
+        println!("Bill setup UI listening at {origin}");
+        axum::serve(listener, bilibi_web::staff_router(app)).await?;
+        return Ok(());
+    }
 
     // 4. Set up: the dialog is the plain form; deactivating the only supplier
     // leaves one step left.
@@ -330,6 +448,20 @@ async fn main() -> Outcome<()> {
             },
         )
         .await?;
+    let body = state
+        .update(LiveRequest {
+            db,
+            scope: &manager,
+            credential: "",
+            input: LiveInput::Refresh,
+        })
+        .await?;
+    let html = body.html.to_string();
+    not_says(&html, "payables-bill-setup");
+    says(&html, "payables-bill-approve");
+    println!(
+        "PASS: after Payables setup the draft bill page drops the setup note and offers Approve"
+    );
     let html = dialog(db, &pages, &manager).await?;
     says(&html, "payables-record-vendor");
     not_says(&html, "payables-record-heads-up");

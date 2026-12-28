@@ -20,10 +20,30 @@ pub enum NotPosted {
     Match,
     /// The approver may not post documents or ledger entries.
     Permission,
-    /// Posting refused it (a closed period, no payable account), in the
-    /// owner's words.
+    /// Posting refused it (a closed period, an account the ledger refuses), in
+    /// the owner's words.
     Refused { message: String },
 }
+/// What approving a bill needs first, in the words a person and an agent both
+/// read. Approving posts in the same write and posting needs the account that
+/// holds what is owed, so a company without Payables setup refuses the approval
+/// before anything is saved: an approved bill that can never post has no way
+/// back. The New bill dialog lists the same step (`web/bill_form/setup.rs`).
+pub(crate) const SETUP_FIRST: &str = "Payables is not set up yet, so this bill cannot be approved or posted. Open Payables setup and choose the account that holds what you owe suppliers, then approve it again. Nothing was changed.";
+
+/// Refuses an approval, as the field `base`, while the company has no Payables
+/// setup. Read on the approval's own connection, ahead of every write.
+pub(crate) async fn require_setup(
+    c: &dyn OperationClient,
+    tenant: i64,
+    company: i64,
+) -> Result<()> {
+    match store::settings(c, tenant, company).await? {
+        Some(_) => Ok(()),
+        None => Err(invalid("base", SETUP_FIRST)),
+    }
+}
+
 fn not_posted<T>(e: PayablesError) -> Result<std::result::Result<T, NotPosted>> {
     use bilibi_finance_ledger::LedgerError;
     match e {
@@ -639,10 +659,10 @@ impl Payables {
         self.create_document_on(tx, s, company, None, input, Some(old.id))
             .await
     }
-    /// Approves a draft and, in the same write, posts it: one press puts a
-    /// bill in the books. It stays `approved`, as [`NotPosted`] says why, when
-    /// the three-way match would hold it, the approver may not post, or
-    /// posting refuses it; [`Payables::post_document`] is then the next step.
+    /// Approves a draft and posts it in the same write, refusing before saving
+    /// when Payables is not set up. It stays `approved`, as [`NotPosted`] says
+    /// why, when matching would hold it, the approver may not post, or posting
+    /// refuses it; [`Payables::post_document`] is then the next step.
     pub async fn approve_document(
         &self,
         db: &mut Db,
@@ -678,6 +698,7 @@ impl Payables {
         if d.status != "draft" {
             return Err(PayablesError::NotDraft);
         }
+        require_setup(tx.sql(), s.tenant(), company).await?;
         orders::check_bill(tx.sql(), s.tenant(), company, &d).await?;
         self.ledger
             .check_approval(tx, s, company, &approval(&d))
