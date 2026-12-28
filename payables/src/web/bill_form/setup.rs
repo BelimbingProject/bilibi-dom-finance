@@ -109,7 +109,7 @@ fn checklist(steps: &[Step], close: Html) -> Result<Html> {
 }
 
 /// A step that does not stop a bill being recorded but will stop it being
-/// approved, shown above the form.
+/// posted, shown above the form.
 pub(super) fn heads_up(steps: &[Step]) -> Result<Html> {
     if steps.is_empty() {
         return Ok(Html::EMPTY);
@@ -140,6 +140,21 @@ pub(super) fn heads_up(steps: &[Step]) -> Result<Html> {
     })
 }
 
+/// Whether the company's book is open, not open yet, or could not be checked.
+pub(super) enum BookCheck {
+    Open(Book),
+    NotOpen,
+    Stop(Stop),
+}
+
+/// Whether the company has a supplier a bill can use right now.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Suppliers {
+    Usable,
+    None,
+    NoneUsable,
+}
+
 /// The company's book, or why a bill cannot be recorded yet. A book that is
 /// not open, a book this person may not read and a read that failed are three
 /// different answers: each says something different to do next.
@@ -148,18 +163,17 @@ pub(super) async fn book(
     db: &mut Db,
     scope: &Scope,
     company: i64,
-) -> Result<std::result::Result<Book, Stop>> {
+) -> Result<BookCheck> {
     match pages.ledger.get_book(db, scope, company).await {
-        Ok(book) => Ok(Ok(book)),
-        Err(LedgerError::BookNotOpen) => {
-            let can = pages.holds(db, scope, MANAGE_ACCOUNTS).await?;
-            Ok(Err(Stop::Setup(vec![book_step(company, can)])))
+        Ok(book) => Ok(BookCheck::Open(book)),
+        Err(LedgerError::BookNotOpen) => Ok(BookCheck::NotOpen),
+        Err(LedgerError::Unauthorized | LedgerError::CompanyNotFound) => {
+            Ok(BookCheck::Stop(Stop::Said {
+                title: "You cannot read this company's books",
+                why: "A bill is recorded in the company's books, and your access does not let you read them. Ask an administrator to check your access; the Finance role gives it.",
+            }))
         }
-        Err(LedgerError::Unauthorized | LedgerError::CompanyNotFound) => Ok(Err(Stop::Said {
-            title: "You cannot read this company's books",
-            why: "A bill is recorded in the company's books, and your access does not let you read them. Ask an administrator to check your access; the Finance role gives it.",
-        })),
-        Err(_) => Ok(Err(Stop::Said {
+        Err(_) => Ok(BookCheck::Stop(Stop::Said {
             title: "The company's setup could not be checked",
             why: "Something went wrong while reading the company's books. Close this and try again. If it keeps happening, tell an administrator.",
         })),
@@ -182,54 +196,78 @@ fn book_step(company: i64, can: bool) -> Step {
     }
 }
 
-/// What a new bill still needs once the book is open: the chart and the
-/// suppliers stop it being recorded; the Payables setup only stops it being
-/// approved. Returns `(stops recording, stops approving)`.
+/// What a new bill still needs: the book, the chart and an active supplier
+/// stop it being recorded; the Payables setup only stops it being posted.
+/// Returns `(stops recording, stops posting)`.
 pub(super) async fn needed(
     pages: &Pages,
     db: &mut Db,
     scope: &Scope,
     company: i64,
+    no_book: bool,
     no_accounts: bool,
-    no_suppliers: bool,
+    suppliers: Suppliers,
 ) -> Result<(Vec<Step>, Vec<Step>)> {
     let mut stops = Vec::new();
-    if no_accounts {
+    if no_book || no_accounts {
         let can = pages.holds(db, scope, MANAGE_ACCOUNTS).await?;
-        stops.push(Step {
-            id: "payables-record-setup-chart",
-            title: "Chart of accounts",
-            detail: format!(
-                "No account is ready for a bill's lines yet. {}",
-                if can {
-                    "Add an expense or asset account, or apply a starter chart."
-                } else {
-                    "Ask a person with the Finance role to add an expense or asset account."
-                }
-            ),
-            go: can.then(|| {
-                (
-                    "Open the chart of accounts",
-                    "/finance/ledger/accounts".into(),
-                )
-            }),
-        });
+        if no_book {
+            stops.push(book_step(company, can));
+        }
+        if no_accounts {
+            stops.push(Step {
+                id: "payables-record-setup-chart",
+                title: "Chart of accounts",
+                detail: format!(
+                    "No account is ready for a bill's lines yet. {}",
+                    if can {
+                        "Add an expense or asset account, or apply a starter chart."
+                    } else {
+                        "Ask a person with the Finance role to add an expense or asset account."
+                    }
+                ),
+                go: can.then(|| {
+                    (
+                        "Open the chart of accounts",
+                        "/finance/ledger/accounts".into(),
+                    )
+                }),
+            });
+        }
     }
     let can_settings = pages.holds(db, scope, MANAGE_SETTINGS).await?;
-    if no_suppliers {
-        stops.push(Step {
-            id: "payables-record-setup-supplier",
-            title: "Supplier",
-            detail: format!(
-                "There is no supplier yet. {}",
-                if can_settings {
-                    "Add the supplier this bill is from."
-                } else {
-                    "Ask a person with the Finance role to add the supplier this bill is from."
-                }
-            ),
-            go: can_settings.then(|| ("Add a supplier", "/finance/payables/vendors".into())),
-        });
+    match suppliers {
+        Suppliers::Usable => {}
+        Suppliers::None => {
+            stops.push(Step {
+                id: "payables-record-setup-supplier",
+                title: "Supplier",
+                detail: format!(
+                    "There is no supplier yet. {}",
+                    if can_settings {
+                        "Add the supplier this bill is from."
+                    } else {
+                        "Ask a person with the Finance role to add the supplier this bill is from."
+                    }
+                ),
+                go: can_settings.then(|| ("Add a supplier", "/finance/payables/vendors".into())),
+            });
+        }
+        Suppliers::NoneUsable => {
+            stops.push(Step {
+                id: "payables-record-setup-supplier",
+                title: "Supplier",
+                detail: format!(
+                    "None of this company's suppliers can be billed yet: each is inactive or linked to an unavailable company or contact. {}",
+                    if can_settings {
+                        "Activate one or add another supplier."
+                    } else {
+                        "Ask a person with the Finance role to activate one or add another supplier."
+                    }
+                ),
+                go: can_settings.then(|| ("Open suppliers", "/finance/payables/vendors".into())),
+            });
+        }
     }
     let mut soon = Vec::new();
     // Only the missing setup itself counts: a refused or failed read says
@@ -242,7 +280,7 @@ pub(super) async fn needed(
             id: "payables-record-setup-payables",
             title: "Payables setup",
             detail: format!(
-                "Payables is not set up yet, so a bill cannot be approved. {}",
+                "Payables is not set up yet, so a bill cannot be posted to the books. {}",
                 if can_settings {
                     "Choose the account that holds what you owe suppliers."
                 } else {

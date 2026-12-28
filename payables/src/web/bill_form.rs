@@ -154,7 +154,7 @@ pub(super) struct BillForm {
     units: Option<MinorUnits>,
     currency: String,
     unavailable: Option<setup::Stop>,
-    /// Setup that stops a bill being approved, not recorded.
+    /// Setup that stops a bill being posted, not recorded.
     soon: Vec<setup::Step>,
     dimensions: Vec<DimensionOffer>,
     /// The tax of the bill a debit note takes from.
@@ -225,25 +225,28 @@ impl BillForm {
             return Ok(());
         };
         let book = match setup::book(&self.pages, db, scope, company).await? {
-            Ok(book) => book,
-            Err(stop) => {
+            setup::BookCheck::Open(book) => Some(book),
+            setup::BookCheck::NotOpen => None,
+            setup::BookCheck::Stop(stop) => {
                 self.unavailable = Some(stop);
                 return Ok(());
             }
         };
-        self.units = Some(book.minor_units);
-        self.currency = book.currency_code.clone();
-        self.currencies = self
-            .pages
-            .currency_options(
-                db,
-                scope,
-                Some(&super::fx::BookCurrency {
-                    code: book.currency_code,
-                    minor_units: book.minor_units,
-                }),
-            )
-            .await;
+        if let Some(book) = &book {
+            self.units = Some(book.minor_units);
+            self.currency = book.currency_code.clone();
+            self.currencies = self
+                .pages
+                .currency_options(
+                    db,
+                    scope,
+                    Some(&super::fx::BookCurrency {
+                        code: book.currency_code.clone(),
+                        minor_units: book.minor_units,
+                    }),
+                )
+                .await;
+        }
         let wanted = self.for_bill.or(self.correcting);
         if let (false, Some(id)) = (self.started, wanted) {
             self.source = self
@@ -255,16 +258,18 @@ impl BillForm {
         }
         let source = self.source.as_ref();
         self.accounts = bill_accounts::offered(&self.pages, db, scope, company, source).await;
-        self.dimensions = dimension_offers(&self.pages, db, scope).await;
-        self.taxes = self
-            .pages
-            .payables
-            .list_tax_codes(db, scope, company)
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|t| t.active)
-            .collect();
+        if book.is_some() {
+            self.dimensions = dimension_offers(&self.pages, db, scope).await;
+            self.taxes = self
+                .pages
+                .payables
+                .list_tax_codes(db, scope, company)
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|t| t.active)
+                .collect();
+        }
         if self.started {
             return Ok(());
         }
@@ -300,17 +305,21 @@ impl BillForm {
                 .await
                 .map_err(|_| Error::Internal)?;
         }
+        let mut suppliers = setup::Suppliers::Usable;
         if !self.note {
-            self.suppliers = self.vendors(db, scope, company).await?;
+            let (usable, state) = self.vendors(db, scope, company).await?;
+            self.suppliers = usable;
+            suppliers = state;
         }
-        if wanted.is_none() && !self.note {
+        if (wanted.is_none() && !self.note) || book.is_none() {
             let (stops, soon) = setup::needed(
                 &self.pages,
                 db,
                 scope,
                 company,
+                book.is_none(),
                 self.accounts.is_empty(),
-                self.suppliers.is_empty(),
+                suppliers,
             )
             .await?;
             if !stops.is_empty() {
@@ -331,9 +340,10 @@ impl BillForm {
         db: &mut bilibi_database::Db,
         scope: &Scope,
         company: i64,
-    ) -> Result<Vec<Vendor>> {
+    ) -> Result<(Vec<Vendor>, setup::Suppliers)> {
         let mut input = json!({"company_id":company,"page_size":100,"contacts":false});
         let mut vendors = Vec::new();
+        let mut any = false;
         loop {
             let answer = self
                 .pages
@@ -343,6 +353,7 @@ impl BillForm {
                 .map_err(|_| Error::Forbidden)?;
             for v in answer["result"]["records"].as_array().into_iter().flatten() {
                 let v: Vendor = serde_json::from_value(v.clone()).map_err(|_| Error::Internal)?;
+                any = true;
                 if v.active && v.party.status == "active" {
                     vendors.push(v);
                 }
@@ -352,7 +363,14 @@ impl BillForm {
             }
             input["after_id"] = answer["result"]["next_after_id"].clone();
         }
-        Ok(vendors)
+        let state = if !vendors.is_empty() {
+            setup::Suppliers::Usable
+        } else if any {
+            setup::Suppliers::NoneUsable
+        } else {
+            setup::Suppliers::None
+        };
+        Ok((vendors, state))
     }
 
     /// The first values of the form: today, or the draft being corrected.

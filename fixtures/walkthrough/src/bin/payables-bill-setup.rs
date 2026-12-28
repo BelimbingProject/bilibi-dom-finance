@@ -8,7 +8,7 @@
 use bilibi_authz::grants::{Direct, Grants};
 use bilibi_database::{Db, Error};
 use bilibi_finance_ledger::{AccountType, Ledger, NewAccount, NewBook};
-use bilibi_finance_payables::{Payables, Settings, SettingsInput};
+use bilibi_finance_payables::{Payables, Settings, SettingsInput, VendorInput};
 use bilibi_finance_walkthrough_fixture::{install_platform, install_staff, sign_in};
 use bilibi_tenancy::Scope;
 use bilibi_ui::page::{LiveInput, LiveRequest, PageRequest, PageService};
@@ -105,16 +105,29 @@ async fn main() -> Outcome<()> {
     let payables = services.get::<Payables>(bilibi_finance_payables::SERVICE)?;
     let pages = services.get::<PageService<Scope, Error>>("finance/payables.pages")?;
 
-    // 1. No book: three people, three different answers, each with a way out.
+    // 1. No book: every missing step is listed up front, and three people get
+    // three different answers, each with a way out.
     let html = dialog(db, &pages, &manager).await?;
     says(&html, "Set up before recording a bill");
+    says(&html, "A few steps are left");
+    not_says(&html, "One step is left");
     says(&html, "book is not open yet");
     says(&html, "Open it first.");
     says(&html, "href=\"/finance/ledger/books/1\"");
+    says(&html, "Chart of accounts");
+    says(&html, "href=\"/finance/ledger/accounts\"");
+    says(&html, "There is no supplier yet.");
+    says(&html, "href=\"/finance/payables/vendors\"");
+    says(&html, "Payables is not set up yet");
+    says(&html, "so a bill cannot be posted");
+    not_says(&html, "so a bill cannot be approved");
+    says(&html, "href=\"/finance/payables/setup\"");
     says(&html, "payables-record-close");
     not_says(&html, "Nothing to record here");
     not_says(&html, "Ask a person with the Finance role");
-    println!("PASS: a person who can open the book is told it is not open and sent to it");
+    println!(
+        "PASS: with no book the dialog lists every missing step up front for a person who can fix it"
+    );
 
     grants
         .set_direct(db, &admin, 2, "finance.ledger.view", Some(Direct::Deny))
@@ -137,8 +150,25 @@ async fn main() -> Outcome<()> {
         .await?;
     let html = dialog(db, &pages, &viewer).await?;
     says(&html, "Set up before recording a bill");
+    says(&html, "A few steps are left");
+    not_says(&html, "One step is left");
     says(&html, "Ask a person with the Finance role to open it.");
+    says(
+        &html,
+        "Ask a person with the Finance role to add an expense or asset account.",
+    );
+    says(
+        &html,
+        "Ask a person with the Finance role to add the supplier this bill is from.",
+    );
+    says(
+        &html,
+        "Ask a person with the Finance role to choose the account that holds what you owe suppliers.",
+    );
     not_says(&html, "href=\"/finance/ledger/books/1\"");
+    not_says(&html, "href=\"/finance/ledger/accounts\"");
+    not_says(&html, "href=\"/finance/payables/vendors\"");
+    not_says(&html, "href=\"/finance/payables/setup\"");
     says(&html, "payables-record-close");
     println!("PASS: a person who cannot fix it is told whom to ask, with no link to a page they cannot use");
 
@@ -156,18 +186,21 @@ async fn main() -> Outcome<()> {
         .await?;
     let html = dialog(db, &pages, &manager).await?;
     says(&html, "Set up before recording a bill");
+    says(&html, "A few steps are left");
     says(&html, "Chart of accounts");
     says(&html, "href=\"/finance/ledger/accounts\"");
     says(&html, "There is no supplier yet.");
     says(&html, "href=\"/finance/payables/vendors\"");
     says(&html, "Payables is not set up yet");
+    says(&html, "so a bill cannot be posted");
     says(&html, "href=\"/finance/payables/setup\"");
     not_says(&html, "book is not open yet");
     println!(
         "PASS: with the book open the dialog lists the chart, the supplier and Payables setup"
     );
 
-    // 3. Two accounts and a supplier leave only the setup that blocks approval.
+    // 3. Two accounts and supplier states: missing, inactive, unavailable
+    // linked company, and active (leaving only the setup that blocks posting).
     // (A starter chart would also set Payables up from its account roles.)
     let account = |code: &str, name: &str, account_type| NewAccount {
         code: code.into(),
@@ -197,7 +230,8 @@ async fn main() -> Outcome<()> {
     let html = dialog(db, &pages, &manager).await?;
     not_says(&html, "Chart of accounts");
     says(&html, "There is no supplier yet.");
-    bilibi_finance_walkthrough_fixture::vendors::vendor(
+
+    let vendor_id = bilibi_finance_walkthrough_fixture::vendors::vendor(
         db,
         services,
         &manager,
@@ -206,16 +240,78 @@ async fn main() -> Outcome<()> {
         "North Paper",
     )
     .await?;
+    let vendor = payables
+        .get_vendor(db, &manager, COMPANY, vendor_id)
+        .await?;
+    let vendor_input = |active| VendorInput {
+        record_kind: Some("company".into()),
+        record_id: Some(vendor.party.id),
+        new_company: None,
+        new_person: None,
+        payment_terms_days: 0,
+        payable_account_id: None,
+        expense_account_id: None,
+        tax_code_id: None,
+        active,
+        ..Default::default()
+    };
+    payables
+        .update_vendor(db, &manager, COMPANY, vendor_id, &vendor_input(false))
+        .await?;
+    let html = dialog(db, &pages, &manager).await?;
+    not_says(&html, "There is no supplier yet.");
+    says(
+        &html,
+        "suppliers can be billed yet: each is inactive or linked to an unavailable company or contact.",
+    );
+    says(&html, "Activate one or add another supplier.");
+    says(&html, "Open suppliers");
+    println!("PASS: an inactive supplier is reported as unavailable to bill, not missing");
+
+    payables
+        .update_vendor(db, &manager, COMPANY, vendor_id, &vendor_input(true))
+        .await?;
+    db.get()
+        .await?
+        .execute(
+            "UPDATE companies SET status='pending' WHERE id=$1",
+            &[&vendor.party.id],
+        )
+        .await?;
+    let html = dialog(db, &pages, &viewer).await?;
+    not_says(&html, "There is no supplier yet.");
+    says(
+        &html,
+        "suppliers can be billed yet: each is inactive or linked to an unavailable company or contact.",
+    );
+    says(
+        &html,
+        "Ask a person with the Finance role to activate one or add another supplier.",
+    );
+    not_says(&html, "href=\"/finance/payables/vendors\"");
+    println!(
+        "PASS: a supplier linked to a pending company is reported as unavailable to bill, not missing"
+    );
+
+    db.get()
+        .await?
+        .execute(
+            "UPDATE companies SET status='active' WHERE id=$1",
+            &[&vendor.party.id],
+        )
+        .await?;
     let html = dialog(db, &pages, &manager).await?;
     says(&html, "payables-record-vendor");
     says(&html, "payables-record-heads-up");
-    says(&html, "so a bill cannot be approved");
+    says(&html, "so a bill cannot be posted");
+    not_says(&html, "so a bill cannot be approved");
     not_says(&html, "Set up before recording a bill");
     println!(
-        "PASS: only Payables setup left: the form opens with a note that approval waits for it"
+        "PASS: only Payables setup left: the form opens with a note that posting waits for it"
     );
 
-    // 4. Set up: the dialog is the plain form.
+    // 4. Set up: the dialog is the plain form; deactivating the only supplier
+    // leaves one step left.
     payables
         .put_settings(
             db,
@@ -239,5 +335,16 @@ async fn main() -> Outcome<()> {
     not_says(&html, "payables-record-heads-up");
     not_says(&html, "Set up before recording a bill");
     println!("PASS: a second visit after setup opens the form with nothing in the way");
+
+    payables
+        .update_vendor(db, &manager, COMPANY, vendor_id, &vendor_input(false))
+        .await?;
+    let html = dialog(db, &pages, &manager).await?;
+    says(&html, "One step is left before a bill can be recorded");
+    says(
+        &html,
+        "suppliers can be billed yet: each is inactive or linked to an unavailable company or contact.",
+    );
+    println!("PASS: when only one step is left, the checklist says so");
     Ok(())
 }
