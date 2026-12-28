@@ -153,6 +153,7 @@ async fn drain_events_and_jobs(
                 .query_one(
                     "SELECT count(*) FROM base_queue_jobs \
                      WHERE tenant_id=1 AND worker_id IN ('finance/receivables-invoice-delivery',
+                        'finance/receivables-order-invoices',
                         'finance/receivables-counter-sale','finance/receivables-credit-return',
                         'finance/receivables-commerce-invoice','base/events-delivery') \
                        AND (state IN ('available','scheduled','executing','retryable')
@@ -346,6 +347,7 @@ async fn main() -> Result<()> {
         "commerce.sales.view",
         "commerce.sales.manage",
         "commerce.sales.confirm",
+        "commerce.sales.returns.manage",
         "finance.receivables.documents.issue",
         bilibi_finance_einvoice::SETTINGS,
         bilibi_finance_einvoice::VIEW,
