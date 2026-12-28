@@ -8,7 +8,7 @@ use bilibi_agent_api::{
     Channels, CreatedRecord, Definitions, Guide, Handler, Operation, OperationClient,
     OperationFuture, ReadHandler, WriteHandler, DEFINITIONS,
 };
-use bilibi_finance_ledger::ListRequest;
+use bilibi_finance_ledger::{on_heap, ListRequest};
 use bilibi_module_registry::{Contribution, Provenance, RegistryError};
 use schemas::{
     aging, codes, configure, contact_search, customer, customer_create, customer_update, customers,
@@ -463,8 +463,7 @@ impl WriteHandler for Write {
         Box::pin(async move {
             let service = owner()?;
             let company = company(scope, input).map_err(|e| self.error(e))?;
-            let (review, prepared_issue) = self
-                .review(tx.sql(), scope, input)
+            let (review, prepared_issue) = on_heap(|| self.review(tx.sql(), scope, input))
                 .await
                 .map_err(|e| self.error(e))?;
             fence(
@@ -473,29 +472,30 @@ impl WriteHandler for Write {
                 true,
             )
             .await?;
+            // One handler runs every write, so each arm keeps its own on the heap.
             let record: Result<Value> = async {
                 Ok(match *self {
                     Self::BadDebt(action) => json!(
-                        service
-                            .write_off_on(tx, scope, company, action, input)
-                            .await?
+                        on_heap(|| service.write_off_on(tx, scope, company, action, input)).await?
                     ),
-                    Self::SendInvoice => service.queue_mail_on(tx, scope, company, input).await?,
+                    Self::SendInvoice => {
+                        on_heap(|| service.queue_mail_on(tx, scope, company, input)).await?
+                    }
                     Self::Configure => {
-                        json!(service.configure_on(tx, scope, company, input).await?)
+                        json!(on_heap(|| service.configure_on(tx, scope, company, input)).await?)
                     }
                     Self::Code(table, field) => {
                         let id = field.map(|f| id(input, f)).transpose()?;
                         if table.name == CUSTOMERS.name {
                             json!(
-                                service
-                                    .save_customer_on(tx, scope, company, id, input)
+                                on_heap(|| service.save_customer_on(tx, scope, company, id, input))
                                     .await?
                             )
                         } else {
-                            let row = service
-                                .save_code_on(tx, scope, company, table, id, input)
-                                .await?;
+                            let row = on_heap(|| {
+                                service.save_code_on(tx, scope, company, table, id, input)
+                            })
+                            .await?;
                             if table.name == TAX.name {
                                 json!(store::decode::<TaxCode>(row)?)
                             } else {
@@ -504,46 +504,38 @@ impl WriteHandler for Write {
                         }
                     }
                     Self::Draft(update) => {
-                        let document = service
-                            .save_draft_on(
-                                tx,
-                                scope,
-                                company,
-                                update.then(|| id(input, "document_id")).transpose()?,
-                                input,
-                            )
-                            .await?;
+                        let id = update.then(|| id(input, "document_id")).transpose()?;
+                        let document =
+                            on_heap(|| service.save_draft_on(tx, scope, company, id, input))
+                                .await?;
                         if !update {
-                            service
-                                .publish_invoice_draft(tx, company, &document)
+                            on_heap(|| service.publish_invoice_draft(tx, company, &document))
                                 .await?;
                         }
                         json!(document)
                     }
-                    Self::Discard => json!(
-                        service
-                            .discard_draft_on(tx, scope, company, id(input, "document_id")?)
-                            .await?
-                    ),
-                    Self::Issue => json!(
-                        service
-                            .issue_prepared_on(
-                                tx,
-                                scope,
-                                company,
-                                id(input, "document_id")?,
-                                prepared_issue.ok_or(Error::Internal)?
-                            )
-                            .await?
-                    ),
-                    Self::Payment => {
-                        json!(service.record_payment_on(tx, scope, company, input).await?)
+                    Self::Discard => {
+                        let id = id(input, "document_id")?;
+                        json!(on_heap(|| service.discard_draft_on(tx, scope, company, id)).await?)
                     }
-                    Self::Reverse => json!(
-                        service
-                            .reverse_payment_on(tx, scope, company, id(input, "payment_id")?, input)
-                            .await?
+                    Self::Issue => {
+                        let id = id(input, "document_id")?;
+                        let issue = prepared_issue.ok_or(Error::Internal)?;
+                        json!(
+                            on_heap(|| service.issue_prepared_on(tx, scope, company, id, issue))
+                                .await?
+                        )
+                    }
+                    Self::Payment => json!(
+                        on_heap(|| service.record_payment_on(tx, scope, company, input)).await?
                     ),
+                    Self::Reverse => {
+                        let id = id(input, "payment_id")?;
+                        json!(
+                            on_heap(|| service.reverse_payment_on(tx, scope, company, id, input))
+                                .await?
+                        )
+                    }
                 })
             }
             .await;

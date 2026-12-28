@@ -6,7 +6,7 @@ use super::Vendors;
 use crate::web::{company, Written};
 use crate::MANAGE_SETTINGS;
 use bilibi_database::{Error, Result};
-use bilibi_finance_ledger::{record_party_relationship, PartyErrors, PartySubmission};
+use bilibi_finance_ledger::{on_heap, record_party_relationship, PartyErrors, PartySubmission};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{page::LiveBody, params, CommitStatus, StatusKind};
 use serde_json::{json, Value};
@@ -31,7 +31,7 @@ impl Vendors {
         ) && !self.pages.allowed(db, s, MANAGE_SETTINGS).await?
         {
             self.notice = Some((StatusKind::Error, bilibi_ui::forbidden("manage suppliers")));
-            self.reload(db, s).await?;
+            on_heap(|| self.reload(db, s)).await?;
             return Ok(LiveBody {
                 html: self.body()?,
                 notice: self.notice.clone(),
@@ -39,7 +39,7 @@ impl Vendors {
             });
         }
         if self.read_for != company(s) {
-            self.reload(db, s).await?;
+            on_heap(|| self.reload(db, s)).await?;
         }
         let prev_notice = self.notice.take();
         let mut changed = matches!(
@@ -60,12 +60,12 @@ impl Vendors {
             }
             "show_vendor" => {
                 if self.pages.allowed(db, s, MANAGE_SETTINGS).await? {
-                    self.open_create(db, s).await?;
+                    on_heap(|| self.open_create(db, s)).await?;
                 }
             }
             bilibi_records::DROP_EVENT => {
                 let text = v["records"].as_str().ok_or(Error::Invalid)?;
-                self.receive_drop(db, s, text).await?;
+                on_heap(|| self.receive_drop(db, s, text)).await?;
             }
             "cancel_vendor" => {
                 self.create = None;
@@ -116,117 +116,7 @@ impl Vendors {
             }
             "create_vendor" => {
                 self.take(s, v).await?;
-                if let Some(c) = &mut self.create {
-                    c.errors = PartyErrors::default();
-                    let terms = c
-                        .values
-                        .get("payment_terms_days")
-                        .map(String::as_str)
-                        .unwrap_or("");
-                    let days = if terms.is_empty() {
-                        Some(0)
-                    } else {
-                        terms.parse::<i32>().ok().filter(|n| (0..=3650).contains(n))
-                    };
-                    let Some(days) = days else {
-                        c.errors = PartyErrors(BTreeMap::from([(
-                            "payment_terms_days".into(),
-                            vec!["must be between 0 and 3650".into()],
-                        )]));
-                        self.notice = prev_notice;
-                        return Ok(LiveBody {
-                            html: self.body()?,
-                            ..LiveBody::default()
-                        });
-                    };
-                    if c.chooser.count() == 0 {
-                        c.errors = PartyErrors(BTreeMap::from([(
-                            "base".into(),
-                            vec!["Choose a company or person.".into()],
-                        )]));
-                    } else {
-                        let mut added = 0;
-                        let mut pending_new = false;
-                        if c.chooser.is_new() {
-                            match c
-                                .chooser
-                                .chooser()
-                                .submit_composed(
-                                    db,
-                                    &context,
-                                    s,
-                                    credential,
-                                    event,
-                                    "finance.payables.vendor.create",
-                                    json!({"payment_terms_days":days,"active":true}),
-                                )
-                                .await?
-                            {
-                                PartySubmission::Done(_) => {
-                                    added += 1;
-                                    c.chooser.cancel_new();
-                                }
-                                PartySubmission::Invalid(errors) => {
-                                    c.errors = errors;
-                                    pending_new = true;
-                                }
-                                PartySubmission::Refused(message) => {
-                                    c.errors = PartyErrors(BTreeMap::from([(
-                                        "base".into(),
-                                        vec![message],
-                                    )]));
-                                    pending_new = true;
-                                }
-                                PartySubmission::Review => pending_new = true,
-                            }
-                        }
-                        let rows: Vec<_> = c.chooser.rows().iter().map(|r| r.id.clone()).collect();
-                        for id in rows {
-                            c.chooser.activate(&id)?;
-                            match c
-                                .chooser
-                                .chooser()
-                                .submit_composed(
-                                    db,
-                                    &context,
-                                    s,
-                                    credential,
-                                    event,
-                                    "finance.payables.vendor.create",
-                                    json!({"payment_terms_days":days,"active":true}),
-                                )
-                                .await?
-                            {
-                                PartySubmission::Done(record) => {
-                                    added += 1;
-                                    if let Some(vendor_id) = record["id"].as_i64() {
-                                        c.chooser.mark_existing(&id,format!("/finance/payables/vendors#payables-vendors-table-row-{vendor_id}"));
-                                    }
-                                    c.chooser.remove(&id);
-                                }
-                                PartySubmission::Invalid(errors) => {
-                                    c.chooser.row_errors(&id, errors)
-                                }
-                                PartySubmission::Refused(message) => c.chooser.row_errors(
-                                    &id,
-                                    PartyErrors(BTreeMap::from([("base".into(), vec![message])])),
-                                ),
-                                PartySubmission::Review => {}
-                            }
-                        }
-                        if pending_new {
-                            c.chooser.resume_new();
-                        }
-                        if added > 0 {
-                            changed = true;
-                            self.notice =
-                                Some((StatusKind::Success, format!("{added} supplier(s) added.")));
-                        }
-                        if c.chooser.count() == 0 {
-                            self.create = None;
-                        }
-                    }
-                }
+                changed = on_heap(|| self.add(db, s, credential, event)).await?;
             }
             "save_vendor" => {
                 let id = v["id"]
@@ -334,5 +224,122 @@ impl Vendors {
             notice,
             ..LiveBody::default()
         })
+    }
+
+    /// Adds each chosen or typed party as a supplier and answers whether any
+    /// was saved. Rows that were refused stay in the dialog with the reason.
+    async fn add(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        s: &Scope,
+        credential: &str,
+        event: &str,
+    ) -> Result<bool> {
+        let context = self.context();
+        let mut saved = false;
+        if let Some(c) = &mut self.create {
+            c.errors = PartyErrors::default();
+            let terms = c
+                .values
+                .get("payment_terms_days")
+                .map(String::as_str)
+                .unwrap_or("");
+            let days = if terms.is_empty() {
+                Some(0)
+            } else {
+                terms.parse::<i32>().ok().filter(|n| (0..=3650).contains(n))
+            };
+            let Some(days) = days else {
+                c.errors = PartyErrors(BTreeMap::from([(
+                    "payment_terms_days".into(),
+                    vec!["must be between 0 and 3650".into()],
+                )]));
+                return Ok(false);
+            };
+            if c.chooser.count() == 0 {
+                c.errors = PartyErrors(BTreeMap::from([(
+                    "base".into(),
+                    vec!["Choose a company or person.".into()],
+                )]));
+            } else {
+                let mut added = 0;
+                let mut pending_new = false;
+                if c.chooser.is_new() {
+                    match c
+                        .chooser
+                        .chooser()
+                        .submit_composed(
+                            db,
+                            &context,
+                            s,
+                            credential,
+                            event,
+                            "finance.payables.vendor.create",
+                            json!({"payment_terms_days":days,"active":true}),
+                        )
+                        .await?
+                    {
+                        PartySubmission::Done(_) => {
+                            added += 1;
+                            c.chooser.cancel_new();
+                        }
+                        PartySubmission::Invalid(errors) => {
+                            c.errors = errors;
+                            pending_new = true;
+                        }
+                        PartySubmission::Refused(message) => {
+                            c.errors =
+                                PartyErrors(BTreeMap::from([("base".into(), vec![message])]));
+                            pending_new = true;
+                        }
+                        PartySubmission::Review => pending_new = true,
+                    }
+                }
+                let rows: Vec<_> = c.chooser.rows().iter().map(|r| r.id.clone()).collect();
+                for id in rows {
+                    c.chooser.activate(&id)?;
+                    match c
+                        .chooser
+                        .chooser()
+                        .submit_composed(
+                            db,
+                            &context,
+                            s,
+                            credential,
+                            event,
+                            "finance.payables.vendor.create",
+                            json!({"payment_terms_days":days,"active":true}),
+                        )
+                        .await?
+                    {
+                        PartySubmission::Done(record) => {
+                            added += 1;
+                            if let Some(vendor_id) = record["id"].as_i64() {
+                                c.chooser.mark_existing(&id,format!("/finance/payables/vendors#payables-vendors-table-row-{vendor_id}"));
+                            }
+                            c.chooser.remove(&id);
+                        }
+                        PartySubmission::Invalid(errors) => c.chooser.row_errors(&id, errors),
+                        PartySubmission::Refused(message) => c.chooser.row_errors(
+                            &id,
+                            PartyErrors(BTreeMap::from([("base".into(), vec![message])])),
+                        ),
+                        PartySubmission::Review => {}
+                    }
+                }
+                if pending_new {
+                    c.chooser.resume_new();
+                }
+                if added > 0 {
+                    saved = true;
+                    self.notice =
+                        Some((StatusKind::Success, format!("{added} supplier(s) added.")));
+                }
+                if c.chooser.count() == 0 {
+                    self.create = None;
+                }
+            }
+        }
+        Ok(saved)
     }
 }

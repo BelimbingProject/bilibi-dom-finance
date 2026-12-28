@@ -91,6 +91,7 @@ mod exchange_rate_operations;
 mod exchange_rates;
 mod fiscal;
 mod groups;
+mod heap_future;
 #[path = "inventory/mod.rs"]
 mod inventory_accounting;
 mod journal_approvals;
@@ -165,6 +166,7 @@ pub use fiscal::{
     SstRegistrationDefinition, StagedFiscalNote, FISCAL_ADJUSTMENT_PAGE, FISCAL_DOCUMENTS,
     FISCAL_SOURCES, SST_REGISTRATION,
 };
+pub use heap_future::on_heap;
 pub use money::{MinorUnits, Money, MoneyError};
 pub use opening::{OpeningBalances, OpeningImport, OpeningProgress};
 pub use opening_stages::{OpeningStage, OpeningStageBatch, OpeningStageState};

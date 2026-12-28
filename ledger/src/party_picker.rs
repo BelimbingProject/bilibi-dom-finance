@@ -1,6 +1,6 @@
 //! One shared Company/Person picker for Add customers and Add suppliers.
 //! Every selection and creation reaches its Finance operation contract.
-use crate::PartnerRight;
+use crate::{on_heap, PartnerRight};
 use askama::Template;
 use bilibi_agent_api::{
     page::{Call, PageContracts},
@@ -15,6 +15,8 @@ use bilibi_ui::{
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, HashMap},
+    future::Future,
+    pin::Pin,
     sync::Arc,
 };
 const KINDS: [&str; 2] = ["company", "person"];
@@ -238,7 +240,21 @@ impl PartyChooser {
         self.mode = Mode::Existing;
         Ok(())
     }
-    pub async fn submit_composed(
+    /// Reviews and commits the chosen or typed party. The write runs on the
+    /// heap, so a dialog awaits a pointer and not the whole plan.
+    pub fn submit_composed<'a>(
+        &'a mut self,
+        db: &'a mut bilibi_database::Db,
+        pages: &'a PartyPickerContext,
+        scope: &'a Scope,
+        credential: &'a str,
+        event: &'a str,
+        contract: &'static str,
+        input: Value,
+    ) -> Pin<Box<dyn Future<Output = Result<PartySubmission>> + Send + 'a>> {
+        Box::pin(self.compose(db, pages, scope, credential, event, contract, input))
+    }
+    async fn compose(
         &mut self,
         db: &mut bilibi_database::Db,
         pages: &PartyPickerContext,
@@ -286,9 +302,10 @@ impl PartyChooser {
             input["record_kind"] = json!(selected.reference.kind);
             input["record_id"] = json!(selected.id.parse::<i64>().map_err(|_| Error::Invalid)?);
         }
-        let review = match pages
-            .review_core(db, scope, credential, event, contract, input.clone())
-            .await?
+        let review = match on_heap(|| {
+            pages.review_core(db, scope, credential, event, contract, input.clone())
+        })
+        .await?
         {
             Reviewed::Valid { review } => review,
             Reviewed::Invalid(fields) => {
@@ -317,8 +334,7 @@ impl PartyChooser {
             return Ok(PartySubmission::Review);
         }
         Ok(
-            match pages
-                .commit_core(db, scope, credential, event, contract, input)
+            match on_heap(|| pages.commit_core(db, scope, credential, event, contract, input))
                 .await?
             {
                 Written::Done(record) => PartySubmission::Done(record),
@@ -898,10 +914,8 @@ impl PartyPickerContext {
         contract: &'static str,
         input: Value,
     ) -> Result<Reviewed> {
-        // Keep both plan futures on the heap. Otherwise the picker and each
-        // enclosing dialog event carry the larger plan through every poll.
         let call = self.call(scope, credential, event, contract);
-        match Box::pin(self.contracts.preview(db, &call, input)).await {
+        match on_heap(|| self.contracts.preview(db, &call, input)).await {
             Ok(value) => {
                 let result = &value["results"][0];
                 if result["valid"].as_bool() == Some(true) {
@@ -955,7 +969,7 @@ impl PartyPickerContext {
         input: Value,
     ) -> Result<Written> {
         let call = self.call(scope, credential, event, contract);
-        let answer = Box::pin(self.contracts.commit(db, &call, input))
+        let answer = on_heap(|| self.contracts.commit(db, &call, input))
             .await
             .map(|mut value| value["results"][0]["result"].take());
         Self::written(contract, event, answer)
