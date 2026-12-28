@@ -81,7 +81,7 @@ impl Issue {
             .and_then(|total| total.parse::<rust_decimal::Decimal>().ok())
             .map_or_else(String::new, |total| {
                 format!(
-                    "{} {}",
+                    "{}\u{a0}{}",
                     doc_figures.decimal(total),
                     if doc_currency.is_empty() {
                         &figures.currency

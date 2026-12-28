@@ -436,7 +436,6 @@ impl Customer {
             body: {
                 let mut b = render(SectionHeading {
                     title: "Contact details",
-                    description: "Synced from the company record for future invoices only.",
                     ..SectionHeading::default()
                 })?;
                 b.push(&render(Facts {
@@ -535,8 +534,6 @@ impl Customer {
             body: {
                 let mut b = render(SectionHeading {
                     title: "In Finance",
-                    description:
-                        "Stops new invoices while keeping receipts and credit notes available.",
                     ..SectionHeading::default()
                 })?;
                 b.push(&summary);

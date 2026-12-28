@@ -419,7 +419,7 @@ impl Documents {
                     self.issuing = Some(issuing);
                     return Ok(None);
                 }
-                Asked::Refused(_) => {}
+                Asked::Refused(message) => self.flash.set(StatusKind::Warning, message),
             }
         } else {
             self.flash.set(StatusKind::Success, "Draft saved.");
@@ -559,9 +559,8 @@ impl Documents {
                         .checked_add(jiff::Span::new().days(i64::from(c.payment_terms_days)))
                         .ok()?;
                     Some(format!(
-                        "Leave empty for {}: this customer pays in {} days.",
-                        bilibi_finance_ledger::dates::display(due),
-                        c.payment_terms_days
+                        "Leave blank for {}.",
+                        bilibi_finance_ledger::dates::display(due)
                     ))
                 });
             head.push(&render(
@@ -761,7 +760,7 @@ impl Documents {
             } else {
                 "New invoice"
             },
-            "No number and no posting until you issue it.",
+            "",
             "cancel_create",
             ModalWidth::Wide,
             &self.flash,

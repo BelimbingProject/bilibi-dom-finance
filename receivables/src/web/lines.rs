@@ -455,7 +455,7 @@ impl Lines {
                 (
                     StatusKind::Success,
                     format!(
-                        "{added} {} added. Check them before you save.",
+                        "{added} {} added.",
                         if added == 1 { "line" } else { "lines" }
                     ),
                 )
@@ -638,7 +638,7 @@ impl Lines {
                     )
                     .label("Tax code")
                     .placeholder("No tax")
-                    .wrapper_class("mb-0")
+                    .wrapper_class("mb-0 sm:col-span-2")
                     .value(row.tax.clone())
                     .options(tax_choices.clone())
                     .errors(under("tax_code_id", "Tax code")),
