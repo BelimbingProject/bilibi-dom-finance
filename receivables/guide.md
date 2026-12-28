@@ -15,7 +15,7 @@ Start with `invoicing.readiness` (optional `as_of`) to check all first-invoice p
 9. `payment.record` takes series/customer/date, optional `currency_code` + (`rate_type`/`exchange_rate`), net cash `amount`, active asset deposit account (never receivables control) and nonempty same-currency `allocations` (`{document_id, amount}`, optional `apply_cash_discount`, `cash_discount_term_id`, `discount_amount`), clearing functional balances and realizing FX.
 10. `payment.reverse` takes payment ID, reversal date on/after payment and reason; posts the mirror once without setup/ledger-view authority.
 
-Setup/tax/draft writes need ledger view; issue/payment also need `entries.post` (issuing also needs Companies/People and Addresses view). Customer create/link needs Companies view. Series edits and draft discard need only their own permission; reads need receivables view. Archived companies are read-only. Missing source view appears in `retention_refresh` without blocking issue.
+Setup/tax/draft writes need ledger view; issue/payment also need `entries.post` (issuing also needs Companies/People and Addresses view). Customer link needs Companies view; creating a new party or recording a new customer relationship also needs Edit customers (built-in Sales role). Series edits and draft discard need only their own permission; reads need receivables view. Archived companies are read-only. Missing source view appears in `retention_refresh` without blocking issue.
 
 Previews write no business, audit or retention rows. Use separate plans for dependent steps, two issues on one series, or settlements on one invoice. Independent steps may share a plan. Failed identities may skip, never series numbers.
 
