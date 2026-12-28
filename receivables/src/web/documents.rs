@@ -312,10 +312,7 @@ impl Documents {
             .ok()
             .and_then(|summary| serde_json::from_value(summary).ok());
         self.can_add = self.pages.allowed(db, scope, MANAGE_DOCUMENTS).await?;
-        let keeps_customers = self.pages.allowed(db, scope, MANAGE_CUSTOMERS).await?;
-        let may_record = self.pages.party_picker().may_record(db, scope).await?;
-        self.can_add_customer = keeps_customers && may_record;
-        self.needs_customer_right = keeps_customers && !may_record;
+        self.refresh_customer_rights(db, scope).await?;
         self.can_receive = self.pages.allowed(db, scope, POST_PAYMENTS).await?;
         self.can_write_off = self
             .pages
@@ -326,6 +323,18 @@ impl Documents {
             self.create = None;
             self.opening = Some(Opening::new(self.pages.clone())?);
         }
+        Ok(())
+    }
+
+    async fn refresh_customer_rights(
+        &mut self,
+        db: &bilibi_database::Db,
+        scope: &Scope,
+    ) -> Result<()> {
+        let keeps_customers = self.pages.allowed(db, scope, MANAGE_CUSTOMERS).await?;
+        let may_record = self.pages.party_picker().may_record(db, scope).await?;
+        self.can_add_customer = keeps_customers && may_record;
+        self.needs_customer_right = keeps_customers && !may_record;
         Ok(())
     }
 

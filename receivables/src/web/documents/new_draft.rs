@@ -59,6 +59,7 @@ impl Documents {
             )
             .await?;
         self.can_issue = self.pages.allowed(db, scope, ISSUE).await?;
+        self.refresh_customer_rights(db, scope).await?;
         if self.figures.currency.is_empty() {
             self.figures = self.pages.figures(db, scope).await;
         }
