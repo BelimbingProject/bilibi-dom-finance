@@ -626,6 +626,7 @@ async fn main() -> Outcome<()> {
         save["bill[line_1_amount]"] = "invalid".into();
         let refused = send(db, &mut bills, LiveInput::Event(&save)).await?;
         assert!(refused.redirect.is_none() && refused.html.contains("Paper invoice.pdf"));
+        assert!(refused.html.contains("data-hook=\"UploadPreview\""));
         save["bill[line_1_amount]"] = "1,234.56".into();
         let saved = send(db, &mut bills, LiveInput::Event(&save)).await?;
         let id = saved
@@ -710,7 +711,7 @@ async fn main() -> Outcome<()> {
             bytes
         );
         assert!(bills.uploads().is_none());
-        println!("New bill: unfinished upload prevented save, refused amount kept the file, corrected draft retained the exact invoice.");
+        println!("New bill: unfinished upload prevented save, refused amount kept the file and its preview, corrected draft retained the exact invoice.");
     }
     println!(
         "Fixture accounts: manager@example.test (recorder), admin@example.test (independent reviewer), viewer@example.test (read only); the walkthrough fixture's password applies"
