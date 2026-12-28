@@ -1350,7 +1350,7 @@ impl ReadHandler for Read {
                     ),
                     Self::DocumentSummary=>json!(owner()?.summarize_documents_on(c,s,company,v.get("as_of").filter(|d|!d.is_null()).map(|_|date(v,"as_of")).transpose()?).await?),
                     Self::Document=>{
-                        if pinned_document {
+                        let mut result = if pinned_document {
                             let owner = owner()?;
                             let document = id(v,"document_id")?;
                             let (document, pins) = owner.document_at_on(c.transaction().ok_or(bilibi_database::Error::Internal)?, s, company, document, v).await?;
@@ -1359,7 +1359,9 @@ impl ReadHandler for Read {
                             record
                         } else {
                             document_value(store::document_record(c,tenant,company,id(v,"document_id")?).await?.ok_or(PayablesError::DocumentNotFound)?)
-                        }
+                        };
+                        result["prepayment_allocations"] = crate::prepayments::operations::applied(c,s,company,id(v,"document_id")?,&result["balance_pins"]).await?;
+                        result
                     },
                     Self::Request=>json!(payments::request(c,tenant,company,id(v,"request_id")?).await?),
                     Self::Payment=>json!(payments::payment(c,tenant,company,id(v,"payment_id")?).await?),

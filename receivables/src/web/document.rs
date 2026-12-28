@@ -53,6 +53,8 @@ pub(super) struct Document {
     fx_catalog: fx::FxCatalog,
     /// Receipts that settle this invoice, and credit notes that credit it.
     receipts: Vec<Payment>,
+    applied: Vec<crate::prepayments::operations::Applied>,
+    deposits: Vec<crate::Prepayment>,
     credits: Vec<Record>,
     figures: f::Figures,
     can_manage: bool,
@@ -107,6 +109,8 @@ impl Document {
             cash_discount_terms: vec![],
             fx_catalog: fx::FxCatalog::default(),
             receipts: vec![],
+            applied: vec![],
+            deposits: vec![],
             credits: vec![],
             figures: f::Figures::default(),
             can_manage: false,
@@ -252,6 +256,8 @@ impl Document {
 
     async fn load(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
         self.receipts.clear();
+        self.applied.clear();
+        self.deposits.clear();
         self.credits.clear();
         self.panels.clear();
         let mut input = self.balance_input.clone();
@@ -262,6 +268,8 @@ impl Document {
             .await
         {
             Ok(mut value) => {
+                self.applied = serde_json::from_value(value["prepayment_allocations"].take())
+                    .map_err(|_| Error::Internal)?;
                 self.mail_status = value["mail_status"].as_str().map(str::to_owned);
                 self.balance_pins = value["balance_pins"].clone();
                 if self.balance_pins.is_object() {
@@ -389,6 +397,10 @@ impl Document {
             None => None,
         };
         if issued && !historical {
+            if d.kind == "invoice" && d.outstanding.is_some_and(|m| m.is_positive()) {
+                self.deposits = self.pages.every_page(db,scope,"finance.receivables.prepayment.list",
+                    json!({"customer_id":customer_id,"currency_code":d.currency_code,"status":"unallocated","names":false})).await?;
+            }
             let id = self.id;
             self.receipts = self
                 .pages

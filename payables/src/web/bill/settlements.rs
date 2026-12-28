@@ -68,6 +68,41 @@ impl Bill {
                 .slot("status", badge),
             );
         }
+        for a in &self.applied {
+            let shown = super::super::fx::format_amount_pair(
+                a.amount,
+                units,
+                &d.currency_code,
+                a.functional_settled_amount,
+                book_units,
+                &d.book_currency_code,
+                true,
+            );
+            let (label, kind) = if a.reversed {
+                ("Reversed", BadgeKind::Warning)
+            } else {
+                ("Applied", BadgeKind::Success)
+            };
+            rows.push(
+                FlexRow::new(format!("advance-{}", a.id))
+                    .slot(
+                        "document",
+                        render(bilibi_ui::ActionLink {
+                            href: &format!("{}/{}", crate::web::ADVANCES, a.prepayment_id),
+                            body: Html::text(&format!("Advance #{}", a.prepayment_number)),
+                            ..Default::default()
+                        })?,
+                    )
+                    .cell(
+                        "date",
+                        Cell::text(bilibi_finance_ledger::dates::display_text(
+                            &a.allocation_date,
+                        )),
+                    )
+                    .cell("amount", Cell::text(shown))
+                    .slot("status", f::badge(label, kind, false)?),
+            );
+        }
         for cs in &d.contra_settlements {
             let cs_u = MinorUnits::new(i64::from(cs.currency_minor_units)).or(units);
             let shown = super::super::fx::format_amount_pair(
@@ -105,7 +140,7 @@ impl Bill {
         }
         let mut b = render(SectionHeading {
             id: "payables-bill-settlements-heading",
-            title: "Payments and contras",
+            title: "Payments",
             class: "p-5 pb-0",
             ..SectionHeading::default()
         })?;
@@ -115,12 +150,12 @@ impl Bill {
             rows,
         );
         tbl.event = "bill_settlements_grid";
-        tbl.caption = "Payments and contras";
+        tbl.caption = "Payments";
         tbl.framed = false;
         tbl.zoom = self.settlements_cols.zoom;
         tbl.suggestions = self.settlements_cols.flex_suggestions();
         tbl.empty = Some(bilibi_ui::TableEmpty::Content(Html::text(
-            "Nothing paid or settled by contra yet.",
+            "No payments yet.",
         )));
         b.push(&render(tbl)?);
         Ok(Some(render(Card {

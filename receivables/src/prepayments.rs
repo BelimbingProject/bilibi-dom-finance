@@ -896,7 +896,7 @@ impl Receivables {
             company,
             customer_id,
             currency_code,
-            as_of,
+            as_of.map(|day| (day, i64::MAX)),
         )
         .await
     }
@@ -908,7 +908,7 @@ impl Receivables {
         company: i64,
         customer_id: Option<i64>,
         currency_code: Option<&str>,
-        as_of: Option<Date>,
+        at: Option<(Date, i64)>,
     ) -> Result<OpenPrepaymentSummary> {
         self.authorize_on(client, scope, company, VIEW).await?;
         if customer_id.is_some_and(|id| id <= 0) {
@@ -918,20 +918,21 @@ impl Receivables {
             .map(|c| c.trim().to_ascii_uppercase())
             .filter(|c| !c.is_empty());
         let book = self.ledger.get_book_on(client, scope, company).await?;
-        let day_text = as_of.map(|d| d.to_string());
+        let day_text = at.map(|(day, _)| day.to_string());
+        let posting = at.map_or(i64::MAX, |(_, entry)| entry);
         let rows = client
             .query(
                 "WITH open_rows AS ( \
                    SELECT p.customer_id, p.currency_code, p.currency_minor_units, p.amount, \
                      CASE WHEN $5::text IS NULL THEN finance_receivables_prepayment_remaining(p.id) \
-                          ELSE finance_receivables_prepayment_residual($1,$2,p.id,$5::text::date,9223372036854775807) END AS rem, \
+                          ELSE finance_receivables_prepayment_residual($1,$2,p.id,$5::text::date,$6) END AS rem, \
                      CASE WHEN $5::text IS NULL THEN finance_receivables_prepayment_functional_remaining(p.id) \
-                          ELSE finance_receivables_prepayment_functional_residual($1,$2,p.id,$5::text::date,9223372036854775807) END AS func_rem \
+                          ELSE finance_receivables_prepayment_functional_residual($1,$2,p.id,$5::text::date,$6) END AS func_rem \
                    FROM finance_receivables_prepayments p \
                    WHERE p.tenant_id=$1 AND p.company_id=$2 \
                      AND ($3::bigint IS NULL OR p.customer_id=$3) \
                      AND ($4::text IS NULL OR p.currency_code=$4) \
-                     AND ($5::text IS NULL OR p.deposit_date<=$5::text::date) \
+                     AND p.ledger_entry_number <= $6 AND ($5::text IS NULL OR p.deposit_date<=$5::text::date) \
                  ) \
                  SELECT customer_id, currency_code, max(currency_minor_units)::smallint, \
                         count(*)::bigint, sum(amount), sum(rem), sum(func_rem) \
@@ -939,7 +940,7 @@ impl Receivables {
                  WHERE rem > 0 OR func_rem > 0 \
                  GROUP BY customer_id, currency_code \
                  ORDER BY customer_id, currency_code",
-                &[&scope.tenant(), &company, &customer_id, &currency, &day_text],
+                &[&scope.tenant(), &company, &customer_id, &currency, &day_text, &posting],
             )
             .await?;
 

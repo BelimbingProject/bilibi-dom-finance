@@ -17,6 +17,50 @@ use jiff::civil::Date;
 use serde_json::{json, Value};
 use std::sync::{Arc, OnceLock};
 
+/// Only the line applied to this document, even when one payment covered several.
+#[derive(serde::Deserialize)]
+pub(crate) struct Applied {
+    pub id: i64,
+    pub prepayment_id: i64,
+    pub prepayment_reference: String,
+    pub allocation_date: String,
+    #[serde(deserialize_with = "crate::records::money")]
+    pub amount: bilibi_finance_ledger::Money,
+    #[serde(deserialize_with = "crate::records::money")]
+    pub functional_settled_amount: bilibi_finance_ledger::Money,
+    pub reversed: bool,
+}
+
+/// Called inside the authorised document.get read. A later reversal must not
+/// change the history seen from a pinned ageing report.
+pub(crate) async fn applied(
+    client: &dyn OperationClient,
+    scope: &Scope,
+    company: i64,
+    document: i64,
+    pins: &Value,
+) -> Result<Value> {
+    let day = pins["as_of"].as_str();
+    let entry = pins["through_entry_number"].as_i64();
+    let rows = client.query(
+        "SELECT jsonb_build_object('id',a.id,'prepayment_id',p.id,'prepayment_reference',p.prepayment_reference,
+            'allocation_date',a.allocation_date,'amount',l.amount::text,
+            'functional_settled_amount',l.functional_settled_amount::text,'reversed',r.id IS NOT NULL)
+         FROM finance_receivables_prepayment_allocation_lines l
+         JOIN finance_receivables_prepayment_allocations a ON a.tenant_id=$1 AND a.company_id=$2 AND a.id=l.allocation_id
+         JOIN finance_receivables_prepayments p ON p.tenant_id=$1 AND p.company_id=$2 AND p.id=a.prepayment_id
+         LEFT JOIN finance_receivables_prepayment_allocation_reversals r ON r.tenant_id=$1 AND r.company_id=$2 AND r.allocation_id=a.id
+             AND ($4::text IS NULL OR r.reversal_date <= $4::text::date) AND ($5::bigint IS NULL OR r.ledger_entry_number <= $5)
+         WHERE l.tenant_id=$1 AND l.company_id=$2 AND l.document_id=$3
+             AND ($4::text IS NULL OR a.allocation_date <= $4::text::date) AND ($5::bigint IS NULL OR a.ledger_entry_number <= $5)
+         ORDER BY a.allocation_date,a.id",
+        &[&scope.tenant(), &company, &document, &day, &entry],
+    ).await?;
+    Ok(Value::Array(
+        rows.into_iter().map(|row| row.get(0)).collect(),
+    ))
+}
+
 static OWNER: OnceLock<Arc<Receivables>> = OnceLock::new();
 
 pub(crate) fn bind(owner: Arc<Receivables>) -> bilibi_module_registry::Result<()> {
@@ -161,7 +205,7 @@ impl ReadHandler for ReadOpenSummary {
                     company,
                     customer_id,
                     currency_code,
-                    as_of,
+                    as_of.map(|day| (day, i64::MAX)),
                 )
                 .await
                 .map_err(|e| failure(e, "allocations"))?;

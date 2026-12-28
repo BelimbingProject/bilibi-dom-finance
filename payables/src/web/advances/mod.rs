@@ -19,6 +19,75 @@ use bilibi_ui::{
 use form::AdvanceDraft;
 use serde_json::{json, Value};
 
+/// The same choices on a bill and on the payment form. Fetch once for
+/// the selected supplier, including partial advances, never once per bill.
+#[derive(Default)]
+pub(super) struct Available {
+    choices: Vec<Prepayment>,
+    can_apply: bool,
+}
+
+impl Available {
+    pub(super) async fn load(
+        pages: &Pages,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        vendor: i64,
+        currency: Option<&str>,
+    ) -> Result<Self> {
+        let mut input = json!({"company_id":company(scope).ok_or(Error::Unauthorized)?,
+            "vendor_id":vendor,"status":"unallocated","page_size":100});
+        if let Some(currency) = currency {
+            input["currency_code"] = json!(currency);
+        }
+        let mut choices = Vec::new();
+        for page in 1.. {
+            input["page"] = json!(page);
+            let mut answer = pages
+                .contracts
+                .read(db, scope, "finance.payables.prepayment.list", &input)
+                .await
+                .map_err(|_| Error::Invalid)?;
+            let found: ListPage<Prepayment> =
+                serde_json::from_value(answer["result"].take()).map_err(|_| Error::Internal)?;
+            choices.extend(found.records);
+            if page * found.page_size >= found.total {
+                break;
+            }
+        }
+        Ok(Self {
+            choices,
+            can_apply: pages.allowed(db, scope, crate::POST_PAYMENTS).await?,
+        })
+    }
+
+    pub(super) fn for_bill(&self, bill: i64, currency: &str) -> Result<Html> {
+        let mut body = Html::EMPTY;
+        for p in self
+            .choices
+            .iter()
+            .filter(|p| p.currency_code == currency && p.remaining_amount.is_positive())
+        {
+            let units = MinorUnits::new(i64::from(p.currency_minor_units));
+            let mut parts = vec![Html::text(&format!(
+                "Advance #{} has {} {} left.",
+                p.prepayment_number,
+                p.remaining_amount.display(units),
+                currency
+            ))];
+            if self.can_apply {
+                parts.push(render(bilibi_ui::ActionLink {
+                    href: &format!("{ADVANCES}/{}?do=allocate&bill={bill}", p.id),
+                    body: Html::text("Use it on this bill"),
+                    ..Default::default()
+                })?);
+            }
+            body.push(&render(bilibi_ui::Cluster { parts })?);
+        }
+        Ok(body)
+    }
+}
+
 pub(super) enum AdvanceOutcome {
     Stay,
     Created(i64),

@@ -168,6 +168,10 @@ impl Bill {
                 parts.push(heads_up("payables-bill-setup", &[step])?);
             }
         }
+        let advances = self.advances.for_bill(d.id, &d.currency_code)?;
+        if !advances.is_empty() {
+            parts.push(advances);
+        }
         if let Some(attention) = self.attention(d)? {
             parts.push(attention);
         }

@@ -71,7 +71,7 @@ impl Deposit {
                 button_type: "button",
                 variant: ButtonVariant::Primary,
                 event: "show_allocate",
-                body: Html::text("Allocate to invoices"),
+                body: Html::text("Apply to invoices"),
                 ..Button::default()
             })?)
         } else {

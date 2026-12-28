@@ -29,6 +29,16 @@ pub(super) fn status_badge(status: &str) -> Html {
     }
 }
 
+pub(super) fn held_link(customer: i64, label: &str) -> Result<Html> {
+    f::link(
+        &format!(
+            "{}?tab=deposits&customer={customer}&status=unallocated",
+            super::RECEIPTS
+        ),
+        label,
+    )
+}
+
 pub(super) struct DepositDraft {
     pub values: HashMap<String, String>,
     pub fx: fx::FxFormState,
@@ -116,7 +126,8 @@ impl DepositsTab {
                 db,
                 scope,
                 "finance.receivables.prepayment.open_summary",
-                json!({}),
+                params::positive_id(list.filters.get("customer").map(String::as_str))
+                    .map_or_else(|| json!({}), |id| json!({"customer_id":id})),
             )
             .await
             .ok()

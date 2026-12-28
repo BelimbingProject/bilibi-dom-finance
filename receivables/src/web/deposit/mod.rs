@@ -53,6 +53,7 @@ pub(super) struct Deposit {
     flash: Flash,
     modal: Option<ModalState>,
     requested: Option<String>,
+    for_invoice: Option<i64>,
     allocations: ListColumns,
 }
 
@@ -74,6 +75,7 @@ impl Deposit {
             flash: Flash::default(),
             modal: None,
             requested: RecordActions::requested(query),
+            for_invoice: params::positive_id(query.get("invoice").map(String::as_str)),
             allocations: f::columns(
                 "receivables-deposit-allocations-table",
                 &[
@@ -177,16 +179,45 @@ impl Deposit {
             return;
         }
         let today = self.pages.today(db, scope).await;
-        let alloc_date = if today.as_str() < p.deposit_date.as_str() {
+        let mut alloc_date = if today.as_str() < p.deposit_date.as_str() {
             p.deposit_date.clone()
         } else {
             today
         };
+        let target = self.for_invoice.take();
+        let mut amounts = HashMap::new();
+        let figures = f::Figures::for_currency(&p.currency_code, p.currency_minor_units);
+        let mut left = p.remaining_amount;
+        for invoice in self.eligible_invoices(p) {
+            if target.is_some_and(|id| id != invoice.id) {
+                continue;
+            }
+            if let Some(day) = &invoice.issue_date {
+                if target.is_some() {
+                    alloc_date = alloc_date.max(day.clone());
+                } else if day > &alloc_date {
+                    continue;
+                }
+            }
+            let amount = left.min(invoice.outstanding.unwrap_or_default());
+            amounts.insert(invoice.id, figures.shown(amount));
+            left = left - amount;
+            if left.is_zero() || amounts.len() == 500 {
+                break;
+            }
+        }
+        if target.is_some() && amounts.is_empty() {
+            self.flash.set(
+                StatusKind::Error,
+                "Choose an open invoice for this customer in the same currency.",
+            );
+            return;
+        }
         self.modal = Some(ModalState::Allocate(AllocDraft {
             allocation_date: alloc_date,
             reference: String::new(),
             description: String::new(),
-            amounts: HashMap::new(),
+            amounts,
             doc_ids: Vec::new(),
             errors: Errors::default(),
         }));
@@ -340,8 +371,7 @@ impl Deposit {
                 {
                     Written::Done(_) => {
                         self.modal = None;
-                        self.flash
-                            .set(StatusKind::Success, "Deposit allocated to invoices.");
+                        self.flash.set(StatusKind::Success, "Deposit applied.");
                         self.load(db, scope).await?;
                     }
                     Written::Invalid(errors) => {
@@ -488,6 +518,8 @@ impl LiveState<Scope, Error> for Deposit {
                 LiveInput::Params(query) => {
                     self.flash.clear();
                     self.requested = RecordActions::requested(query);
+                    self.for_invoice =
+                        params::positive_id(query.get("invoice").map(String::as_str));
                     self.mounted(r.db, r.scope).await?;
                     Ok(LiveBody {
                         html: self.body(r.db, r.scope).await?,

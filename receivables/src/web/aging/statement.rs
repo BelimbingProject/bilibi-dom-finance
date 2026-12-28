@@ -21,6 +21,17 @@ impl Aging {
         })
         .collect::<Vec<_>>();
         let mut body = render(d.errors.summary("statement-mail-errors", &labels))?;
+        if let Some(held) = self
+            .report
+            .as_ref()
+            .and_then(|r| r.deposits_held.get(&d.customer_id))
+        {
+            body.push(&Html::text(&format!(
+                "Deposits held: {} {}",
+                self.figures.decimal(*held),
+                self.figures.currency
+            )));
+        }
         for (key, label) in [
             ("recipient", "Email address"),
             ("subject", "Subject"),
@@ -64,7 +75,7 @@ impl Aging {
             "statement-mail-modal",
             "Send statement",
             &format!(
-                "{} · {}. A statement will be attached.",
+                "{} · {}",
                 d.name,
                 bilibi_finance_ledger::dates::display_text(&d.as_of)
             ),

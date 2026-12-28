@@ -116,6 +116,16 @@ async fn draft(
         .aged_receivables_on(tx, scope, company, as_of, &AgingOptions::default())
         .await?;
     let party = statement_customer(&report, customer_id)?;
+    let deposits = service
+        .open_prepayment_summary_on(
+            tx,
+            scope,
+            company,
+            Some(customer_id),
+            None,
+            Some((as_of, report.through_entry_number)),
+        )
+        .await?;
     let row = crate::store::find(
         tx,
         crate::store::CUSTOMERS,
@@ -143,10 +153,11 @@ async fn draft(
         ("customer_name", Fact::Text(&customer.name)),
         ("statement_date", Fact::Date(as_of)),
     ];
-    if party
-        .documents
-        .iter()
-        .any(|document| document.days_overdue > 0)
+    if deposits.parties.is_empty()
+        && party
+            .documents
+            .iter()
+            .any(|document| document.days_overdue > 0)
     {
         facts.push(("overdue_reminder", Fact::Text(REMINDER)));
     }
@@ -221,12 +232,55 @@ async fn review(
         .aged_receivables_on(tx, scope, company, as_of, &AgingOptions::default())
         .await?;
     let party = statement_customer(&report, customer)?;
+    // Freeze the reviewed balances with the statement. The mail worker can
+    // run after a deposit has been applied or reversed.
+    let deposits = service
+        .open_prepayment_summary_on(
+            tx,
+            scope,
+            company,
+            Some(customer),
+            None,
+            Some((as_of, report.through_entry_number)),
+        )
+        .await?;
+    let held: Vec<_> = deposits.parties.iter().map(|p| json!({
+        "currency":p.currency_code, "minor_units":p.currency_minor_units,"amount":p.remaining_amount
+    })).collect();
+    let after = owed_after_deposits(party, &deposits);
     Ok(
         json!({"company_id":company,"customer_id":customer,"recipient":recipient,"subject":subject,"body":body,
-        "statement":{"as_of":report.as_of,"currency":report.currency_code,"minor_units":report.minor_units.get(),"customer":party},
+        "statement":{"as_of":report.as_of,"currency":report.currency_code,"minor_units":report.minor_units.get(),"customer":party,"deposits_held":held,"owed_after_deposits":after},
         "through_entry_number":report.through_entry_number,"through_opening_batch_id":report.through_opening_batch_id,"through_settlement_number":report.through_settlement_number}),
     )
 }
+// A deposit can only settle the same currency. With different exchange
+// rates even two equal foreign amounts can have different book values.
+fn owed_after_deposits(
+    party: &crate::AgedCustomer,
+    deposits: &crate::OpenPrepaymentSummary,
+) -> Option<Value> {
+    let [deposit] = deposits.parties.as_slice() else {
+        return None;
+    };
+    if party.documents.is_empty()
+        || party
+            .documents
+            .iter()
+            .chain(&party.credits)
+            .any(|d| d.currency_code != deposit.currency_code)
+    {
+        return None;
+    }
+    let invoices: rust_decimal::Decimal = party.documents.iter().map(|d| d.outstanding).sum();
+    let credits: rust_decimal::Decimal = party.credits.iter().map(|d| d.outstanding).sum();
+    let amount =
+        (invoices - credits - deposit.remaining_amount.amount()).max(rust_decimal::Decimal::ZERO);
+    Some(
+        json!({"currency":deposit.currency_code,"minor_units":deposit.currency_minor_units,"amount":amount}),
+    )
+}
+
 impl WriteHandler for SendStatement {
     fn owner(&self) -> &'static str {
         MODULE
@@ -320,7 +374,7 @@ struct StatementRow {
 }
 #[derive(Template)]
 #[template(
-    source = r#"<!doctype html><html><head><meta charset="utf-8"><style>body{font:14px sans-serif;color:#222}table{border-collapse:collapse;width:100%}th,td{padding:8px;border-bottom:1px solid #ddd;text-align:left}th:last-child,td:last-child{text-align:right}.block{white-space:pre-line}</style></head><body><header><h2>{{ company_name }}</h2>{% if !layout.registration_number.is_empty() %}<div class="block">Registration number: {{ layout.registration_number }}</div>{% endif %}{% if !layout.tax_number.is_empty() %}<div class="block">Tax registration number: {{ layout.tax_number }}</div>{% endif %}<div class="block">{{ layout.address }}</div><div class="block">{{ layout.contact }}</div></header><h1>Customer statement</h1><p>{{ customer }} · {{ date }}</p><p>Amounts in {{ currency }}</p><table><thead><tr><th>Document</th><th>Issued</th><th>Due</th><th>Outstanding</th></tr></thead><tbody>{% for row in rows %}<tr><td>{{ row.reference }}</td><td>{{ row.date }}</td><td>{{ row.due }}</td><td>{{ row.amount }}</td></tr>{% endfor %}</tbody></table><p>Total owed: {{ total }} {{ currency }}</p></body></html>"#,
+    source = r#"<!doctype html><html><head><meta charset="utf-8"><style>body{font:14px sans-serif;color:#222}table{border-collapse:collapse;width:100%}th,td{padding:8px;border-bottom:1px solid #ddd;text-align:left}th:last-child,td:last-child{text-align:right}.block{white-space:pre-line}</style></head><body><header><h2>{{ company_name }}</h2>{% if !layout.registration_number.is_empty() %}<div class="block">Registration number: {{ layout.registration_number }}</div>{% endif %}{% if !layout.tax_number.is_empty() %}<div class="block">Tax registration number: {{ layout.tax_number }}</div>{% endif %}<div class="block">{{ layout.address }}</div><div class="block">{{ layout.contact }}</div></header><h1>Customer statement</h1><p>{{ customer }} · {{ date }}</p><p>Amounts in {{ currency }}</p><table><thead><tr><th>Document</th><th>Issued</th><th>Due</th><th>Outstanding</th></tr></thead><tbody>{% for row in rows %}<tr><td>{{ row.reference }}</td><td>{{ row.date }}</td><td>{{ row.due }}</td><td>{{ row.amount }}</td></tr>{% endfor %}<tr><td colspan="3">Total owed</td><td>{{ total }} {{ currency }}</td></tr>{% for held in deposits %}<tr><td colspan="3">Deposits held</td><td>{{ held }}</td></tr>{% endfor %}{% if let Some(due) = after %}<tr><td colspan="3">Owed after deposits</td><td>{{ due }}</td></tr>{% endif %}</tbody></table></body></html>"#,
     ext = "html"
 )]
 struct StatementView {
@@ -331,6 +385,8 @@ struct StatementView {
     currency: String,
     rows: Vec<StatementRow>,
     total: String,
+    deposits: Vec<String>,
+    after: Option<String>,
 }
 impl Receivables {
     pub(super) async fn print_statement(
@@ -404,7 +460,29 @@ impl Receivables {
         } else {
             layout.company_name.clone()
         };
+        let balance = |v: &Value| -> Result<String> {
+            let dp = v["minor_units"]
+                .as_i64()
+                .and_then(MinorUnits::new)
+                .ok_or(Error::Invalid)?;
+            Ok(format!(
+                "{} {}",
+                decimal(&v["amount"], dp)?,
+                v["currency"].as_str().ok_or(Error::Invalid)?
+            ))
+        };
         let template = StatementView {
+            deposits: data["deposits_held"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(balance)
+                .collect::<Result<_>>()?,
+            after: data
+                .get("owed_after_deposits")
+                .filter(|v| !v.is_null())
+                .map(balance)
+                .transpose()?,
             company_name,
             layout,
             customer: customer["name"].as_str().ok_or(Error::Invalid)?.into(),

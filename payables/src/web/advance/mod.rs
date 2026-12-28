@@ -63,6 +63,7 @@ pub(super) struct AdvancePage {
     dialog: Option<Dialog>,
     flash: Option<(StatusKind, String)>,
     requested: Option<String>,
+    for_bill: Option<i64>,
     allocations_cols: ListColumns,
 }
 
@@ -108,6 +109,7 @@ impl AdvancePage {
             dialog: None,
             flash: None,
             requested: RecordActions::requested(query),
+            for_bill: params::positive_id(query.get("bill").map(String::as_str)),
             allocations_cols,
         })
     }
@@ -250,11 +252,27 @@ impl AdvancePage {
             "allocate"
                 if self.can_post && p.reversal.is_none() && p.remaining_amount.is_positive() =>
             {
+                let mut amounts = BTreeMap::new();
+                let mut allocation_date = default_date;
+                if let Some(id) = self.for_bill.take() {
+                    let Some(bill) = self.open_bills.iter().find(|bill| bill.id == id) else {
+                        self.flash = Some((
+                            StatusKind::Error,
+                            "Choose an open bill for this supplier in the same currency.".into(),
+                        ));
+                        return Ok(());
+                    };
+                    allocation_date = allocation_date.max(bill.issue_date.to_string());
+                    let units = MinorUnits::new(i64::from(p.currency_minor_units))
+                        .ok_or(Error::Internal)?;
+                    amounts.insert(id, bill.outstanding.min(p.remaining_amount).shown(units));
+                    self.open_bills.sort_by_key(|bill| bill.id != id);
+                }
                 self.dialog = Some(Dialog::Allocate {
-                    allocation_date: default_date,
+                    allocation_date,
                     reference: String::new(),
                     description: String::new(),
-                    amounts: BTreeMap::new(),
+                    amounts,
                     doc_ids: Vec::new(),
                     errors: BTreeMap::new(),
                     notice: None,
@@ -485,7 +503,7 @@ impl AdvancePage {
                 {
                     Written::Done(_) => {
                         self.dialog = None;
-                        self.flash = Some((StatusKind::Success, "Advance allocated.".into()));
+                        self.flash = Some((StatusKind::Success, "Advance applied.".into()));
                         Ok(true)
                     }
                     Written::Fields(fields) => {
@@ -675,6 +693,7 @@ impl LiveState<Scope, Error> for AdvancePage {
                 LiveInput::Refresh => true,
                 LiveInput::Params(values) => {
                     self.requested = RecordActions::requested(values);
+                    self.for_bill = params::positive_id(values.get("bill").map(String::as_str));
                     true
                 }
                 LiveInput::Event(v) => {

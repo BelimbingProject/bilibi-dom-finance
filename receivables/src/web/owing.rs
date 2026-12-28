@@ -16,6 +16,7 @@ use std::collections::HashMap;
 struct Report {
     minor_units: u32,
     customers: Vec<Row>,
+    deposits_held: HashMap<i64, Decimal>,
 }
 #[derive(Deserialize)]
 struct Row {
@@ -30,6 +31,7 @@ pub(super) struct Owing {
     by_customer: HashMap<i64, (Decimal, Decimal)>,
     units: Option<MinorUnits>,
     known: bool,
+    deposits_held: HashMap<i64, Decimal>,
 }
 
 impl Owing {
@@ -60,6 +62,16 @@ impl Owing {
                 })
                 .collect(),
             known: true,
+            deposits_held: report.deposits_held,
+        }
+    }
+
+    pub(super) fn held(&self, customer: i64) -> Result<Html> {
+        match self.deposits_held.get(&customer) {
+            Some(amount) => {
+                super::deposits::held_link(customer, &Money::display_decimal(*amount, self.units))
+            }
+            None => f::tabular("—"),
         }
     }
 

@@ -61,6 +61,7 @@ pub(super) struct Customer {
     statuses: CommitStates,
     flash: Flash,
     figures: f::Figures,
+    held: Option<crate::OpenPrepaymentSummary>,
     invoices: ListColumns,
     receipts: ListColumns,
     framed: bool,
@@ -85,6 +86,7 @@ impl Customer {
             statuses: CommitStates::default(),
             flash: Flash::default(),
             figures: f::Figures::default(),
+            held: None,
             invoices: f::columns(
                 "receivables-customer-invoices-table",
                 &[
@@ -175,7 +177,19 @@ impl Customer {
                     && !ctx["open_bills"].as_array().is_none_or(Vec::is_empty);
             }
         }
+        self.held = None;
         if self.record.is_some() {
+            self.held = self
+                .pages
+                .read(
+                    db,
+                    scope,
+                    "finance.receivables.prepayment.open_summary",
+                    json!({"customer_id":self.id}),
+                )
+                .await
+                .ok()
+                .and_then(|v| serde_json::from_value(v).ok());
             self.documents = self
                 .pages
                 .read_all(
@@ -503,6 +517,23 @@ impl Customer {
                 },
             ),
         ];
+        if let Some(summary) = &self.held {
+            let balances = summary
+                .parties
+                .iter()
+                .map(|p| {
+                    let figures =
+                        f::Figures::for_currency(&p.currency_code, p.currency_minor_units);
+                    format!("{} {}", figures.money(p.remaining_amount), p.currency_code)
+                })
+                .collect::<Vec<_>>();
+            if !balances.is_empty() {
+                items.push(f::fact_html(
+                    "Deposits held",
+                    super::deposits::held_link(c.id, &balances.join(" · "))?,
+                ));
+            }
+        }
         let mut summary = render(Facts {
             id: "receivables-customer-summary",
             items: std::mem::take(&mut items),
@@ -514,8 +545,6 @@ impl Customer {
             body: {
                 let mut b = render(SectionHeading {
                     title: "In Finance",
-                    description:
-                        "Stops new invoices while keeping receipts and credit notes available.",
                     ..SectionHeading::default()
                 })?;
                 b.push(&summary);

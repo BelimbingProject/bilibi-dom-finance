@@ -28,6 +28,7 @@ struct Report {
     minor_units: u32,
     buckets: Vec<Bucket>,
     customers: Vec<Customer>,
+    deposits_held: HashMap<i64, Decimal>,
     bucket_totals: Vec<Decimal>,
     total: Decimal,
 }
@@ -114,6 +115,7 @@ impl Aging {
             ("b4", "Over 90 days late"),
             ("credits", "Unapplied credits"),
             ("total", "Net owed"),
+            ("held", "Deposits held"),
             ("statement", "Last statement"),
         ]);
         let (customer, bucket) = narrow(query);
@@ -131,7 +133,7 @@ impl Aging {
             customers: f::columns(
                 "receivables-aging-customers-table",
                 &columns,
-                &["b0", "b1", "b2", "b3", "b4", "credits", "total"],
+                &["b0", "b1", "b2", "b3", "b4", "credits", "total", "held"],
             )?,
             credits: f::columns(
                 "receivables-aging-credits-table",
@@ -280,12 +282,19 @@ impl Aging {
         // (the contract allows custom cut-offs) folds into the last.
         let mut rows = Vec::new();
         let mut credit_total = Decimal::ZERO;
+        let mut held_total = Decimal::ZERO;
         for c in &r.customers {
             credit_total += c.credit_total;
+            let held = r
+                .deposits_held
+                .get(&c.customer_id)
+                .copied()
+                .unwrap_or_default();
+            held_total += held;
             let mut row = FlexRow::new(c.customer_id.to_string());
             row.dom_id = Some(format!("receivables-aging-customer-{}", c.customer_id));
             if self.can_send {
-                let label = if c.documents.iter().any(|d| d.days_overdue > 0) {
+                let label = if held.is_zero() && c.documents.iter().any(|d| d.days_overdue > 0) {
                     "Chase"
                 } else {
                     "Send statement"
@@ -312,6 +321,7 @@ impl Aging {
             rows.push(
                 row.slot("credits", self.bucket_cell(c.credit_total, None)?)
                     .slot("total", f::tabular(&self.figures.decimal(c.total))?)
+                    .slot("held", self.bucket_cell(held, None)?)
                     .cell(
                         "statement",
                         Cell::text(match c.statement_status.as_deref() {
@@ -341,6 +351,7 @@ impl Aging {
                             r.currency_code
                         ))?,
                     )
+                    .slot("held", self.bucket_cell(held_total, None)?)
                     .slot("statement", Html::EMPTY),
             );
         }
@@ -351,10 +362,7 @@ impl Aging {
                 .any(|d| fx::is_foreign_code(&d.currency_code, &r.currency_code))
         });
         let by_customer_desc = if has_foreign {
-            format!(
-                "Customer ageing buckets and net totals are expressed in {}.",
-                r.currency_code
-            )
+            format!("Amounts in {}", r.currency_code)
         } else {
             String::new()
         };

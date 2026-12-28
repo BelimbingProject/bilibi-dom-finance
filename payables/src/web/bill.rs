@@ -52,6 +52,8 @@ pub(super) struct Bill {
     matches: ListColumns,
     settlements_cols: ListColumns,
     payments: Vec<Value>,
+    applied: Vec<crate::prepayments::operations::Applied>,
+    advances: super::advances::Available,
     can_contra: bool,
     contra_party: Option<String>,
 }
@@ -115,6 +117,8 @@ impl Bill {
                 &["amount"],
             )?,
             payments: Vec::new(),
+            applied: vec![],
+            advances: Default::default(),
             can_contra: false,
             contra_party: None,
         })
@@ -131,35 +135,34 @@ impl Bill {
         self.can_contra = false;
         self.contra_party = None;
         (self.units, self.accounts) = self.pages.account_context(db, scope).await?;
-        if historical {
+        self.applied.clear();
+        self.advances = Default::default();
+        if let Some(company) = company(scope) {
             let mut input = self.balance_input.clone();
-            input["company_id"] = json!(company(scope).ok_or(Error::Unauthorized)?);
+            input["company_id"] = json!(company);
             input["document_id"] = json!(self.id);
-            let answer = self
+            let mut answer = match self
                 .pages
                 .contracts
                 .read(db, scope, "finance.payables.document.get", &input)
                 .await
-                .map_err(|_| Error::Invalid)?;
-            let mut result = answer["result"].clone();
-            self.balance_pins = result["balance_pins"].clone();
-            self.balance_input = self.balance_pins.clone();
+            {
+                Ok(answer) => answer,
+                Err(_) if !historical => return Ok(()),
+                Err(_) => return Err(Error::Invalid),
+            };
+            let mut result = answer["result"].take();
+            self.applied = serde_json::from_value(result["prepayment_allocations"].take())
+                .map_err(|_| Error::Internal)?;
+            self.balance_pins = result["balance_pins"].take();
             result["match_events"] = result["match_context"].take();
             self.document = Some(serde_json::from_value(result).map_err(|_| Error::Internal)?);
-            self.credit_actions = super::credits::Credits::new()?;
-            self.dialog = None;
-            self.debit_note = None;
-        } else {
-            self.balance_pins = Value::Null;
-            self.document = match company(scope) {
-                Some(c) => self
-                    .pages
-                    .payables
-                    .get_document(db, scope, c, self.id)
-                    .await
-                    .ok(),
-                None => None,
-            };
+            if historical {
+                self.balance_input = self.balance_pins.clone();
+                self.credit_actions = super::credits::Credits::new()?;
+                self.dialog = None;
+                self.debit_note = None;
+            }
         }
 
         let named: Vec<i64> = self
@@ -215,6 +218,14 @@ impl Bill {
                     }
                     if d.outstanding.is_some_and(|m| m.is_positive()) {
                         if let Some(vid) = d.vendor_id {
+                            self.advances = super::advances::Available::load(
+                                &self.pages,
+                                db,
+                                scope,
+                                vid,
+                                Some(&d.currency_code),
+                            )
+                            .await?;
                             if let Ok(v_resp) = self
                                 .pages
                                 .contracts

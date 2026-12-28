@@ -326,7 +326,7 @@ impl AdvancePage {
                 button_type: "button",
                 event: "open_allocate",
                 variant: ButtonVariant::Primary,
-                body: Html::text("Allocate to bills"),
+                body: Html::text("Apply to bills"),
                 ..Button::default()
             })?)
         } else {
