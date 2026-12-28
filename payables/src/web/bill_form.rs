@@ -18,7 +18,7 @@ use crate::{
 use askama::Template;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use bilibi_database::{Error, Result};
-use bilibi_finance_ledger::{Account, MinorUnits, Money};
+use bilibi_finance_ledger::{MinorUnits, Money};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     error_sentence, params, AddMore, Alert, Button, ButtonVariant, Choice, Combobox, ErrorSummary,
@@ -151,7 +151,7 @@ pub(super) struct BillForm {
     told: Option<String>,
     offers: orders::Offers,
     suppliers: Vec<Vendor>,
-    accounts: Vec<Account>,
+    accounts: bill_accounts::Offered,
     taxes: Vec<TaxCode>,
     currencies: Vec<super::fx::CurrencyOption>,
     units: Option<MinorUnits>,
@@ -182,7 +182,7 @@ impl BillForm {
             told: None,
             offers: orders::Offers::default(),
             suppliers: vec![],
-            accounts: vec![],
+            accounts: bill_accounts::Offered::default(),
             taxes: vec![],
             currencies: vec![],
             units: None,
@@ -322,7 +322,7 @@ impl BillForm {
                 scope,
                 company,
                 book.is_none(),
-                self.accounts.is_empty(),
+                self.accounts.choices.is_empty(),
                 suppliers,
             )
             .await?;
@@ -656,7 +656,7 @@ impl BillForm {
         };
         let account = v
             .expense_account_id
-            .filter(|id| self.accounts.iter().any(|a| a.id == *id));
+            .filter(|id| self.accounts.choices.iter().any(|a| a.id == *id));
         let tax = v
             .tax_code_id
             .filter(|id| self.taxes.iter().any(|t| t.id == *id));

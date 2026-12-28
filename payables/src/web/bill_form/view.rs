@@ -145,6 +145,7 @@ impl BillForm {
         }
         let account_choices: Vec<Choice> = self
             .accounts
+            .choices
             .iter()
             .map(|a| Choice::new(&a.name, a.id.to_string()).detail(&a.code))
             .collect();
@@ -183,6 +184,7 @@ impl BillForm {
                     .value(l.account.clone())
                     .options(account_choices.clone())
                     .placeholder("Search accounts")
+                    .hint(self.account_warning(l))
                     .errors(self.errors_for(&at("account"))),
                 tax: line_field("tax", "tax", "Tax code", &l.tax)
                     .kind(InputKind::Select)
@@ -372,6 +374,7 @@ impl BillForm {
         };
         let no_accounts = self
             .accounts
+            .choices
             .is_empty()
             .then_some("Needs accounts in the chart and permission to read the ledger.");
         let mut save = render(Button {
