@@ -242,7 +242,7 @@ On upgrade, check who relied on Staff for accounting. Run `bilibi-web seed-produ
 
 Delivery invoices, counter sales, returns and inventory postings run under their own workers. Opening an invoice or retrying a held delivery by hand requires the person's own permissions. Use Sales workflow for customer and draft work only. Assign the appropriate accounting permissions for issue, posting or settlement.
 
-Run `cargo run -p bilibi-finance-walkthrough-fixture --bin finance-role` on a fresh disposable database to check the upgrade, page access, customer and supplier rights, period controls, journal approval, bills and payments.
+Run `cargo run -p bilibi-finance-walkthrough-fixture --bin finance-role` on a fresh disposable database to check the upgrade, page access, customer and supplier rights, period controls, journal approval, bills, payments and ordinary sales account maintenance.
 
 ### Approval controls
 

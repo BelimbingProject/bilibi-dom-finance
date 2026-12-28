@@ -291,11 +291,21 @@ async fn ordinary_accounts(db: &mut Db, app: &App) -> Outcome<()> {
         grants.set_direct(db, &authority, TARGET, key, None).await?;
     }
     replace_role(db, services, 2, "finance", "tenant_admin").await?;
-    replace_role(db, services, TARGET, "clerk", bilibi_finance_receivables::SALES_WORKFLOW).await?;
+    replace_role(
+        db,
+        services,
+        TARGET,
+        "clerk",
+        bilibi_finance_receivables::SALES_WORKFLOW,
+    )
+    .await?;
     let helper = sign_in(db, services, 1, 2).await?;
     let owner = sign_in(db, services, 1, 4).await?;
     for (job, name) in [
-        (bilibi_finance_receivables::SALES_WORKFLOW, "Sales workflow person"),
+        (
+            bilibi_finance_receivables::SALES_WORKFLOW,
+            "Sales workflow person",
+        ),
         (bilibi_company::SALES_ROLE, "Sales person"),
     ] {
         if job == bilibi_company::SALES_ROLE {
@@ -311,7 +321,14 @@ async fn ordinary_accounts(db: &mut Db, app: &App) -> Outcome<()> {
         let account = app.user.account(db, &helper, TARGET).await?;
         let renamed = app
             .user
-            .update_account(db, &helper, TARGET, account.version, AccountField::Name, name)
+            .update_account(
+                db,
+                &helper,
+                TARGET,
+                account.version,
+                AccountField::Name,
+                name,
+            )
             .await?;
         assert_eq!(renamed.name, name);
         println!("PASS A Tenant Admin renames an account that holds {job}");
@@ -320,15 +337,31 @@ async fn ordinary_accounts(db: &mut Db, app: &App) -> Outcome<()> {
     let account = app.user.account(db, &helper, TARGET).await?;
     assert!(matches!(
         app.user
-            .update_account(db, &helper, TARGET, account.version, AccountField::Name, "Not allowed")
+            .update_account(
+                db,
+                &helper,
+                TARGET,
+                account.version,
+                AccountField::Name,
+                "Not allowed"
+            )
             .await,
         Err(AccountError::Outranked)
     ));
     let account = app.user.account(db, &owner, TARGET).await?;
     app.user
-        .update_account(db, &owner, TARGET, account.version, AccountField::Name, "Sales and Finance")
+        .update_account(
+            db,
+            &owner,
+            TARGET,
+            account.version,
+            AccountField::Name,
+            "Sales and Finance",
+        )
         .await?;
-    println!("PASS A Tenant Admin cannot rename an account that also holds Finance; a Tenant Owner can");
+    println!(
+        "PASS A Tenant Admin cannot rename an account that also holds Finance; a Tenant Owner can"
+    );
     assign(db, services, TARGET, "finance", false).await?;
     replace_role(db, services, TARGET, bilibi_company::SALES_ROLE, "clerk").await?;
     replace_role(db, services, 2, "tenant_admin", "finance").await?;
