@@ -11,7 +11,7 @@ use super::{
 };
 use crate::Customer;
 use bilibi_database::{Error, Result};
-use bilibi_finance_ledger::MultiPartyChooser;
+use bilibi_finance_ledger::{on_heap, MultiPartyChooser};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
@@ -687,7 +687,7 @@ impl Customers {
                     "Customers added."
                 },
             );
-            self.load(db, scope).await?;
+            on_heap(|| self.load(db, scope)).await?;
         } else if added > 0 {
             self.flash.set(
                 StatusKind::Success,
@@ -722,11 +722,11 @@ impl Customers {
                 }
             }
             "show_create" => {
-                self.open_create(db, scope).await?;
+                on_heap(|| self.open_create(db, scope)).await?;
             }
             bilibi_records::DROP_EVENT => {
                 let text = v["records"].as_str().ok_or(Error::Invalid)?;
-                self.receive_drop(db, scope, text).await?;
+                on_heap(|| self.receive_drop(db, scope, text)).await?;
             }
             "cancel_create" => self.create = None,
             "customer_change" => self.take_form(scope, v).await?,
@@ -790,7 +790,7 @@ impl Customers {
             }
             "create_customer" => {
                 self.take_form(scope, v).await?;
-                redirect = self.add(db, scope, credential).await?;
+                redirect = on_heap(|| self.add(db, scope, credential)).await?;
             }
             _ => return Err(Error::Invalid),
         }
@@ -832,15 +832,18 @@ pub(super) fn company_badge(c: &Customer) -> Result<Html> {
 
 impl LiveState<Scope, Error> for Customers {
     fn update<'a>(&'a mut self, r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
+        let params = match r.input {
+            // Return the event future directly to keep refresh work off the write path.
+            LiveInput::Event(v) => return Box::pin(self.event(r.db, r.scope, r.credential, v)),
+            LiveInput::Refresh => None,
+            LiveInput::Params(values) => Some(values),
+        };
         Box::pin(async move {
-            match r.input {
-                LiveInput::Refresh => self.load(r.db, r.scope).await?,
-                LiveInput::Params(values) => {
-                    self.list =
-                        ListState::parse(values, SPEC.clone()).map_err(|_| Error::Internal)?;
-                    self.show(r.db, r.scope).await?;
-                }
-                LiveInput::Event(v) => return self.event(r.db, r.scope, r.credential, v).await,
+            if let Some(values) = params {
+                self.list = ListState::parse(values, SPEC.clone()).map_err(|_| Error::Internal)?;
+                self.show(r.db, r.scope).await?;
+            } else {
+                self.load(r.db, r.scope).await?;
             }
             Ok(LiveBody {
                 html: self.body()?,

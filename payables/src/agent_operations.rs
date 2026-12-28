@@ -5,7 +5,7 @@ use bilibi_agent_api::{
     Channels, CreatedRecord, Definitions, Guide, Handler, Operation, OperationFuture,
     PrepareFuture, ReadHandler, WriteHandler, DEFINITIONS,
 };
-use bilibi_finance_ledger::{ListRequest, MinorUnits};
+use bilibi_finance_ledger::{on_heap, ListRequest, MinorUnits};
 use bilibi_module_registry::{Contribution, Provenance, RegistryError};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, future::Future, pin::Pin, sync::OnceLock};
@@ -604,8 +604,22 @@ impl Write {
         if matches!(self, Self::Replace) {
             authorize_on(c, s, company, APPROVE_DOCUMENTS).await?;
         }
-        let changes = match self {
-            Self::VendorCreate | Self::VendorUpdate => {
+        let changes = self.changes(p, c, s, company, v).await?;
+        Ok(json!({"company_id":company,"changes":changes}))
+    }
+    /// What each action would change. Picking the action here and not in an
+    /// `async fn` leaves its caller polling that one action, without stack
+    /// room for all the others.
+    fn changes<'a>(
+        self,
+        p: &'a Payables,
+        c: &'a dyn OperationClient,
+        s: &'a Scope,
+        company: i64,
+        v: &'a Value,
+    ) -> Pin<Box<dyn Future<Output = Result<Value>> + Send + 'a>> {
+        match self {
+            Self::VendorCreate | Self::VendorUpdate => Box::pin(async move {
                 let input =
                     vendor_input(c, s, company, v, matches!(self, Self::VendorUpdate)).await?;
                 let after = p
@@ -615,9 +629,9 @@ impl Write {
                     Some(id) => json!(p.vendor_read_on(c, s, company, id).await?),
                     None => Value::Null,
                 };
-                json!({"before":before,"target":after["_target"],"after":after})
-            }
-            Self::Settings => {
+                Ok(json!({"before":before,"target":after["_target"],"after":after}))
+            }),
+            Self::Settings => Box::pin(async move {
                 let input = settings_input(c, s, company, v).await?;
                 let chart = p.ledger.list_accounts_on(c, s, company).await?;
                 let (before, reason) = p.validate_settings(&chart, c, s, company, &input).await?;
@@ -637,16 +651,18 @@ impl Write {
                     ]);
                 }
                 let accounts = filter_accounts(chart, &account_ids);
-                json!({"before":before,"after":input.settings,"reason":reason,"accounts":accounts})
-            }
-            Self::BankAccountPut => {
+                Ok(
+                    json!({"before":before,"after":input.settings,"reason":reason,"accounts":accounts}),
+                )
+            }),
+            Self::BankAccountPut => Box::pin(async move {
                 let input = bank_account_input(c, s, company, v).await?;
                 let (before, normalized) = p
                     .validate_payment_bank_account(c, s, company, &input)
                     .await?;
-                json!({"before":before,"after":normalized})
-            }
-            Self::TaxCreate | Self::TaxUpdate => {
+                Ok(json!({"before":before,"after":normalized}))
+            }),
+            Self::TaxCreate | Self::TaxUpdate => Box::pin(async move {
                 let input = tax_input(c, s, company, v, matches!(self, Self::TaxUpdate)).await?;
                 let (before, after, reason) = p
                     .prepare_tax(
@@ -669,9 +685,9 @@ impl Write {
                     ],
                 )
                 .await?;
-                json!({"before":before,"after":after,"reason":reason,"accounts":accounts})
-            }
-            Self::Bill | Self::Replace | Self::Note => {
+                Ok(json!({"before":before,"after":after,"reason":reason,"accounts":accounts}))
+            }),
+            Self::Bill | Self::Replace | Self::Note => Box::pin(async move {
                 let book = p.ledger.get_book_on(c, s, company).await?;
                 let input =
                     resolve_document_input(p, c, s, company, v["bill_id"].as_i64(), v).await?;
@@ -710,13 +726,13 @@ impl Write {
                     review["replaces"] = document_value(old);
                     review["void_reason"] = json!(documents::REPLACED);
                 }
-                review
-            }
-            Self::Approve | Self::Void => {
+                Ok(review)
+            }),
+            Self::Approve | Self::Void => Box::pin(async move {
                 let d = store::document_record(c, s.tenant(), company, id(v, "document_id")?)
                     .await?
                     .ok_or(PayablesError::DocumentNotFound)?;
-                if matches!(self, Self::Approve) {
+                Ok(if matches!(self, Self::Approve) {
                     if d.status != "draft" {
                         return Err(PayablesError::NotDraft);
                     }
@@ -754,13 +770,13 @@ impl Write {
                     let reason =
                         settings::string(text(v, "void_reason")?, "void_reason", 500, true)?;
                     json!({"before":document_value(d),"status":"voided","void_reason":reason})
-                }
-            }
-            Self::Post => {
+                })
+            }),
+            Self::Post => Box::pin(async move {
                 let prepared = p
                     .prepare_post_document(c, s, company, id(v, "document_id")?)
                     .await?;
-                match prepared {
+                Ok(match prepared {
                     documents::PreparedPosting::Held(d, lines) => {
                         json!({"before":document_value(d),"status":"held","match_lines":lines,"posting":null})
                     }
@@ -778,9 +794,9 @@ impl Write {
                             .await?;
                         json!({"before":document_value(document),"status":"posted","payable_account_id":payable,"posting":entry,"match_lines":matched,"capacity":capacity})
                     }
-                }
-            }
-            Self::Submit | Self::Pay => {
+                })
+            }),
+            Self::Submit | Self::Pay => Box::pin(async move {
                 let request = if matches!(self, Self::Pay) {
                     let r = payments::request(c, s.tenant(), company, id(v, "request_id")?).await?;
                     if r.status != "submitted" {
@@ -833,7 +849,7 @@ impl Write {
                 .collect();
                 let mut payment_review = value;
                 payment_review["already_paid"] = json!(input.already_paid);
-                json!({
+                Ok(json!({
                     "request": request,
                     "payment": payment_review,
                     "allocations": input.allocations,
@@ -845,17 +861,17 @@ impl Write {
                     "capacity": capacity,
                     "posting": posting,
                     "accounts": referenced_accounts(p, c, s, company, &account_ids).await?,
-                })
-            }
-            Self::Reject => {
+                }))
+            }),
+            Self::Reject => Box::pin(async move {
                 let r = payments::request(c, s.tenant(), company, id(v, "request_id")?).await?;
                 if r.status != "submitted" {
                     return Err(PayablesError::PaymentRequestDecided);
                 }
                 let reason = settings::string(text(v, "reason")?, "reason", 500, true)?;
-                json!({"before":r,"status":"rejected","reason":reason})
-            }
-            Self::Reverse => {
+                Ok(json!({"before":r,"status":"rejected","reason":reason}))
+            }),
+            Self::Reverse => Box::pin(async move {
                 let (payment, reversal) = p
                     .prepare_payment_reversal(
                         c,
@@ -877,9 +893,11 @@ impl Write {
                         &reversal,
                     )
                     .await?;
-                json!({"before":payment,"posting":entry,"effect":"Restore the allocated bills from the reversal date"})
-            }
-            Self::SetAlreadyPaid => {
+                Ok(
+                    json!({"before":payment,"posting":entry,"effect":"Restore the allocated bills from the reversal date"}),
+                )
+            }),
+            Self::SetAlreadyPaid => Box::pin(async move {
                 let already_paid = v["already_paid"]
                     .as_bool()
                     .ok_or_else(|| invalid("already_paid", "is required"))?;
@@ -892,10 +910,9 @@ impl Write {
                         already_paid,
                     )
                     .await?;
-                json!({"before": r, "already_paid": already_paid})
-            }
-        };
-        Ok(json!({"company_id":company,"changes":changes}))
+                Ok(json!({"before": r, "already_paid": already_paid}))
+            }),
+        }
     }
 }
 
@@ -1070,22 +1087,22 @@ impl WriteHandler for Write {
             let company = company(s, v).map_err(|e| error(e, self.array()))?;
             let p = owner().map_err(|e| error(e, self.array()))?;
             // review locks NOWAIT before the concrete facade joins the write.
-            let mut review = self
-                .review(tx.sql(), s, v)
+            let mut review = on_heap(|| self.review(tx.sql(), s, v))
                 .await
                 .map_err(|e| error(e, self.array()))?;
-            let attachment_previews = if matches!(self, Self::Bill)
-                && bill_attachments::has_attachments(v)
-            {
-                let doc_date = date(v, "document_date").map_err(|e| error(e, self.array()))?;
-                let files = bill_attachments::parse(v)?;
-                let previews =
-                    bill_attachments::preview(p, tx.sql(), s, company, doc_date, v, &files).await?;
-                review["changes"]["attachments"] = json!(previews);
-                previews
-            } else {
-                Vec::new()
-            };
+            let attachment_previews =
+                if matches!(self, Self::Bill) && bill_attachments::has_attachments(v) {
+                    let doc_date = date(v, "document_date").map_err(|e| error(e, self.array()))?;
+                    let files = bill_attachments::parse(v)?;
+                    let previews = on_heap(|| {
+                        bill_attachments::preview(p, tx.sql(), s, company, doc_date, v, &files)
+                    })
+                    .await?;
+                    review["changes"]["attachments"] = json!(previews);
+                    previews
+                } else {
+                    Vec::new()
+                };
             let fenced_input = if matches!(self, Self::Bill) {
                 bill_attachments::fence_input(v)
             } else {
@@ -1098,139 +1115,100 @@ impl WriteHandler for Write {
             )
             .await?;
             let mut not_posted = None;
+            // One handler runs every write, so each arm keeps its own on the heap.
             let result: Result<Value> = async {
                 Ok(match self {
                     Self::VendorCreate | Self::VendorUpdate => {
-                        let input = vendor_input(
-                            tx.sql(),
-                            s,
-                            company,
-                            v,
-                            matches!(self, Self::VendorUpdate),
-                        )
-                        .await?;
-                        json!(
-                            p.save_vendor_on(tx, s, company, v["vendor_id"].as_i64(), &input)
-                                .await?
-                        )
+                        let update = matches!(self, Self::VendorUpdate);
+                        let input =
+                            on_heap(|| vendor_input(tx.sql(), s, company, v, update)).await?;
+                        let id = v["vendor_id"].as_i64();
+                        json!(on_heap(|| p.save_vendor_on(tx, s, company, id, &input)).await?)
                     }
-                    Self::Settings => json!(
-                        p.put_settings_on(
-                            tx,
-                            s,
-                            company,
-                            &settings_input(tx.sql(), s, company, v).await?
-                        )
-                        .await?
-                    ),
+                    Self::Settings => {
+                        let input = on_heap(|| settings_input(tx.sql(), s, company, v)).await?;
+                        json!(on_heap(|| p.put_settings_on(tx, s, company, &input)).await?)
+                    }
                     Self::BankAccountPut => {
-                        let input = bank_account_input(tx.sql(), s, company, v).await?;
+                        let input = on_heap(|| bank_account_input(tx.sql(), s, company, v)).await?;
                         json!(
-                            p.put_payment_bank_account_on(tx, s, company, &input)
+                            on_heap(|| p.put_payment_bank_account_on(tx, s, company, &input))
                                 .await?
                         )
                     }
                     Self::TaxCreate | Self::TaxUpdate => {
-                        let input =
-                            tax_input(tx.sql(), s, company, v, matches!(self, Self::TaxUpdate))
-                                .await?;
-                        json!(
-                            p.save_tax_on(
-                                tx,
-                                s,
-                                company,
-                                v["tax_code_id"].as_i64(),
-                                v["code"].as_str(),
-                                &input
-                            )
-                            .await?
-                        )
+                        let update = matches!(self, Self::TaxUpdate);
+                        let input = on_heap(|| tax_input(tx.sql(), s, company, v, update)).await?;
+                        let id = v["tax_code_id"].as_i64();
+                        let code = v["code"].as_str();
+                        json!(on_heap(|| p.save_tax_on(tx, s, company, id, code, &input)).await?)
                     }
                     Self::Bill | Self::Note => {
                         let bill = v["bill_id"].as_i64();
                         let input =
-                            resolve_document_input(p, tx.sql(), s, company, bill, v).await?;
+                            on_heap(|| resolve_document_input(p, tx.sql(), s, company, bill, v))
+                                .await?;
                         json!(
-                            p.create_document_on(tx, s, company, bill, &input, None)
+                            on_heap(|| p.create_document_on(tx, s, company, bill, &input, None))
                                 .await?
                         )
                     }
                     Self::Replace => {
                         let input =
-                            resolve_document_input(p, tx.sql(), s, company, None, v).await?;
-                        json!(
-                            p.replace_draft_on(tx, s, company, id(v, "document_id")?, &input)
-                                .await?
-                        )
+                            on_heap(|| resolve_document_input(p, tx.sql(), s, company, None, v))
+                                .await?;
+                        let id = id(v, "document_id")?;
+                        json!(on_heap(|| p.replace_draft_on(tx, s, company, id, &input)).await?)
                     }
                     Self::Approve => {
-                        let (document, why) = p
-                            .approve_document_on(tx, s, company, id(v, "document_id")?)
-                            .await?;
+                        let id = id(v, "document_id")?;
+                        let (document, why) =
+                            on_heap(|| p.approve_document_on(tx, s, company, id)).await?;
                         not_posted = why;
                         json!(document)
                     }
-                    Self::Post => json!(
-                        p.post_document_on(tx, s, company, id(v, "document_id")?)
-                            .await?
-                    ),
-                    Self::Void => json!(
-                        p.void_document_on(
-                            tx,
-                            s,
-                            company,
-                            id(v, "document_id")?,
-                            text(v, "void_reason")?
-                        )
-                        .await?
-                    ),
-                    Self::Submit => {
-                        let input = resolve_payment_input(p, tx.sql(), s, company, v).await?;
-                        json!(p.submit_payment_on(tx, s, company, &input).await?)
+                    Self::Post => {
+                        let id = id(v, "document_id")?;
+                        json!(on_heap(|| p.post_document_on(tx, s, company, id)).await?)
                     }
-                    Self::Pay => json!(
-                        p.approve_payment_on(
-                            tx,
-                            s,
-                            company,
-                            id(v, "request_id")?,
-                            opt(v, "override_reason")
+                    Self::Void => {
+                        let id = id(v, "document_id")?;
+                        let reason = text(v, "void_reason")?;
+                        json!(on_heap(|| p.void_document_on(tx, s, company, id, reason)).await?)
+                    }
+                    Self::Submit => {
+                        let input =
+                            on_heap(|| resolve_payment_input(p, tx.sql(), s, company, v)).await?;
+                        json!(on_heap(|| p.submit_payment_on(tx, s, company, &input)).await?)
+                    }
+                    Self::Pay => {
+                        let id = id(v, "request_id")?;
+                        let reason = opt(v, "override_reason");
+                        json!(on_heap(|| p.approve_payment_on(tx, s, company, id, reason)).await?)
+                    }
+                    Self::Reject => {
+                        let id = id(v, "request_id")?;
+                        let reason = text(v, "reason")?;
+                        json!(on_heap(|| p.reject_payment_on(tx, s, company, id, reason)).await?)
+                    }
+                    Self::Reverse => {
+                        let id = id(v, "payment_id")?;
+                        let day = date(v, "payment_date")?;
+                        let note = opt(v, "description");
+                        json!(
+                            on_heap(|| p.reverse_payment_on(tx, s, company, id, day, note)).await?
                         )
-                        .await?
-                    ),
-                    Self::Reject => json!(
-                        p.reject_payment_on(
-                            tx,
-                            s,
-                            company,
-                            id(v, "request_id")?,
-                            text(v, "reason")?
+                    }
+                    Self::SetAlreadyPaid => {
+                        let id = id(v, "request_id")?;
+                        let paid = v["already_paid"]
+                            .as_bool()
+                            .ok_or_else(|| invalid("already_paid", "is required"))?;
+                        json!(
+                            on_heap(|| p.set_payment_already_paid_on(tx, s, company, id, paid))
+                                .await?
                         )
-                        .await?
-                    ),
-                    Self::Reverse => json!(
-                        p.reverse_payment_on(
-                            tx,
-                            s,
-                            company,
-                            id(v, "payment_id")?,
-                            date(v, "payment_date")?,
-                            opt(v, "description")
-                        )
-                        .await?
-                    ),
-                    Self::SetAlreadyPaid => json!(
-                        p.set_payment_already_paid_on(
-                            tx,
-                            s,
-                            company,
-                            id(v, "request_id")?,
-                            v["already_paid"]
-                                .as_bool()
-                                .ok_or_else(|| invalid("already_paid", "is required"))?,
-                        )
-                        .await?
-                    ),
+                    }
                 })
             }
             .await;
@@ -1242,15 +1220,17 @@ impl WriteHandler for Write {
             ) {
                 let id = record["id"].as_i64().ok_or(Error::Internal)?;
                 if matches!(self, Self::Bill) && !attachment_previews.is_empty() {
-                    attached_records = bill_attachments::attach_on(
-                        p,
-                        tx,
-                        s,
-                        company,
-                        id,
-                        &attachment_previews,
-                        prepared,
-                    )
+                    attached_records = on_heap(|| {
+                        bill_attachments::attach_on(
+                            p,
+                            tx,
+                            s,
+                            company,
+                            id,
+                            &attachment_previews,
+                            prepared,
+                        )
+                    })
                     .await?;
                 }
                 record = document_value(

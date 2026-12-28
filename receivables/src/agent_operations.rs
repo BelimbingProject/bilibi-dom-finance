@@ -8,7 +8,7 @@ use bilibi_agent_api::{
     Channels, CreatedRecord, Definitions, Guide, Handler, Operation, OperationClient,
     OperationFuture, ReadHandler, WriteHandler, DEFINITIONS,
 };
-use bilibi_finance_ledger::ListRequest;
+use bilibi_finance_ledger::{on_heap, ListRequest};
 use bilibi_module_registry::{Contribution, Provenance, RegistryError};
 use schemas::{
     aging, codes, configure, contact_search, customer, customer_create, customer_update, customers,
@@ -18,7 +18,10 @@ use schemas::{
     target, tax_create, tax_update, write_off_decide, write_off_reverse, write_off_submit,
 };
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, sync::OnceLock};
+use std::{collections::BTreeMap, future::Future, pin::Pin, sync::OnceLock};
+
+/// A review's changes, and the prepared issue when the action issues.
+type Changes = (Value, Option<posting::PreparedIssue>);
 
 static OWNER: OnceLock<Arc<Receivables>> = OnceLock::new();
 pub(super) fn bind(owner: Arc<Receivables>) -> bilibi_module_registry::Result<()> {
@@ -200,21 +203,45 @@ impl Write {
         client: &dyn OperationClient,
         scope: &Scope,
         input: &Value,
-    ) -> Result<(Value, Option<posting::PreparedIssue>)> {
+    ) -> Result<Changes> {
         let service = OWNER.get().ok_or(Error::Internal)?;
         let company = company(scope, input)?;
         service
             .join(client, scope, company, self.capability())
             .await?;
-        let mut prepared_issue = None;
-        let changes = match self {
-            Self::SendInvoice => service.review_mail(client, scope, company, input).await?,
-            Self::BadDebt(action) => {
-                service
-                    .review_write_off(client, scope, company, action, input)
-                    .await?
-            }
-            Self::Configure | Self::Code(_, _) => {
+        let (changes, prepared_issue) =
+            self.changes(service, client, scope, company, input).await?;
+        let mut review = json!({"company_id":company,"summary":self.summary(),"changes":changes});
+        decimal_text(&mut review);
+        Ok((review, prepared_issue))
+    }
+    /// What each action would change, with the issue it prepared. Picking the
+    /// action here and not in an `async fn` leaves its caller polling that one
+    /// action, without stack room for all the others.
+    fn changes<'a>(
+        self,
+        service: &'a Receivables,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        company: i64,
+        input: &'a Value,
+    ) -> Pin<Box<dyn Future<Output = Result<Changes>> + Send + 'a>> {
+        match self {
+            Self::SendInvoice => Box::pin(async move {
+                Ok((
+                    service.review_mail(client, scope, company, input).await?,
+                    None,
+                ))
+            }),
+            Self::BadDebt(action) => Box::pin(async move {
+                Ok((
+                    service
+                        .review_write_off(client, scope, company, action, input)
+                        .await?,
+                    None,
+                ))
+            }),
+            Self::Configure | Self::Code(_, _) => Box::pin(async move {
                 let p = match self {
                     Self::Configure => service.prepare_setup(client, scope, company, input).await?,
                     Self::Code(table, field) => {
@@ -235,9 +262,9 @@ impl Write {
                 if !p.default_series.is_empty() {
                     review["default_series"] = json!(p.default_series);
                 }
-                review
-            }
-            Self::Draft(update) => {
+                Ok((review, None))
+            }),
+            Self::Draft(update) => Box::pin(async move {
                 let p = service
                     .prepare_draft(
                         client,
@@ -247,14 +274,20 @@ impl Write {
                         input,
                     )
                     .await?;
-                json!({"before":p.before,"after":p.after,"replacement_lines_and_tax":p.replacement,"facts":p.facts})
-            }
-            Self::Discard => {
+                Ok((
+                    json!({"before":p.before,"after":p.after,"replacement_lines_and_tax":p.replacement,"facts":p.facts}),
+                    None,
+                ))
+            }),
+            Self::Discard => Box::pin(async move {
                 let document = id(input, "document_id")?;
                 documents::draft(client, scope.tenant(), company, document).await?;
-                json!({"before":documents::read(client,scope.tenant(),company,document).await?,"status":"discarded"})
-            }
-            Self::Issue => {
+                Ok((
+                    json!({"before":documents::read(client,scope.tenant(),company,document).await?,"status":"discarded"}),
+                    None,
+                ))
+            }),
+            Self::Issue => Box::pin(async move {
                 let p = service
                     .prepare_issue(client, scope, company, id(input, "document_id")?, input)
                     .await?;
@@ -263,10 +296,9 @@ impl Write {
                     .preview_post_entry_on(client, scope, company, &p.entry, &p.options)
                     .await?;
                 let changes = json!({"after":p.after,"facts":p.facts,"posting":posting});
-                prepared_issue = Some(p);
-                changes
-            }
-            Self::Payment => {
+                Ok((changes, Some(p)))
+            }),
+            Self::Payment => Box::pin(async move {
                 let p = service
                     .prepare_payment(client, scope, company, input)
                     .await?;
@@ -274,9 +306,12 @@ impl Write {
                     .ledger
                     .preview_post_entry_on(client, scope, company, &p.entry, &p.options)
                     .await?;
-                json!({"after":p.after,"allocations":p.allocations,"facts":p.facts,"posting":posting})
-            }
-            Self::Reverse => {
+                Ok((
+                    json!({"after":p.after,"allocations":p.allocations,"facts":p.facts,"posting":posting}),
+                    None,
+                ))
+            }),
+            Self::Reverse => Box::pin(async move {
                 let p = service
                     .prepare_reversal(client, scope, company, id(input, "payment_id")?, input)
                     .await?;
@@ -295,12 +330,9 @@ impl Write {
                 if !p.fiscal_notes.is_empty() {
                     changes["fiscal_notes"] = json!(p.fiscal_notes);
                 }
-                changes
-            }
-        };
-        let mut review = json!({"company_id":company,"summary":self.summary(),"changes":changes});
-        decimal_text(&mut review);
-        Ok((review, prepared_issue))
+                Ok((changes, None))
+            }),
+        }
     }
 }
 
@@ -463,8 +495,7 @@ impl WriteHandler for Write {
         Box::pin(async move {
             let service = owner()?;
             let company = company(scope, input).map_err(|e| self.error(e))?;
-            let (review, prepared_issue) = self
-                .review(tx.sql(), scope, input)
+            let (review, prepared_issue) = on_heap(|| self.review(tx.sql(), scope, input))
                 .await
                 .map_err(|e| self.error(e))?;
             fence(
@@ -473,29 +504,30 @@ impl WriteHandler for Write {
                 true,
             )
             .await?;
+            // One handler runs every write, so each arm keeps its own on the heap.
             let record: Result<Value> = async {
                 Ok(match *self {
                     Self::BadDebt(action) => json!(
-                        service
-                            .write_off_on(tx, scope, company, action, input)
-                            .await?
+                        on_heap(|| service.write_off_on(tx, scope, company, action, input)).await?
                     ),
-                    Self::SendInvoice => service.queue_mail_on(tx, scope, company, input).await?,
+                    Self::SendInvoice => {
+                        on_heap(|| service.queue_mail_on(tx, scope, company, input)).await?
+                    }
                     Self::Configure => {
-                        json!(service.configure_on(tx, scope, company, input).await?)
+                        json!(on_heap(|| service.configure_on(tx, scope, company, input)).await?)
                     }
                     Self::Code(table, field) => {
                         let id = field.map(|f| id(input, f)).transpose()?;
                         if table.name == CUSTOMERS.name {
                             json!(
-                                service
-                                    .save_customer_on(tx, scope, company, id, input)
+                                on_heap(|| service.save_customer_on(tx, scope, company, id, input))
                                     .await?
                             )
                         } else {
-                            let row = service
-                                .save_code_on(tx, scope, company, table, id, input)
-                                .await?;
+                            let row = on_heap(|| {
+                                service.save_code_on(tx, scope, company, table, id, input)
+                            })
+                            .await?;
                             if table.name == TAX.name {
                                 json!(store::decode::<TaxCode>(row)?)
                             } else {
@@ -504,46 +536,38 @@ impl WriteHandler for Write {
                         }
                     }
                     Self::Draft(update) => {
-                        let document = service
-                            .save_draft_on(
-                                tx,
-                                scope,
-                                company,
-                                update.then(|| id(input, "document_id")).transpose()?,
-                                input,
-                            )
-                            .await?;
+                        let id = update.then(|| id(input, "document_id")).transpose()?;
+                        let document =
+                            on_heap(|| service.save_draft_on(tx, scope, company, id, input))
+                                .await?;
                         if !update {
-                            service
-                                .publish_invoice_draft(tx, company, &document)
+                            on_heap(|| service.publish_invoice_draft(tx, company, &document))
                                 .await?;
                         }
                         json!(document)
                     }
-                    Self::Discard => json!(
-                        service
-                            .discard_draft_on(tx, scope, company, id(input, "document_id")?)
-                            .await?
-                    ),
-                    Self::Issue => json!(
-                        service
-                            .issue_prepared_on(
-                                tx,
-                                scope,
-                                company,
-                                id(input, "document_id")?,
-                                prepared_issue.ok_or(Error::Internal)?
-                            )
-                            .await?
-                    ),
-                    Self::Payment => {
-                        json!(service.record_payment_on(tx, scope, company, input).await?)
+                    Self::Discard => {
+                        let id = id(input, "document_id")?;
+                        json!(on_heap(|| service.discard_draft_on(tx, scope, company, id)).await?)
                     }
-                    Self::Reverse => json!(
-                        service
-                            .reverse_payment_on(tx, scope, company, id(input, "payment_id")?, input)
-                            .await?
+                    Self::Issue => {
+                        let id = id(input, "document_id")?;
+                        let issue = prepared_issue.ok_or(Error::Internal)?;
+                        json!(
+                            on_heap(|| service.issue_prepared_on(tx, scope, company, id, issue))
+                                .await?
+                        )
+                    }
+                    Self::Payment => json!(
+                        on_heap(|| service.record_payment_on(tx, scope, company, input)).await?
                     ),
+                    Self::Reverse => {
+                        let id = id(input, "payment_id")?;
+                        json!(
+                            on_heap(|| service.reverse_payment_on(tx, scope, company, id, input))
+                                .await?
+                        )
+                    }
                 })
             }
             .await;
