@@ -16,6 +16,7 @@ use bilibi_finance_walkthrough_fixture::{
     without_step_up, COMPANY, FISCAL_YEAR_START, PASSWORD,
 };
 use bilibi_tenancy::Scope;
+use bilibi_user::{AccountError, AccountField};
 use bilibi_web::App;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -276,6 +277,56 @@ async fn partners(db: &mut Db, app: &App, maker: &Scope) -> Outcome<()> {
     Ok(())
 }
 
+/// A Tenant Admin keeps accounts that hold only an ordinary sales job in
+/// order, and leaves one that also holds Finance to a Tenant Owner.
+async fn ordinary_accounts(db: &mut Db, app: &App) -> Outcome<()> {
+    let services = &app.services;
+    const TARGET: i64 = 3;
+    replace_role(db, services, 2, "finance", "tenant_admin").await?;
+    replace_role(db, services, TARGET, "clerk", bilibi_finance_receivables::SALES_WORKFLOW).await?;
+    let helper = sign_in(db, services, 1, 2).await?;
+    let owner = sign_in(db, services, 1, 4).await?;
+    for (job, name) in [
+        (bilibi_finance_receivables::SALES_WORKFLOW, "Sales workflow person"),
+        (bilibi_company::SALES_ROLE, "Sales person"),
+    ] {
+        if job == bilibi_company::SALES_ROLE {
+            replace_role(
+                db,
+                services,
+                TARGET,
+                bilibi_finance_receivables::SALES_WORKFLOW,
+                job,
+            )
+            .await?;
+        }
+        let account = app.user.account(db, &helper, TARGET).await?;
+        let renamed = app
+            .user
+            .update_account(db, &helper, TARGET, account.version, AccountField::Name, name)
+            .await?;
+        assert_eq!(renamed.name, name);
+        println!("PASS A Tenant Admin renames an account that holds {job}");
+    }
+    assign(db, services, TARGET, "finance", true).await?;
+    let account = app.user.account(db, &helper, TARGET).await?;
+    assert!(matches!(
+        app.user
+            .update_account(db, &helper, TARGET, account.version, AccountField::Name, "Not allowed")
+            .await,
+        Err(AccountError::Outranked)
+    ));
+    let account = app.user.account(db, &owner, TARGET).await?;
+    app.user
+        .update_account(db, &owner, TARGET, account.version, AccountField::Name, "Sales and Finance")
+        .await?;
+    println!("PASS A Tenant Admin cannot rename an account that also holds Finance; a Tenant Owner can");
+    assign(db, services, TARGET, "finance", false).await?;
+    replace_role(db, services, TARGET, bilibi_company::SALES_ROLE, "clerk").await?;
+    replace_role(db, services, 2, "tenant_admin", "finance").await?;
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Outcome<()> {
     bilibi_base::link();
@@ -456,5 +507,6 @@ async fn main() -> Outcome<()> {
     println!(
         "PASS Finance set up a supplier and posted a bill and payment with independent approval"
     );
+    ordinary_accounts(db, &app).await?;
     Ok(())
 }
