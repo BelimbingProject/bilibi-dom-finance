@@ -5,10 +5,11 @@
 //!
 //! A date a person reads goes through [`display`] or [`display_text`]. A
 //! date a form input, an address or a contract carries stays `YYYY-MM-DD`:
-//! the shared date input reads that and shows what it understood.
-use bilibi_datetime::{DisplayContext, Format, Precision};
+//! the shared date input reads that and shows what it understood. A print
+//! layout has a language of its own, so a date printed through one comes from
+//! `CompiledPrint::date` and `CompiledPrint::utc` instead.
+use bilibi_datetime::DisplayContext;
 use jiff::civil::Date;
-use jiff::Timestamp;
 
 /// A calendar date as pages show it: "6 Nov 2026". It takes the date or a
 /// reference to it, because an Askama template hands its fields by reference.
@@ -26,15 +27,6 @@ pub fn display_text(text: &str) -> String {
         .filter(|_| text.len() == 10 || matches!(text.as_bytes().get(10), Some(b'T' | b' ')));
     day.and_then(|day| day.parse::<Date>().ok())
         .map_or_else(|| text.to_owned(), display)
-}
-
-/// An instant on a printed document, which has no reader to take a zone
-/// from: "6 Nov 2026, 09:13 UTC". A page shows an instant through its
-/// display context (`instant` in each module's pages), never this.
-pub fn display_utc(at: Timestamp) -> String {
-    DisplayContext::anonymous()
-        .render(at, Format::DateTime, Precision::Minute)
-        .utc
 }
 
 const MONTHS: [&str; 12] = [

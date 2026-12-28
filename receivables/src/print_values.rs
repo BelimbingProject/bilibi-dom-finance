@@ -39,7 +39,7 @@ pub(super) struct Balance {
 }
 
 impl Balance {
-    fn display(&self, currency: &str, malay: bool) -> String {
+    fn display(&self, compiled: &CompiledPrint<'_>, currency: &str, malay: bool) -> String {
         let labels = if malay {
             ["Setakat", "Dibayar", "Pelarasan", "Baki tertunggak"]
         } else {
@@ -48,7 +48,7 @@ impl Balance {
         format!(
             "{} {}\n{}: {currency} {}\n{}: {currency} {}\n{}: {currency} {}",
             labels[0],
-            self.on,
+            compiled.date(self.on),
             labels[1],
             self.paid.display(self.units),
             labels[2],
@@ -178,7 +178,7 @@ pub(super) fn render(
         })
         .collect();
     let rows: Vec<PrintFacts<'_>> = rows.iter().map(|row| row.as_slice()).collect();
-    let balance = balance.map(|balance| balance.display(currency, malay));
+    let balance = balance.map(|balance| balance.display(compiled, currency, malay));
     let mut facts = vec![
         (
             "number",

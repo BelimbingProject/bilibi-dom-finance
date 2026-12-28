@@ -20,6 +20,9 @@ use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
+#[path = "../print_dates.rs"]
+mod print_dates;
+
 struct Authority(Arc<Authentication>);
 impl PlanAuthority for Authority {
     fn verify<'a>(
@@ -1359,6 +1362,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tie3.tied_out,
         "opening invoice + cash discount must tie out"
     );
+
+    let books = print_dates::Books {
+        ar: &ar,
+        admin: &admin,
+        manager: &manager,
+        customer: customer.id,
+        invoices: inv_series.id,
+        credit_notes: cn_series.id,
+    };
+    print_dates::prove(db, services, books).await?;
 
     // 8. Archived company refusals.
     db.get()
