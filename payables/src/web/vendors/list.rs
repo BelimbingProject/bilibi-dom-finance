@@ -437,7 +437,7 @@ impl Vendors {
             // relationship needs the person.
             Some(true) => Html::EMPTY,
             None => Html::text("No access to company relationships"),
-            Some(false) if self.can_manage => Self::button(
+            Some(false) if self.can_manage && self.may_record => Self::button(
                 &format!("vendor-{}-relationship", v.id),
                 "record_vendor_relationship",
                 "Record as supplier",

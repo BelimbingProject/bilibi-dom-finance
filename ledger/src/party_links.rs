@@ -1,6 +1,6 @@
 //! Core party facts and creation shared by Finance customers and suppliers.
 //! Mirrors Bilimbi Finance's party seam, with Core Company/Person as owners.
-use crate::{FieldError, LedgerError, Result};
+use crate::{FieldError, LedgerError, PartnerRight, Result};
 use bilibi_agent_api::OperationClient;
 use bilibi_database::{Error, MutationTransaction};
 use bilibi_party::PersonInput;
@@ -594,6 +594,39 @@ impl<'a> PartyLinks<'a> {
         })
     }
 
+    /// Whether this person may record `source`'s new customer or supplier. A
+    /// party that already has the relationship needs none of this.
+    pub async fn authorize_new_relationship(
+        &self,
+        client: &dyn OperationClient,
+        scope: &Scope,
+        source: i64,
+        role_code: &str,
+    ) -> Result<()> {
+        if let Some(right) = PartnerRight::for_role(role_code) {
+            if !right.held(client, scope).await? {
+                return Err(invalid("base", right.refusal()));
+            }
+        }
+        self.parties
+            .organisation_target(
+                client,
+                scope,
+                OrganisationId::new(source).map_err(|_| Error::Invalid)?,
+                bilibi_company::UPDATE,
+            )
+            .await
+            .map(|_| ())
+            .map_err(|e| match e {
+                // The right is held, so only the workplace can be wrong.
+                Error::Forbidden => invalid(
+                    "base",
+                    "Switch to this company in the top bar, then record the relationship.",
+                ),
+                other => other.into(),
+            })
+    }
+
     /// Core creation and the Finance record share the audited transaction.
     pub async fn compose_target(
         &self,
@@ -676,21 +709,8 @@ impl<'a> PartyLinks<'a> {
             if role.retired() {
                 return Err(invalid("base", "the relationship role is retired"));
             }
-            self.parties
-                .organisation_target(
-                    client,
-                    scope,
-                    OrganisationId::new(source).map_err(|_| Error::Invalid)?,
-                    bilibi_company::UPDATE,
-                )
-                .await
-                .map_err(|e| match e {
-                    Error::Forbidden => invalid(
-                        "base",
-                        "needs Companies update permission to record the relationship",
-                    ),
-                    other => other.into(),
-                })?;
+            self.authorize_new_relationship(client, scope, source, role_code)
+                .await?;
         }
         Ok(json!({"role":role,"current":current,"will_assign":current.is_none()}))
     }

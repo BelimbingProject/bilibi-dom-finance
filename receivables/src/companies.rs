@@ -300,6 +300,13 @@ impl Receivables {
         source: i64,
         attrs: &Value,
     ) -> Result<Target> {
+        // A new company or person has no relationship yet, so name the role to
+        // ask for before Core reviews the creation.
+        if !attrs["new_company"].is_null() || !attrs["new_person"].is_null() {
+            PartyLinks::new(&self.parties)
+                .authorize_new_relationship(client, scope, source, "customer")
+                .await?;
+        }
         let target = PartyLinks::new(&self.parties)
             .prepare_target(&self.records, client, scope, source, attrs)
             .await?;
@@ -318,7 +325,8 @@ impl Receivables {
             if role.retired() {
                 return Err(invalid("base", "the customer relationship role is retired"));
             }
-            self.authorize_on(client, scope, source, bilibi_company::UPDATE)
+            PartyLinks::new(&self.parties)
+                .authorize_new_relationship(client, scope, source, "customer")
                 .await?;
         }
         Ok(Target {

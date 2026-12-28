@@ -114,6 +114,7 @@ async fn main() -> Outcome<()> {
 
     let manager = sign_in(db, services, 1, 1).await?;
     let admin = sign_in(db, services, 1, 4).await?;
+    bilibi_finance_walkthrough_fixture::give_desk(db, 1, 3, COMPANY).await?;
     let foreign = sign_in(db, services, 2, 5).await?;
 
     let storage_dir = std::env::var("FINANCE_UI_STORAGE").unwrap_or_else(|_| {

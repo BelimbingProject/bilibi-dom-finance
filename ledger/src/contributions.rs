@@ -115,10 +115,11 @@ inventory::submit! { Contribution::new(VOCABULARY, "finance/ledger", provenance!
         },
         // Finance can be the only role on an invitation. The shared approval
         // inbox and the customer and supplier picker check their own keys.
+        // Adding a new customer or supplier is Sales or Supply chain.
         RoleDefinition::extension("finance", &[
             "workflow.approvals.view",
-            bilibi_company::LIST, bilibi_company::VIEW, bilibi_company::CREATE, bilibi_company::UPDATE,
-            bilibi_person::LIST, bilibi_person::VIEW, bilibi_person::CREATE,
+            bilibi_company::LIST, bilibi_company::VIEW,
+            bilibi_person::LIST, bilibi_person::VIEW,
         ]),
         RoleDefinition::extension("tenant_admin", &[MANAGE_DUTY_SEPARATION, "workflow.approvals.view"]),
         RoleDefinition {

@@ -2,6 +2,7 @@
 //! their immutable submissions, final decisions, posting and correction.
 use super::*;
 use bilibi_module_registry::{Contribution, Provenance, RegistryError};
+use bilibi_tenancy::Authentication;
 use bilibi_workflow::{
     ApprovalAccess, ApprovalAdapter, ApprovalCase, ApprovalDecisionAction, ApprovalFact,
     ApprovalFactKind, ApprovalIdentities, ApprovalMode, ApprovalOutcome, ApprovalPolicy,
@@ -12,6 +13,7 @@ use std::{collections::BTreeMap, sync::OnceLock};
 use tokio_postgres::Transaction;
 
 static ENGINE: OnceLock<Arc<Engine>> = OnceLock::new();
+static AUTHENTICATION: OnceLock<Arc<Authentication>> = OnceLock::new();
 const SUBJECT: &str = "finance.ledger.journal";
 pub(crate) const CASE: &str = "finance.ledger.manual_journal";
 const ACTION: &str = "finance.ledger.journal.decide";
@@ -22,7 +24,13 @@ pub(crate) fn engine() -> Result<&'static Engine> {
         .map(Arc::as_ref)
         .ok_or(LedgerError::Failed(Error::Internal))
 }
-pub(crate) fn bind(engine: Arc<Engine>) -> bilibi_module_registry::Result<()> {
+pub(crate) fn bind(
+    engine: Arc<Engine>,
+    authentication: Arc<Authentication>,
+) -> bilibi_module_registry::Result<()> {
+    AUTHENTICATION
+        .set(authentication)
+        .map_err(|_| RegistryError::Service("duplicate journal approval binding".into()))?;
     engine.bind_approval_case(MODULE, CASE, Arc::new(Owner))?;
     contracts::bind(engine.clone())?;
     ENGINE
@@ -131,6 +139,29 @@ fn refusal(error: Error) -> LedgerError {
         Error::Refused(message)=>LedgerError::ApprovalRefused(message),
         error=>LedgerError::Failed(error),
     }
+}
+/// Whether another account works in `company` now and may read its ledger: the
+/// same desk, role and company proof (`authorize_work_target`) it meets when it
+/// opens the journal, without logging a decision for a person who did not act.
+async fn works_in(
+    sql: &Transaction<'_>,
+    scope: &Scope,
+    company: i64,
+    account: i64,
+) -> bilibi_database::Result<bool> {
+    let authentication = AUTHENTICATION.get().ok_or(Error::Internal)?;
+    let other = match authentication
+        .authenticate(sql, scope.tenant(), account, String::new())
+        .await
+    {
+        Ok(other) => other,
+        Err(Error::Unauthorized | Error::Forbidden | Error::NotFound) => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    Ok(bilibi_company::work_companies(sql, &other, &[VIEW])
+        .await?
+        .iter()
+        .any(|workplace| workplace.id.get() == company))
 }
 async fn journal_company(
     sql: &Transaction<'_>,
@@ -351,15 +382,9 @@ impl ApprovalAdapter for Owner {
         scope: &'a Scope,
         company: i64,
         account: i64,
-        identity: &'a bilibi_tenancy::AccountIdentity,
+        _: &'a bilibi_tenancy::AccountIdentity,
     ) -> OwnerFuture<'a, bool> {
-        Box::pin(async move {
-            Ok(identity.organisation.is_some_and(|c| c.get() == company)
-                || bilibi_authz::effective_capabilities_of(sql, scope, account)
-                    .await?
-                    .allowed
-                    .contains("admin.company.tenant-wide.manage"))
-        })
+        Box::pin(works_in(sql, scope, company, account))
     }
     fn candidate<'a>(
         &'a self,
@@ -368,17 +393,11 @@ impl ApprovalAdapter for Owner {
         subject: &'a Subject,
         company: i64,
         account: i64,
-        identity: &'a bilibi_tenancy::AccountIdentity,
+        _: &'a bilibi_tenancy::AccountIdentity,
     ) -> OwnerFuture<'a, bool> {
         Box::pin(async move {
             Ok(subject.facts["company"].as_i64() == Some(company)
-                && bilibi_authz::effective_capabilities_of(sql, scope, account)
-                    .await?
-                    .allowed
-                    .contains(VIEW)
-                && self
-                    .cover_candidate(sql, scope, company, account, identity)
-                    .await?)
+                && works_in(sql, scope, company, account).await?)
         })
     }
     fn maintenance<'a>(

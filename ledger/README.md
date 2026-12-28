@@ -236,17 +236,19 @@ Twelve keys, verbatim from Bilimbi, and three port additions (`.templates.manage
 
 Give **Finance** (`finance`) to the people who keep the books. Staff alone no longer grants any Finance permissions. People handles filing and following a personal claim. Posting an approved claim to the ledger requires Finance permissions.
 
-The ledger defines Finance. Each other module adds its accounting permissions with `RoleDefinition::extension("finance", …)`. The role includes the shared approval inbox, access to list, read and create companies and contacts, company updates to record customer and supplier relationships, and billing address reads. It excludes exchange rate management, e-invoice settings and changes to separation of duties. Approval rules still decide who can approve a particular transaction.
+The ledger defines Finance. Each other module adds its accounting permissions with `RoleDefinition::extension("finance", …)`. The role includes the shared approval inbox, access to list and read companies and contacts, and billing address reads. It adds a customer or supplier that Companies already records. To add a new one, a person also needs the built-in **Sales** role (customers) or **Supply chain** role (suppliers); [Core Company](https://github.com/BelimbingProject/bilibi/blob/main/apps/core/company/README.md#capabilities-and-reach) defines both. It excludes exchange rate management, e-invoice settings and changes to separation of duties. Approval rules still decide who can approve a particular transaction.
 
 On upgrade, check who relied on Staff for accounting. Run `bilibi-web seed-production` or `bilibi-web authz-reconcile`, then assign Finance to those people before they resume work. Nobody receives Finance automatically. Reconciliation removes accounting permissions from the stored Staff role and preserves its members, custom roles, direct grants and direct denies. If a tenant already uses the name **Finance** or the code `finance`, reconciliation reports the conflict and skips the new role in that tenant. Staff still loses its accounting permissions. Keep the existing role and its grants intact. Resolve the conflict with the tenant owner and rerun reconciliation before assigning the built-in role.
 
 Delivery invoices, counter sales, returns and inventory postings run under their own workers. Opening an invoice or retrying a held delivery by hand requires the person's own permissions. Use Sales workflow for customer and draft work only. Assign the appropriate accounting permissions for issue, posting or settlement.
 
-Run `cargo run -p bilibi-finance-walkthrough-fixture --bin finance-role` on a fresh disposable database to check the upgrade, page access, period controls, journal approval, bills and payments.
+Run `cargo run -p bilibi-finance-walkthrough-fixture --bin finance-role` on a fresh disposable database to check the upgrade, page access, customer and supplier rights, period controls, journal approval, bills and payments.
 
 ### Approval controls
 
 Tenant Owner and Tenant Admin hold `finance.ledger.duty-separation.manage`. Tenant Admin also gets `workflow.approvals.view`, so it opens **Approval rules** and publishes the Manual journals rules there. It gets no ledger read access: the Book page and the setting's history need `finance.ledger.view` from a Finance role as well, and without one a Tenant Admin sets separation of duties through `finance.ledger.duty_separation.set`, which answers only the setting. Writes using this capability also require work access to the target company.
+
+A journal goes to approvers who work in its company: they have a desk there, or All desks, and hold ledger view and journal approval. The same rule decides who can cover for an approver on leave.
 
 Review any custom roles, copies of Staff and direct grants that hold `finance.ledger.duty-separation.manage`. Books, saved separation settings, approval rules and pending journals do not change.
 
@@ -587,11 +589,11 @@ The bounded imports still have explicit follow-ups for [broader asset estimates 
 
 ## Shared party controls
 
-Use `PartyLinks` (`src/party_links.rs`) to read Core Company and Person codes and permitted facts on the caller's connection, validate Base Records references, and compose creation with a customer or supplier relationship. Finance owns terms, accounts and availability; Core owns the immutable code and identity. A Finance party is always linked at creation and that link cannot change.
+Use `PartyLinks` (`src/party_links.rs`) to read Core Company and Person codes and permitted facts on the caller's connection, validate Base Records references, and compose creation with a customer or supplier relationship. Finance owns terms, accounts and availability; Core owns the immutable code and identity. A Finance party is always linked at creation and that link cannot change. A party without the relationship needs **Edit customers** or **Edit vendors** (or tenant-wide company management) to record it. Ask `PartnerRight` (`src/partner_rights.rs`) for that decision and its wording in a page or a review; Core proves it again when it writes the relationship.
 
 Masked Core Person contacts are withheld in Finance summaries and marked restricted. A document that requires contacts refuses to freeze either a masked or withheld value; a partial display value is never an authentic document fact. The disposable `party-code` walkthrough covers masked email and phone independently, then issuing the same draft with both visible.
 
-Use `MultiPartyChooser` and `PartyPickerContext` (`src/party_picker.rs`) for both Add customers and Add suppliers. One searchable multi-select finds Companies and People by name or Core code. It displays the fixed code, disables already linked parties, and offers creation of either kind. `PartyChooser::submit_composed` calls the owning Finance operation, which accepts `record_kind` with `record_id`, `new_company`, or `new_person`. Core creation, duplicate review for Companies, the relationship and Finance record share one transaction. Each selected row commits through that contract and retains its own refusal. No page creates a Core party first and links it in a second write.
+Use `MultiPartyChooser` and `PartyPickerContext` (`src/party_picker.rs`) for both Add customers and Add suppliers. One searchable multi-select finds Companies and People by name or Core code. It displays the fixed code, disables already linked parties, and offers creation of either kind. `PartyPickerContext::may_record` reads the right when a dialog opens, and `MultiPartyChooser::may_record` then offers no creation and names the role to ask for. `PartyChooser::submit_composed` calls the owning Finance operation, which accepts `record_kind` with `record_id`, `new_company`, or `new_person`. Core creation, duplicate review for Companies, the relationship and Finance record share one transaction. Each selected row commits through that contract and retains its own refusal. No page creates a Core party first and links it in a second write.
 
 ### Shared journal approval proof
 

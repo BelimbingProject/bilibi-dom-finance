@@ -6,16 +6,18 @@ mod page;
 use bilibi_authz::grants::{Direct, Grants};
 use bilibi_database::Db;
 use bilibi_finance_ledger::{
-    JournalStatus, Ledger, LedgerError, Money, NewEntry, NewLine, PeriodStatus, PostOptions,
-    MANAGE_DUTY_SEPARATION, MANAGE_EXCHANGE_RATES, POST_ENTRIES, VIEW,
+    JournalStatus, Ledger, LedgerError, Money, NewEntry, NewLine, PartnerRight, PeriodStatus,
+    PostOptions, MANAGE_DUTY_SEPARATION, MANAGE_EXCHANGE_RATES, POST_ENTRIES, VIEW,
 };
 use bilibi_finance_payables::{Payables, PayablesError, Settings, SettingsInput};
 use bilibi_finance_walkthrough_fixture::{
-    adopter_setup::approval_grants::replace_role, install, install_platform, payments, sign_in,
-    vendors, without_step_up, COMPANY, FISCAL_YEAR_START, PASSWORD,
+    adopter_setup::approval_grants::{assign, replace_role},
+    commit_write_operation, give_desk, install, install_platform, payments, sign_in, vendors,
+    without_step_up, COMPANY, FISCAL_YEAR_START, PASSWORD,
 };
 use bilibi_tenancy::Scope;
 use bilibi_web::App;
+use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
@@ -177,6 +179,103 @@ async fn pages(db: &mut Db, app: &App, addr: &str) -> Outcome<()> {
     Ok(())
 }
 
+/// Finance adds a customer or supplier that Companies already records. A new
+/// one is Sales or Supply chain, and the refusal names that role.
+async fn partners(db: &mut Db, app: &App, maker: &Scope) -> Outcome<()> {
+    let services = &app.services;
+    let core = services.get::<bilibi_company::CompanyService>(bilibi_company::SERVICE)?;
+    let admin = sign_in(db, services, 1, 4).await?;
+    for (key, right, role, code) in [
+        (
+            "finance.receivables.customer.create",
+            PartnerRight::CUSTOMER,
+            bilibi_company::SALES_ROLE,
+            "customer",
+        ),
+        (
+            "finance.payables.vendor.create",
+            PartnerRight::SUPPLIER,
+            bilibi_company::SUPPLY_CHAIN_ROLE,
+            "vendor",
+        ),
+    ] {
+        let created = core
+            .create_company(
+                db,
+                &admin,
+                &bilibi_company::NewCompany {
+                    name: format!("Recorded {code}"),
+                    status: Some("active".into()),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        let bilibi_company::CreateOutcome::Created(known) = created else {
+            return Err("fixture company refused".into());
+        };
+        let input = |party: Value| {
+            let mut input = json!({"company_id":COMPANY,"payment_terms_days":0});
+            if key.ends_with("vendor.create") {
+                input["active"] = json!(true);
+            }
+            for (field, value) in party.as_object().unwrap() {
+                input[field] = value.clone();
+            }
+            input
+        };
+        let existing = input(json!({"record_kind":"company","record_id":known.id}));
+        let new = input(json!({"new_company":{"name":format!("New {code}")}}));
+        for attempt in [&existing, &new] {
+            let refused = commit_write_operation(db, services, maker, key, attempt)
+                .await
+                .expect_err("Finance alone records no new relationship");
+            let Some(bilibi_agent_api::Error::InvalidInput(fields)) =
+                refused.downcast_ref::<bilibi_agent_api::Error>()
+            else {
+                return Err(format!("{key}: {refused:?}").into());
+            };
+            assert_eq!(fields["base"], [right.refusal()]);
+        }
+        // Sales or Supply chain records the relationship; Finance then adds it.
+        let relation = db
+            .get()
+            .await?
+            .query_one(
+                "SELECT id FROM company_relationship_roles WHERE tenant_id=1 AND code=$1",
+                &[&code],
+            )
+            .await?
+            .get::<_, i64>(0);
+        commit_write_operation(
+            db,
+            services,
+            &admin,
+            "core.company.relationship.assign",
+            &json!({"source_organisation_id":COMPANY,"target_kind":"organisation","target_id":known.id,"role_id":relation}),
+        )
+        .await?;
+        commit_write_operation(db, services, maker, key, &existing).await?;
+        assign(db, services, maker.user(), role, true).await?;
+        commit_write_operation(db, services, maker, key, &new).await?;
+        println!("PASS Finance adds a recorded {code}; a new one needs the {role} role");
+        // Sales alone also adds a customer in Finance.
+        if role == bilibi_company::SALES_ROLE {
+            replace_role(db, services, 3, "clerk", role).await?;
+            give_desk(db, 1, 3, COMPANY).await?;
+            let sales = sign_in(db, services, 1, 3).await?;
+            let own = input(json!({"new_company":{"name":"Sales found this one"}}));
+            commit_write_operation(db, services, &sales, key, &own).await?;
+            replace_role(db, services, 3, role, "clerk").await?;
+            println!("PASS Sales alone adds a new customer in Finance");
+        }
+        // The rest of the walkthrough adds a supplier.
+        if role == bilibi_company::SALES_ROLE {
+            assign(db, services, maker.user(), role, false).await?;
+        }
+    }
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Outcome<()> {
     bilibi_base::link();
@@ -307,6 +406,7 @@ async fn main() -> Outcome<()> {
         Err(PayablesError::Unauthorized)
     ));
     p.put_settings(db, &maker, COMPANY, &settings).await?;
+    partners(db, &app, &maker).await?;
     let vendor = vendors::vendor(db, services, &maker, COMPANY, "SUP-1", "Stationery").await?;
     let input = payments::bill_input(vendor, "SUP-100", account("5000"), amount);
     assert!(matches!(

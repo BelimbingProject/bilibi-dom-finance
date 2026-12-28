@@ -260,6 +260,7 @@ async fn main() -> Outcome<()> {
     );
 
     // Partial chart edge case on Company 2: adding only an asset account switches operation to account.create.
+    bilibi_finance_walkthrough_fixture::give_desk(db, 1, 4, SECOND_COMPANY).await?;
     let admin = sign_in(db, &app.services, 1, 4).await?;
     ledger
         .open_book(

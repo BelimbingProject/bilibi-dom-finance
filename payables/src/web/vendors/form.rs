@@ -43,12 +43,12 @@ impl Vendors {
             }
             input["after_id"] = found["next_after_id"].clone();
         }
+        let context = self.context();
+        self.may_record = context.may_record(db, s).await?;
         self.create = Some(Create {
-            chooser: MultiPartyChooser::new("vendor-new", FORM).existing(
-                "Already a supplier",
-                "View supplier",
-                existing,
-            ),
+            chooser: MultiPartyChooser::new("vendor-new", FORM)
+                .may_record(&context, self.may_record)
+                .existing("Already a supplier", "View supplier", existing),
             values: HashMap::new(),
             errors: PartyErrors::default(),
         });

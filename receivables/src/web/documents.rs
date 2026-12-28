@@ -139,6 +139,9 @@ pub(super) struct Documents {
     can_add: bool,
     /// Whether this person may add a customer from the invoice dialog.
     can_add_customer: bool,
+    /// The person may keep customers but not record a new one, so the customer
+    /// field names the role to ask for instead of offering Create.
+    needs_customer_right: bool,
     can_receive: bool,
     can_write_off: bool,
     can_issue: bool,
@@ -207,6 +210,7 @@ impl Documents {
             total: 0,
             can_add: false,
             can_add_customer: false,
+            needs_customer_right: false,
             can_receive: false,
             can_write_off: false,
             can_issue: false,
@@ -308,7 +312,10 @@ impl Documents {
             .ok()
             .and_then(|summary| serde_json::from_value(summary).ok());
         self.can_add = self.pages.allowed(db, scope, MANAGE_DOCUMENTS).await?;
-        self.can_add_customer = self.pages.allowed(db, scope, MANAGE_CUSTOMERS).await?;
+        let keeps_customers = self.pages.allowed(db, scope, MANAGE_CUSTOMERS).await?;
+        let may_record = self.pages.party_picker().may_record(db, scope).await?;
+        self.can_add_customer = keeps_customers && may_record;
+        self.needs_customer_right = keeps_customers && !may_record;
         self.can_receive = self.pages.allowed(db, scope, POST_PAYMENTS).await?;
         self.can_write_off = self
             .pages

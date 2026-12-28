@@ -53,6 +53,8 @@ pub(super) struct Customer {
     payments: Vec<Payment>,
     cash_discount_terms: Vec<CashDiscountTerm>,
     can_edit: bool,
+    /// Whether a new customer relationship may be recorded in Companies.
+    may_record: bool,
     can_invoice: bool,
     can_receive: bool,
     can_contra: bool,
@@ -76,6 +78,7 @@ impl Customer {
             payments: vec![],
             cash_discount_terms: vec![],
             can_edit: false,
+            may_record: false,
             can_invoice: false,
             can_receive: false,
             can_contra: false,
@@ -138,6 +141,7 @@ impl Customer {
             Err(error) => return Err(error),
         };
         self.can_edit = self.pages.allowed(db, scope, MANAGE_CUSTOMERS).await?;
+        self.may_record = self.pages.party_picker().may_record(db, scope).await?;
         self.can_invoice = self.pages.allowed(db, scope, MANAGE_DOCUMENTS).await?;
         self.can_receive = self.pages.allowed(db, scope, POST_PAYMENTS).await?;
         self.figures = self.pages.figures(db, scope).await;
@@ -385,7 +389,7 @@ impl Customer {
                     "Not recorded as a customer of {} in Companies.",
                     self.company_name
                 ));
-                if self.can_edit {
+                if self.can_edit && self.may_record {
                     html.push(&render(Button {
                         id: "receivables-customer-record-relationship",
                         button_type: "button",
@@ -706,7 +710,10 @@ impl Customer {
                             ),
                             Err(reason) => (
                                 StatusKind::Error,
-                                format!("The customer relationship was not recorded: {reason}."),
+                                format!(
+                                    "The customer relationship was not recorded. {}",
+                                    bilibi_ui::error_sentence("", &reason)
+                                ),
                             ),
                         };
                         self.flash.set(kind, message);

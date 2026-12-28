@@ -62,6 +62,8 @@ pub(super) struct Vendors {
     list: ListState,
     columns: ListColumns,
     can_manage: bool,
+    /// Whether a new supplier relationship may be recorded in Companies.
+    may_record: bool,
     create: Option<Create>,
     notice: Option<(StatusKind, String)>,
     company_name: String,
@@ -114,6 +116,7 @@ impl Vendors {
             )
             .map_err(|_| Error::Internal)?,
             can_manage: false,
+            may_record: false,
             create: None,
             notice: None,
             company_name: String::new(),
@@ -134,6 +137,7 @@ impl Vendors {
     /// changed (`show`) or nothing.
     pub(super) async fn reload(&mut self, db: &mut bilibi_database::Db, s: &Scope) -> Result<()> {
         self.can_manage = self.pages.allowed(db, s, MANAGE_SETTINGS).await?;
+        self.may_record = self.context().may_record(db, s).await?;
         self.read_for = company(s);
         let Some(company) = self.read_for else {
             self.rows.clear();
