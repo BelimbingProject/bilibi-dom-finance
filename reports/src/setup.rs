@@ -557,7 +557,7 @@ impl Reports {
                     true,
                     "/finance/payables/setup",
                     SetupState::NotSetUp,
-                    "Choose the payable control account before recording a bill.",
+                    "Choose the payable control account before approving a bill.",
                 ),
                 Err(state) => area(
                     "payables",
@@ -729,7 +729,7 @@ impl Reports {
             ) {
                 Ok(Some(_)) => area(
                     "payroll",
-                    "Payroll postings",
+                    "Payroll settings",
                     true,
                     "/finance/payroll/setup",
                     SetupState::SetUp,
@@ -737,7 +737,7 @@ impl Reports {
                 ),
                 Ok(None) => area(
                     "payroll",
-                    "Payroll postings",
+                    "Payroll settings",
                     true,
                     "/finance/payroll/setup",
                     SetupState::NotSetUp,
@@ -745,7 +745,7 @@ impl Reports {
                 ),
                 Err(state) => area(
                     "payroll",
-                    "Payroll postings",
+                    "Payroll settings",
                     true,
                     "/finance/payroll/setup",
                     state,

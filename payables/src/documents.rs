@@ -29,7 +29,7 @@ pub enum NotPosted {
 /// holds what is owed, so a company without Payables setup refuses the approval
 /// before anything is saved: an approved bill that can never post has no way
 /// back. The New bill dialog lists the same step (`web/bill_form/setup.rs`).
-pub(crate) const SETUP_FIRST: &str = "Payables is not set up yet, so this bill cannot be approved or posted. Open Payables setup and choose the account that holds what you owe suppliers, then approve it again. Nothing was changed.";
+pub(crate) const SETUP_FIRST: &str = "Payables is not set up yet, so this bill cannot be approved or posted. Open Payables settings and choose the account that holds what you owe suppliers, then approve it again. Nothing was changed.";
 
 /// Refuses an approval, as the field `base`, while the company has no Payables
 /// setup. Read on the approval's own connection, ahead of every write.
