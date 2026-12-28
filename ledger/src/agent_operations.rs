@@ -1302,7 +1302,10 @@ impl ReadHandler for Read {
             let limit = input["page_size"].as_u64().unwrap_or(100).min(100) as usize;
             let result = match self {
                 Self::OpeningProgress => {
-                    json!({"opening": opening::progress(client, scope, company).await.map_err(invalid)?})
+                    json!({
+                        "opening": opening::progress(client, scope, company).await.map_err(invalid)?,
+                        "has_posted_entries": opening::has_posted_entries(client, tenant, company).await?
+                    })
                 }
                 Self::Book => {
                     let book = books::find(client, tenant, company).await?;
@@ -1615,7 +1618,7 @@ fn opening_input(input: &Value) -> Result<OpeningBalances> {
 inventory::submit! { Contribution::new(DEFINITIONS,"finance/ledger.operations",Provenance { module:MODULE,source:file!(),line:line!() }, &Definitions {
     operations:&[
         Operation {key:"finance.ledger.book.get",title:"Read the book",summary:"Read currency, its name and standard decimal places, minor units and bookkeeping controls; book is null before opening.",keywords:&[],capability:VIEW,input:target_schema,output,handler:Handler::Read(&Read::Book),channels:Channels::Every,step_up:&[]},
-        Operation {key:"finance.ledger.opening_balances.get",title:"Read opening-balance progress",summary:"Read the latest opening submission, its approval status, posted entry and reversal. opening is null before submission; this does not measure a complete accounting conversion.",keywords:&["conversion"],capability:VIEW,input:target_schema,output,handler:Handler::Read(&Read::OpeningProgress),channels:Channels::Every,step_up:&[]},
+        Operation {key:"finance.ledger.opening_balances.get",title:"Read opening-balance progress",summary:"Read whether the book has posted entries and the latest opening submission, its approval status, posted entry and reversal. opening is null before submission; this does not measure a complete accounting conversion.",keywords:&["conversion"],capability:VIEW,input:target_schema,output,handler:Handler::Read(&Read::OpeningProgress),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.ledger.book.currencies",title:"Choose the book's currency",summary:"Currencies a book may open in (every current ISO 4217 currency, with its places and whether the tenant has used it; used ones first) matching a code or name, and the proposal: the company's base currency, else the tenant's. Opening the book marks its currency used. reference is unavailable when the list was never installed (a code is accepted unchecked).",keywords:&[],capability:VIEW,input:currencies_schema,output,handler:Handler::Read(&Read::Currencies),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.ledger.journal.get",title:"Read a journal",summary:"Read lines, submission, decision, any linked approval request, posted entry identifier and whether it is the opening journal.",keywords:&[],capability:VIEW,input:journal_schema,output,handler:Handler::Read(&Read::Journal),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.ledger.journal.submission",title:"Check journal submission rule",summary:"Read whether new manual and opening journals in this company require approval or post directly.",keywords:&[],capability:VIEW,input:target_schema,output,handler:Handler::Read(&Read::JournalSubmission),channels:Channels::Every,step_up:&[]},

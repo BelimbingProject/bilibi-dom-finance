@@ -228,7 +228,7 @@ impl Journals {
                                 .pages
                                 .read(db, scope, "finance.ledger.opening_balances.get", json!({}))
                                 .await?;
-                            if !matches!(opening, Read::Found(ref value) if matches!(value["opening"]["status"].as_str(), Some("approved" | "posted")))
+                            if matches!(opening, Read::Found(ref value) if value["has_posted_entries"] == false)
                             {
                                 actions.push(&render(Button {
                                     id: "ledger-opening-new",

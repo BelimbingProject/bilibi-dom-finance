@@ -52,6 +52,12 @@ enum Stage {
 }
 
 #[derive(serde::Deserialize)]
+struct BookProgress {
+    opening: Option<Progress>,
+    has_posted_entries: bool,
+}
+
+#[derive(serde::Deserialize)]
 struct Progress {
     journal_id: i64,
     journal_number: i64,
@@ -161,14 +167,14 @@ impl Opening {
         &self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
-    ) -> Result<std::result::Result<Option<Progress>, Read>> {
+    ) -> Result<std::result::Result<BookProgress, Read>> {
         Ok(
             match self
                 .pages
                 .read(db, scope, "finance.ledger.opening_balances.get", json!({}))
                 .await?
             {
-                Read::Found(value) => Ok(view::parse(value["opening"].clone())),
+                Read::Found(value) => Ok(view::parse(value).ok_or(Error::Internal)?),
                 other => Err(other),
             },
         )
@@ -237,13 +243,39 @@ impl Opening {
                             "opening balances",
                             &refused,
                         )?),
-                        Ok(progress) => {
+                        Ok(BookProgress {
+                            opening,
+                            has_posted_entries: true,
+                        }) if self.stage(opening.as_ref(), None, scope.user()) == Stage::Open => {
+                            let journals = render(Button {
+                                id: "opening-journals",
+                                href: super::journals::INDEX,
+                                variant: ButtonVariant::Primary,
+                                body: Html::text("Go to Journals"),
+                                ..Button::default()
+                            })?;
+                            body.push(&render(
+                                EmptyState::missing(
+                                    "This book already has posted entries",
+                                    "Use a journal to adjust the balances.",
+                                )
+                                .id("opening-has-entries")
+                                .action(journals),
+                            )?);
+                        }
+                        Ok(BookProgress {
+                            opening: progress,
+                            has_posted_entries,
+                        }) => {
                             let journal = match &progress {
                                 Some(p) => self.journal(db, scope, p.journal_id).await?,
                                 None => None,
                             };
-                            let stage =
-                                self.stage(progress.as_ref(), journal.as_ref(), scope.user());
+                            let stage = self.stage(
+                                progress.as_ref(),
+                                journal.as_ref().filter(|_| !has_posted_entries),
+                                scope.user(),
+                            );
                             if self.correct.is_some() && stage != Stage::Correcting {
                                 self.correct = None;
                                 self.flash.error("Only the person who submitted the opening journal can correct it, and only while it waits for approval.");
@@ -260,7 +292,10 @@ impl Opening {
                             };
                             if let (Stage::Waiting, Some(p), Some(j)) = (stage, &progress, &journal)
                             {
-                                if can_submit && j.submitted_by_user_id == scope.user() {
+                                if !has_posted_entries
+                                    && can_submit
+                                    && j.submitted_by_user_id == scope.user()
+                                {
                                     actions.push(&render(Button {
                                         id: "opening-correct",
                                         href: &format!("{PATH}?correct={}", p.journal_id),
