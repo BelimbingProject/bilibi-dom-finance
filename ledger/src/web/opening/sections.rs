@@ -36,15 +36,15 @@ impl Opening {
         let (title, description) = match stage {
             Stage::Correcting if requires_approval => (
                 "Correct the account balances",
-                "Withdraws your waiting journal and sends this correction for approval.",
+                "This withdraws the pending journal and sends the correction for approval.",
             ),
             Stage::Correcting => (
                 "Correct the account balances",
-                "Withdraws your waiting journal and posts this correction in its place.",
+                "This withdraws the pending journal and posts the correction.",
             ),
             Stage::Open if editable => (
                 "Account balances",
-                "Each account's balance on the day before the conversion date, from the closing trial balance of the system you used before. Type them in or paste them from a spreadsheet.",
+                "Enter or paste the closing trial balance for the day before the conversion date.",
             ),
             Stage::Open => (
                 "Account balances",
