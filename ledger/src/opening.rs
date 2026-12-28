@@ -36,6 +36,20 @@ pub struct OpeningImport {
     pub accounts: i64,
 }
 
+pub(crate) async fn has_posted_entries(
+    client: &dyn OperationClient,
+    tenant: i64,
+    company: i64,
+) -> bilibi_database::Result<bool> {
+    Ok(client
+        .query_opt(
+            "SELECT id FROM finance_ledger_entries WHERE tenant_id=$1 AND company_id=$2 LIMIT 1",
+            &[&tenant, &company],
+        )
+        .await?
+        .is_some())
+}
+
 pub(crate) async fn progress(
     client: &dyn OperationClient,
     scope: &Scope,
@@ -459,8 +473,11 @@ pub(crate) async fn prepare_shaped(
             &[&tenant, &company]).await?.is_some() {
             return Err(refused("source_reference", "the book already has an opening journal; approve it, withdraw or reject it and submit again, or correct it by submitting with the journal it replaces"));
         }
-        if client.query_opt("SELECT id FROM finance_ledger_entries WHERE tenant_id=$1 AND company_id=$2 LIMIT 1", &[&tenant, &company]).await?.is_some() {
-            return Err(refused("conversion_date", "opening balances require a book without posted entries"));
+        if has_posted_entries(client, tenant, company).await? {
+            return Err(refused(
+                "conversion_date",
+                "opening balances require a book without posted entries",
+            ));
         }
         entries::validate(
             client,

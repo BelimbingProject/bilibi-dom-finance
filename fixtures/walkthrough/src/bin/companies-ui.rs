@@ -370,6 +370,15 @@ async fn prove_setup(
         "Company-only accountant and another tenant refused company 1 chart, conversion progress and setup; same chart codes remain separate records"
     );
     if ledger.opening_progress(db, &manager, 1).await?.is_none() {
+        let before = registry
+            .read(
+                db,
+                &manager,
+                "finance.ledger.opening_balances.get",
+                &json!({"company_id":1}),
+            )
+            .await?;
+        assert_eq!(before["result"]["has_posted_entries"], false);
         let opening = |overview: bilibi_finance_reports::SetupOverview| {
             overview
                 .areas
@@ -455,6 +464,7 @@ async fn prove_setup(
                 &json!({"company_id":1}),
             )
             .await?;
+        assert_eq!(read["result"]["has_posted_entries"], true);
         assert_eq!(read["result"]["opening"]["journal_id"], progress.journal_id);
         assert_eq!(read["result"]["opening"]["status"], "approved");
         assert_eq!(progress.status, JournalStatus::Approved);
