@@ -312,8 +312,8 @@ async fn main() -> Outcome<()> {
     );
 
     // 3b. A draft can be recorded, but approving it before Payables is set up
-    // is refused before anything is saved, through the facade every door
-    // shares; the bill page says what is missing and where before the press.
+    // is refused before anything is saved; the bill page says what is missing
+    // and where, and withholds Approve until setup is complete.
     for capability in [
         "finance.payables.documents.create",
         "finance.payables.documents.approve",
@@ -388,15 +388,10 @@ async fn main() -> Outcome<()> {
     says(&html, "Payables is not set up yet");
     says(&html, "href=\"/finance/payables/setup\"");
     says(&html, "Open Payables setup");
-    let kept = payables
-        .get_document(db, &manager, COMPANY, draft.id)
-        .await?;
-    assert_eq!(
-        kept.status, "draft",
-        "the refused approval left the draft as it was"
+    not_says(&html, "payables-bill-approve");
+    println!(
+        "PASS: a draft bill page says Payables setup is missing, links to it, and withholds Approve"
     );
-    assert!(kept.approved_by_user_id.is_none());
-    println!("PASS: a draft bill page says Payables setup is missing and links to it (the Approve press itself needs a browser session)");
 
     match payables
         .approve_document(db, &manager, COMPANY, draft.id)
@@ -413,14 +408,16 @@ async fn main() -> Outcome<()> {
     let kept = payables
         .get_document(db, &manager, COMPANY, draft.id)
         .await?;
-    assert_eq!(kept.status, "draft");
-    println!(
-        "PASS: the facade (and so the operation) refuses the same approval before saving anything"
+    assert_eq!(
+        kept.status, "draft",
+        "the refused approval left the draft as it was"
     );
+    assert!(kept.approved_by_user_id.is_none());
+    println!("PASS: the facade refuses approving the draft before setup and leaves it unchanged");
 
     // `serve` keeps this company as it stands now (a draft bill, Payables not
-    // set up) behind the real app, to press Approve in a browser. Accounts:
-    // manager@example.test, admin@example.test, viewer@example.test.
+    // set up) behind the real app, to inspect the bill page in a browser.
+    // Accounts: manager@example.test, admin@example.test, viewer@example.test.
     if std::env::args().nth(1).as_deref() == Some("serve") {
         let listener = tokio::net::TcpListener::bind(
             std::env::var("BIND_ADDR").unwrap_or_else(|_| "127.0.0.1:4316".into()),
@@ -451,6 +448,20 @@ async fn main() -> Outcome<()> {
             },
         )
         .await?;
+    let body = state
+        .update(LiveRequest {
+            db,
+            scope: &manager,
+            credential: "",
+            input: LiveInput::Refresh,
+        })
+        .await?;
+    let html = body.html.to_string();
+    not_says(&html, "payables-bill-setup");
+    says(&html, "payables-bill-approve");
+    println!(
+        "PASS: after Payables setup the draft bill page drops the setup note and offers Approve"
+    );
     let html = dialog(db, &pages, &manager).await?;
     says(&html, "payables-record-vendor");
     not_says(&html, "payables-record-heads-up");

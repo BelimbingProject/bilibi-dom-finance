@@ -159,12 +159,12 @@ impl Bill {
         summary.push(&render(AttachmentsSlot)?);
 
         let mut parts = Vec::new();
-        // Approving is refused until Payables is set up; say so, and where,
-        // before the person presses Approve.
+        let mut needs_setup = false;
         if let (true, Some(company)) = (d.status == "draft" && can.approve, company(scope)) {
             let can_settings = self.pages.holds(db, scope, MANAGE_SETTINGS).await?;
             if let Some(step) = payables_step(&self.pages, db, scope, company, can_settings).await?
             {
+                needs_setup = true;
                 parts.push(heads_up("payables-bill-setup", &[step])?);
             }
         }
@@ -199,7 +199,7 @@ impl Bill {
             title: self.heading(d),
             subtitle: self.subtitle(d),
             title_actions,
-            actions: self.header_actions(d, &can, back)?,
+            actions: self.header_actions(d, &can, needs_setup, back)?,
             parts,
             dialog,
         }
@@ -219,7 +219,13 @@ impl Bill {
 
     /// Back, the local actions, the "Non-local actions" menu, then the one primary verb for this state:
     /// Approve a draft, Post an approved bill, Request payment while it is owed.
-    fn header_actions(&self, d: &Document, can: &Can, back: Html) -> Result<Html> {
+    fn header_actions(
+        &self,
+        d: &Document,
+        can: &Can,
+        needs_setup: bool,
+        back: Html,
+    ) -> Result<Html> {
         let here = format!("{INDEX}/{}", d.id);
         let bill = d.document_type == "bill";
         let mut items = Vec::new();
@@ -237,7 +243,7 @@ impl Bill {
         };
         match d.status.as_str() {
             "draft" => {
-                if can.approve {
+                if can.approve && !needs_setup {
                     primary = Some(event("payables-bill-approve", "approve", "Approve")?);
                 }
                 if can.create && can.approve && bill {
