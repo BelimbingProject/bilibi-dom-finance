@@ -6,6 +6,7 @@
 //! `.debit_note.create` contracts the agent doors call, and leaves approving
 //! and posting to the bill's own page.
 mod orders;
+mod setup;
 mod view;
 
 use super::{bill_accounts, company, format as f, record_id, render, Pages, Written, INDEX};
@@ -19,8 +20,8 @@ use bilibi_database::{Error, Result};
 use bilibi_finance_ledger::{Account, MinorUnits, Money};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    error_sentence, params, AddMore, Alert, Button, ButtonVariant, Choice, Combobox, EmptyState,
-    ErrorSummary, Fact, Facts, Field, Html, InputKind, Modal, ModalWidth, StatusKind,
+    error_sentence, params, AddMore, Alert, Button, ButtonVariant, Choice, Combobox, ErrorSummary,
+    Fact, Facts, Field, Html, InputKind, Modal, ModalWidth, StatusKind,
 };
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
@@ -152,7 +153,9 @@ pub(super) struct BillForm {
     currencies: Vec<super::fx::CurrencyOption>,
     units: Option<MinorUnits>,
     currency: String,
-    unavailable: Option<&'static str>,
+    unavailable: Option<setup::Stop>,
+    /// Setup that stops a bill being approved, not recorded.
+    soon: Vec<setup::Step>,
     dimensions: Vec<DimensionOffer>,
     /// The tax of the bill a debit note takes from.
     bill_taxes: Vec<BillTax>,
@@ -181,6 +184,7 @@ impl BillForm {
             units: None,
             currency: String::new(),
             unavailable: None,
+            soon: Vec::new(),
             dimensions: Vec::new(),
             bill_taxes: Vec::new(),
         })
@@ -215,14 +219,15 @@ impl BillForm {
     ) -> Result<()> {
         self.unavailable = None;
         let Some(company) = company(scope) else {
-            self.unavailable = Some("Choose a company to record documents for.");
+            self.unavailable = Some(setup::Stop::said(
+                "Choose a company to record documents for.",
+            ));
             return Ok(());
         };
-        let book = match self.pages.ledger.get_book(db, scope, company).await {
+        let book = match setup::book(&self.pages, db, scope, company).await? {
             Ok(book) => book,
-            Err(_) => {
-                self.unavailable =
-                    Some("This company's books are not open yet, or you cannot read them.");
+            Err(stop) => {
+                self.unavailable = Some(stop);
                 return Ok(());
             }
         };
@@ -264,7 +269,9 @@ impl BillForm {
             return Ok(());
         }
         if self.note && self.for_bill.is_none() {
-            self.unavailable = Some("A debit note is recorded from a posted bill.");
+            self.unavailable = Some(setup::Stop::said(
+                "A debit note is recorded from a posted bill.",
+            ));
             return Ok(());
         }
         if wanted.is_some() {
@@ -277,11 +284,11 @@ impl BillForm {
                     }
             });
             if !usable {
-                self.unavailable = Some(if self.note {
+                self.unavailable = Some(setup::Stop::said(if self.note {
                     "Only a posted bill can be corrected with a debit note."
                 } else {
                     "That draft can no longer be corrected here."
-                });
+                }));
                 return Ok(());
             }
         }
@@ -295,6 +302,22 @@ impl BillForm {
         }
         if !self.note {
             self.suppliers = self.vendors(db, scope, company).await?;
+        }
+        if wanted.is_none() && !self.note {
+            let (stops, soon) = setup::needed(
+                &self.pages,
+                db,
+                scope,
+                company,
+                self.accounts.is_empty(),
+                self.suppliers.is_empty(),
+            )
+            .await?;
+            if !stops.is_empty() {
+                self.unavailable = Some(setup::Stop::Setup(stops));
+                return Ok(());
+            }
+            self.soon = soon;
         }
         self.start(db, scope).await?;
         if !self.note {
@@ -937,21 +960,19 @@ impl BillForm {
         } else {
             "New bill - draft"
         };
-        let body = match self.unavailable {
-            Some(why) => {
-                let mut empty = EmptyState::missing("Nothing to record here", why);
-                empty.id = "payables-record-unavailable".into();
-                let mut body = render(empty)?;
-                body.push(&f::actions(render(Button {
-                    id: "payables-record-close",
-                    button_type: "button",
-                    event: "cancel_record",
-                    body: Html::text("Close"),
-                    ..Button::default()
-                })?)?);
+        let body = match &self.unavailable {
+            Some(stop) => stop.body(render(Button {
+                id: "payables-record-close",
+                button_type: "button",
+                event: "cancel_record",
+                body: Html::text("Close"),
+                ..Button::default()
+            })?)?,
+            None => {
+                let mut body = setup::heads_up(&self.soon)?;
+                body.push(&Html::raw(self.body()?));
                 body
             }
-            None => Html::raw(self.body()?),
         };
         render(Modal {
             id: "payables-record-modal",
