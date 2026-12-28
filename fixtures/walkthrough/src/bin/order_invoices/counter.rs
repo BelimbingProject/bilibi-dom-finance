@@ -535,7 +535,7 @@ async fn retry_settlement(
     services: &Services,
     admin: &Scope,
 ) -> Result<()> {
-    use bilibi_base::schedule::{Schedule, EXECUTE, MANAGE, PRINCIPAL, TENANT_WORK};
+    use bilibi_base::schedule::{Schedule, EXECUTE, MANAGE, PRINCIPAL};
     let grants = services.get::<Grants>("base/authz.grants")?;
     for key in [MANAGE, EXECUTE] {
         grants
@@ -550,15 +550,10 @@ async fn retry_settlement(
             )
             .await?;
     }
-    for (principal, keys) in [
-        (PRINCIPAL, [EXECUTE, "admin.tenancy.tenant.list"]),
-        ("finance-receivables-order-invoices", [EXECUTE, TENANT_WORK]),
-    ] {
-        for key in keys {
-            grants
-                .set_system(db, admin, principal, key, Some(true))
-                .await?;
-        }
+    for key in [EXECUTE, "admin.tenancy.tenant.list"] {
+        grants
+            .set_system(db, admin, PRINCIPAL, key, Some(true))
+            .await?;
     }
     let schedule = services.get::<Schedule>("base/schedule.store")?;
     schedule

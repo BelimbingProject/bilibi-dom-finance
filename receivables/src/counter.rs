@@ -74,7 +74,7 @@ pub(super) async fn has_document_link(
     document: &crate::Document,
 ) -> Result<bool> {
     Ok(client
-        .query_one(
+        .query_opt(
             "SELECT EXISTS (
                 SELECT 1 FROM finance_receivables_counter_sales c
                 JOIN finance_receivables_sale_invoices i USING (tenant_id, company_id, order_id)
@@ -98,6 +98,7 @@ pub(super) async fn has_document_link(
             ],
         )
         .await?
+        .ok_or(Error::Internal)?
         .get(0))
 }
 
