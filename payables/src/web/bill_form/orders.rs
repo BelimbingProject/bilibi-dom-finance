@@ -287,6 +287,19 @@ impl BillForm {
         self.find_orders(db, scope).await;
     }
 
+    pub(super) fn account_warning(&self, line: &Line) -> String {
+        if !self.note
+            && line
+                .order
+                .as_ref()
+                .is_some_and(|o| o.billing == Billing::ToBill)
+        {
+            self.accounts.expense_warning(&line.account)
+        } else {
+            String::new()
+        }
+    }
+
     /// Adds what was chosen: one order line, or every line of an order that has
     /// received goods to bill (all that is left when nothing is received yet).
     pub(super) async fn pick_order(
@@ -363,6 +376,12 @@ impl BillForm {
                 .unwrap_or_else(|| order.reference());
             if order.quantity_left > Decimal::ZERO {
                 line.quantity = order.quantity_left.normalize().to_string();
+            }
+            if order.billing == Billing::ToBill {
+                if let Some(account) = self.accounts.receipt_default() {
+                    line.account = account.id.to_string();
+                    line.filled_account.clone_from(&line.account);
+                }
             }
             line.order_line = Some(order.order_line_id);
             line.order = Some(order);
