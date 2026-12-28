@@ -218,7 +218,7 @@ impl Bill {
     }
 
     /// Back, the local actions, the "Non-local actions" menu, then the one primary verb for this state:
-    /// Approve a draft, Post an approved bill, Request payment while it is owed.
+    /// Approve a draft (once Payables is set up), Post an approved bill, Request payment while it is owed.
     fn header_actions(
         &self,
         d: &Document,

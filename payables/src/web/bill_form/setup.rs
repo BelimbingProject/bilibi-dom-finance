@@ -198,8 +198,8 @@ fn book_step(company: i64, can: bool) -> Step {
 }
 
 /// What a new bill still needs: the book, the chart and an active supplier
-/// stop it being recorded; the Payables setup only stops it being posted.
-/// Returns `(stops recording, stops posting)`.
+/// stop it being recorded; the Payables setup stops it being approved or
+/// posted. Returns `(stops recording, stops approval and posting)`.
 pub(super) async fn needed(
     pages: &Pages,
     db: &mut Db,

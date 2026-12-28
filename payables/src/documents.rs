@@ -20,8 +20,8 @@ pub enum NotPosted {
     Match,
     /// The approver may not post documents or ledger entries.
     Permission,
-    /// Posting refused it (a closed period, no payable account), in the
-    /// owner's words.
+    /// Posting refused it (a closed period, an account the ledger refuses), in
+    /// the owner's words.
     Refused { message: String },
 }
 /// What approving a bill needs first, in the words a person and an agent both
@@ -659,10 +659,10 @@ impl Payables {
         self.create_document_on(tx, s, company, None, input, Some(old.id))
             .await
     }
-    /// Approves a draft and, in the same write, posts it: one press puts a
-    /// bill in the books. It stays `approved`, as [`NotPosted`] says why, when
-    /// the three-way match would hold it, the approver may not post, or
-    /// posting refuses it; [`Payables::post_document`] is then the next step.
+    /// Approves a draft and posts it in the same write, refusing before saving
+    /// when Payables is not set up. It stays `approved`, as [`NotPosted`] says
+    /// why, when matching would hold it, the approver may not post, or posting
+    /// refuses it; [`Payables::post_document`] is then the next step.
     pub async fn approve_document(
         &self,
         db: &mut Db,
