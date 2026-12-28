@@ -772,7 +772,7 @@ impl Opening {
                 body.push(&render(table)?);
             }
             if review.contract != STAGE {
-                body.push(&render(Alert{id:"conversion-review-reconciliation",kind:StatusKind::Info,body:Html::text("The complete register reconciles exactly to the approved opening account balances. This import records opening state and retains source evidence; it creates no new ledger entry."),..Alert::default()})?);
+                body.push(&render(Alert{id:"conversion-review-reconciliation",kind:StatusKind::Info,body:Html::text("The totals match the opening balances. The import creates no new journal entry."),..Alert::default()})?);
             } else {
                 body.push(&render(Alert{id:"conversion-stage-review",body:Html::text(&format!("Previewed source batch {} of {}, containing {} rows. Committing this batch retains source evidence. It does not create opening records or approve reconciliation.",facts["part"],facts["part_count"],facts["rows"])),..Alert::default()})?);
             }
@@ -825,7 +825,8 @@ impl Opening {
             page = render(Modal {
                 id: "conversion-modal",
                 title: TITLE,
-                description: "Reconcile the source register with approved opening balances.",
+                description:
+                    "Import unpaid bills and unused supplier credits at the conversion date.",
                 cancel_event: "close_opening",
                 width: ModalWidth::Wide,
                 body: page,

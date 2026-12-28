@@ -285,7 +285,10 @@ impl Journals {
                             )
                         },
                     ),
-                    None => ("New manual journal".into(), String::new()),
+                    None => (
+                        "New manual journal".into(),
+                        "Total debits must equal total credits.".into(),
+                    ),
                 };
                 page.push(&render(Modal {
                     id: "ledger-journal-modal",

@@ -389,30 +389,25 @@ async fn main() -> Outcome<()> {
         ("to".into(), "2026-12-31".into()),
     ]);
     let mut register = mount(db, services, &manager, "register", None, &query).await?;
-    let opened = event(
+    let opened = refresh(db, &mut register, &manager).await?;
+    assert_eq!(opened.query["as_of"], "2026-12-31");
+    has(&opened, "assets-as-of");
+    let earlier = event(
         db,
         &mut register,
         &manager,
-        json!({"type":"period_select:assets-report-period","period_filter[period]":"custom"}),
+        json!({"type":"filter","filters[as_of]":"2026-01-31"}),
     )
     .await?;
-    has(&opened, "assets-report-period-range");
-    let invalid = event(
-        db,
-        &mut register,
-        &manager,
-        json!({"type":"period_apply:assets-report-period","range[from]":"2026-02-01","range[to]":"2026-01-01"}),
-    )
-    .await?;
-    has(&invalid, "Start date must be on or before end date.");
+    has(&earlier, "Books and register compared, 31 Jan 2026");
     let applied = event(
         db,
         &mut register,
         &manager,
-        json!({"type":"period_apply:assets-report-period","range[from]":"2026-01-01","range[to]":"2026-12-31"}),
+        json!({"type":"filter","filters[as_of]":"2026-12-31"}),
     )
     .await?;
-    assert_eq!(applied.query["to"], "2026-12-31");
+    assert_eq!(applied.query["as_of"], "2026-12-31");
     has(&applied, "Books and register compared, 31 Dec 2026");
     let mut ids = Vec::new();
     let mut entries = Vec::new();
@@ -741,7 +736,7 @@ async fn main() -> Outcome<()> {
         db,
         &mut pinned,
         &manager,
-        json!({"type":"period_apply:assets-report-period","range[from]":"2026-01-01","range[to]":"2026-12-31"}),
+        json!({"type":"filter","filters[as_of]":"2026-11-30"}),
     )
     .await?;
     assert!(!body.query.contains_key("through_asset_number"));
@@ -755,7 +750,7 @@ async fn main() -> Outcome<()> {
     .await?;
     assert!(body.query.contains_key("through_asset_number"));
     no(&body, "Asset after report pin");
-    println!("NX3: pinned register filters, pages and periods render the canonical snapshot");
+    println!("NX3: pinned register filters, pages and dates render the canonical snapshot");
     let grants = services.get::<Grants>("base/authz.grants")?;
     grants
         .set_direct(

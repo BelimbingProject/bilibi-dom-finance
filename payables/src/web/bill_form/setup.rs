@@ -301,7 +301,7 @@ pub(in crate::web) async fn payables_step(
     }
     Ok(Some(Step {
         id: "payables-record-setup-payables",
-        title: "Payables setup",
+        title: "Payables settings",
         detail: format!(
             "Payables is not set up yet, so a bill cannot be approved or posted to the books. {}",
             if can_settings {
@@ -310,6 +310,6 @@ pub(in crate::web) async fn payables_step(
                 "Ask a person with the Finance role to choose the account that holds what you owe suppliers."
             }
         ),
-        go: can_settings.then(|| ("Open Payables setup", super::super::SETUP.into())),
+        go: can_settings.then(|| ("Open Payables settings", super::super::SETUP.into())),
     }))
 }

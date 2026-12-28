@@ -265,7 +265,7 @@ impl Opening {
                     id: "conversion-boundary",
                     kind: StatusKind::Info,
                     body: Html::text(
-                        "Import invoices and unapplied credits, including partly settled items. Retain source gross and tax facts, map each item to its original control, and review each control separately. No new tax or ledger entry is posted.",
+                        "Include partly paid invoices. Match each item to the original control account. The import posts no new tax or journal entry.",
                     ),
                     ..Alert::default()
                 })?;
@@ -576,7 +576,8 @@ impl Opening {
             page = render(Modal {
                 id: "conversion-modal",
                 title: TITLE,
-                description: "Import the invoices customers had not paid on the conversion date.",
+                description:
+                    "Import unpaid invoices and unused customer credits at the conversion date.",
                 cancel_event: "close_opening",
                 width: ModalWidth::Wide,
                 body: page,

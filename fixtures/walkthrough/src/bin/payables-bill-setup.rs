@@ -387,7 +387,7 @@ async fn main() -> Outcome<()> {
     says(&html, "payables-bill-setup");
     says(&html, "Payables is not set up yet");
     says(&html, "href=\"/finance/payables/setup\"");
-    says(&html, "Open Payables setup");
+    says(&html, "Open Payables settings");
     not_says(&html, "payables-bill-approve");
     println!(
         "PASS: a draft bill page says Payables setup is missing, links to it, and withholds Approve"

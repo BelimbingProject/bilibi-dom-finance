@@ -36,15 +36,15 @@ impl Opening {
         let (title, description) = match stage {
             Stage::Correcting if requires_approval => (
                 "Correct the account balances",
-                "Withdraws your waiting journal and sends this correction for approval.",
+                "This withdraws the pending journal and sends the correction for approval.",
             ),
             Stage::Correcting => (
                 "Correct the account balances",
-                "Withdraws your waiting journal and posts this correction in its place.",
+                "This withdraws the pending journal and posts the correction.",
             ),
             Stage::Open if editable => (
                 "Account balances",
-                "Each account's balance on the day before the conversion date, from the closing trial balance of the system you used before. Type them in or paste them from a spreadsheet.",
+                "Enter or paste the closing trial balance for the day before the conversion date.",
             ),
             Stage::Open => (
                 "Account balances",
@@ -191,7 +191,7 @@ impl Opening {
                 .kind(InputKind::Date)
                 .value(&self.draft.date)
                 .required()
-                .hint("First day recorded in Bilibi (must be in an open month).")
+                .hint("Choose the first day in the new books, in an open month.")
                 .errors(errors("conversion_date"))
                 .wrapper_class("mb-0"),
         )?;
@@ -201,9 +201,7 @@ impl Opening {
                 .label("Name of the report")
                 .value(&self.draft.reference)
                 .required()
-                .hint(
-                    "Where these balances came from, like “SQL Account trial balance 31 Dec 2025”.",
-                )
+                .hint("For example, “Trial balance at 31 Dec 2025”.")
                 .errors(errors("source_reference"))
                 .attr("data-debounce", "400")
                 .wrapper_class("mb-0"),

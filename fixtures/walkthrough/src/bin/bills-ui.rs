@@ -410,8 +410,7 @@ async fn main() -> Outcome<()> {
         "refusal survives refresh and an old success dismissal; matching error dismissal succeeds"
     );
     // NP5: the pages that record, pay, age and set up mount and render for the
-    // people who may use them, and keep their controls from a reader. Writes
-    // need a browser session, so they are tried in the browser.
+    // people who may use them, and keep their controls from a reader.
     for (operation, marker) in [
         ("bills", "id=\"payables-bills-new\""),
         ("payments", "payables-payments-table"),
@@ -441,6 +440,107 @@ async fn main() -> Outcome<()> {
     println!(
         "recording pages: the recorder gets the bill, payment and setup forms; a reader gets none of their controls"
     );
+    if existing.total == 0 {
+        let mut bills = pages
+            .0
+            .mount(PageRequest {
+                db,
+                operation: "bills",
+                scope: Some(&manager),
+                path: &query,
+                query: &query,
+                body: &[],
+                framed: false,
+            })
+            .await?
+            .ok_or(Error::Internal)?;
+        let credential = bilibi_finance_walkthrough_fixture::session_token(&manager);
+        let send = async |db: &mut bilibi_database::Db,
+                          bills: &mut Box<dyn bilibi_ui::page::LiveState<Scope, Error>>,
+                          input: LiveInput<'_>| {
+            bills
+                .update(LiveRequest {
+                    db,
+                    scope: &manager,
+                    credential: &credential,
+                    input,
+                })
+                .await
+        };
+        send(db, &mut bills, LiveInput::Refresh).await?;
+        send(
+            db,
+            &mut bills,
+            LiveInput::Event(&serde_json::json!({"type":"show_record"})),
+        )
+        .await?;
+        let mut next = 0;
+        let bytes = b"%PDF-1.4\nSupplier invoice\n%%EOF";
+        let uploads = bills.uploads().ok_or(Error::Internal)?;
+        let registered = uploads
+            .register(
+                "invoice_file",
+                vec![bilibi_ui::ClientEntry {
+                    client_ref: "invoice".into(),
+                    name: "Paper invoice.pdf".into(),
+                    size: bytes.len() as u64,
+                    content_type: "application/pdf".into(),
+                }],
+                &mut next,
+            )
+            .ok_or(Error::Internal)?;
+        let [bilibi_ui::Registration::Accepted { id, .. }] = registered.as_slice() else {
+            return Err(Error::Invalid.into());
+        };
+        let upload_id = *id;
+        let mut save = serde_json::json!({
+            "type":"save","bill[vendor]":vendor.to_string(),"bill[number]":"Paper-42",
+            "bill[date]":"2026-10-17","bill[line_1_description]":"Paper supplies",
+            "bill[line_1_account]":account("5000")?.to_string(),"bill[line_1_amount]":"1,234.56"
+        });
+        let pending = send(db, &mut bills, LiveInput::Event(&save)).await?;
+        assert!(pending.redirect.is_none() && pending.html.contains("finish uploading"));
+        bills
+            .uploads()
+            .ok_or(Error::Internal)?
+            .append(
+                upload_id,
+                0,
+                bytes,
+                &bilibi_ui::UploadBudget::default(),
+                1024,
+            )
+            .map_err(|_| Error::Invalid)?;
+        save["bill[line_1_amount]"] = "invalid".into();
+        let refused = send(db, &mut bills, LiveInput::Event(&save)).await?;
+        assert!(refused.redirect.is_none() && refused.html.contains("Paper invoice.pdf"));
+        save["bill[line_1_amount]"] = "1,234.56".into();
+        let saved = send(db, &mut bills, LiveInput::Event(&save)).await?;
+        let id = saved
+            .redirect
+            .as_deref()
+            .and_then(|url| url.rsplit('/').next())
+            .ok_or("draft was not saved")?
+            .parse()?;
+        assert_eq!(
+            p.get_document(db, &manager, COMPANY, id).await?.status,
+            "draft"
+        );
+        let files = services.get::<Attachments>(bilibi_finance_attachments::SERVICE)?;
+        let linked = files
+            .list_attachments(db, &manager, COMPANY, DOCUMENT_SOURCE, id)
+            .await?;
+        assert_eq!(linked.len(), 1);
+        assert_eq!(
+            files
+                .read_attachment(db, &manager, COMPANY, linked[0].id)
+                .await?
+                .bytes,
+            bytes
+        );
+        assert!(bills.uploads().is_none());
+        println!("New bill: unfinished upload prevented save, refused amount kept the file, corrected draft retained the exact invoice.");
+    }
     println!(
         "Fixture accounts: manager@example.test (recorder), admin@example.test (independent reviewer), viewer@example.test (read only); the walkthrough fixture's password applies"
     );

@@ -485,23 +485,18 @@ impl Setup {
                             body.push(&self.home(db, scope, company.get()).await?);
                         } else {
                             let summary = match (
-                            result["required_set_up"].as_u64(),
-                            result["required_total"].as_u64(),
-                        ) {
-                            (Some(done), Some(total)) => {
-                                if done == total {
-                                    "Setup is complete.".to_owned()
-                                } else {
-                                    format!(
-                                        "{done} of {total} steps needed to start work are set up."
-                                    )
+                                result["required_set_up"].as_u64(),
+                                result["required_total"].as_u64(),
+                            ) {
+                                (Some(done), Some(total)) => {
+                                    if done == total {
+                                        "Setup is complete.".to_owned()
+                                    } else {
+                                        format!("{done} of {total} steps complete.")
+                                    }
                                 }
-                            }
-                            _ => {
-                                "Some steps cannot be read with your access, so no total is shown."
-                                    .to_owned()
-                            }
-                        };
+                                _ => "Some steps are unavailable.".to_owned(),
+                            };
                             let (optional, required): (Vec<SetupArea>, Vec<SetupArea>) =
                                 areas.into_iter().partition(|a| a.optional);
                             body.push(&self.table(
@@ -516,8 +511,8 @@ impl Setup {
                             )?);
                             body.push(&self.table(
                                 "setup-optional",
-                                "As the company needs them",
-                                "Set these up when the company uses them.",
+                                "Optional steps",
+                                "",
                                 &optional,
                             )?);
                         }

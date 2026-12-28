@@ -471,7 +471,7 @@ impl State {
                 "",
                 "payroll-postings-setup",
                 "/finance/payroll/setup",
-                "Posting accounts",
+                "Payroll settings",
             )
         };
         let mut actions = render(Button {

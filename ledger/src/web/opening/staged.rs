@@ -367,7 +367,7 @@ impl Opening {
                 .kind(InputKind::Date)
                 .value(&date)
                 .required()
-                .hint("First day recorded in Bilibi (same for every batch).")
+                .hint("Use the same conversion date for every batch.")
                 .errors(errors("conversion_date"))
                 .wrapper_class("mb-0"),
         )?);

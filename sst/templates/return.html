@@ -13,7 +13,7 @@
 {% call ui::header(subtitle_html=r.subtitle, title_actions=r.title_actions, actions=r.actions) %}{{ r.title }}{% endcall %}
 <div class="space-y-4">
 {% call ui::card(id="sst-return-facts", inner_class="p-5 sm:p-6", role="region", labelledby="sst-return-facts-heading") %}
-{% call ui::section_heading(id="sst-return-facts-heading", title="Return details", description="Finalising locks these figures, and filing still happens in MySST.") %}{% endcall %}
+{% call ui::section_heading(id="sst-return-facts-heading", title="Return details", description="Finalising locks these figures without filing the return or paying tax through MySST.") %}{% endcall %}
 {{ r.particulars|safe }}
 {{ r.controls|safe }}
 {% endcall %}
