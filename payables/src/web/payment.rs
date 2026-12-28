@@ -625,6 +625,7 @@ impl Request {
         View {
             flash,
             title_actions: status,
+            subtitle: "",
             actions: self.header_actions(r, &title)?,
             layout: DocumentLayout::render(
                 "payables-payment-layout",
@@ -932,6 +933,7 @@ struct View<'a> {
     flash: FlashMap<'a>,
     title_actions: Html,
     title: String,
+    subtitle: &'a str,
     actions: Html,
     layout: Html,
     dialog: Option<Html>,

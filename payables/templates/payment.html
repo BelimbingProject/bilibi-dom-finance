@@ -4,7 +4,7 @@
 {% import "feedback.html" as feedback %}
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
 {% call ui::page(id="payables-payment", variant=bilibi_ui::PageVariant::Detail) %}
-{% call ui::header(title_actions=title_actions, actions=actions) %}{{ title }}{% endcall %}
+{% call ui::header(subtitle=subtitle, title_actions=title_actions, actions=actions) %}{{ title }}{% endcall %}
 {{ layout|safe }}
 {% if let Some(dialog) = dialog %}{{ dialog|safe }}{% endif %}
 {% endcall %}
