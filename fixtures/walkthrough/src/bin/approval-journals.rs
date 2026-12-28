@@ -1,6 +1,8 @@
 //! Real manual-journal approval proof on a fresh disposable database. Pass
 //! --serve to keep the composed app open for the shared waiting list and the
 //! Finance approval exceptions page. No credentials are printed.
+#[path = "approval-journals/desks.rs"]
+mod desks;
 #[path = "approval-journals/optional.rs"]
 mod optional;
 #[path = "approval-journals/unlinked.rs"]
@@ -239,6 +241,7 @@ async fn main() -> Outcome<()> {
         )
         .await?;
     unlinked::prove(db, &ledger, &manager, &reviewer, &journal).await?;
+    desks::prove(db, &app, &ledger, &engine, &reviewer).await?;
     optional::prove(db, &app, &ledger, &engine, &origin).await?;
     let before = pin(db, &ledger, &manager).await?;
     for scope in [&manager, &impersonated, &agent_manager] {

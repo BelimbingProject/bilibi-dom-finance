@@ -1,5 +1,6 @@
 //! One shared Company/Person picker for Add customers and Add suppliers.
 //! Every selection and creation reaches its Finance operation contract.
+use crate::PartnerRight;
 use askama::Template;
 use bilibi_agent_api::{
     page::{Call, PageContracts},
@@ -399,13 +400,23 @@ pub struct PartyRow {
 pub struct MultiPartyChooser {
     chooser: PartyChooser,
     rows: Vec<PartyRow>,
+    /// The right the person lacks: only parties Companies already records in
+    /// the role can be added, and nothing can be created here.
+    missing: Option<PartnerRight>,
 }
 impl MultiPartyChooser {
     pub fn new(prefix: &str, form: &'static str) -> Self {
         Self {
             chooser: PartyChooser::new(prefix, form),
             rows: Vec::new(),
+            missing: None,
         }
+    }
+    /// Limits the chooser to parties Companies already records when `may_record`
+    /// (`PartyPickerContext::may_record`) is false, and says which role to ask for.
+    pub fn may_record(mut self, pages: &PartyPickerContext, may_record: bool) -> Self {
+        self.missing = pages.right().filter(|_| !may_record);
+        self
     }
     pub fn existing(
         mut self,
@@ -516,6 +527,9 @@ impl MultiPartyChooser {
         self.rows.retain(|r| r.id != id);
     }
     pub fn start_new(&mut self, query: &str) {
+        if self.missing.is_some() {
+            return;
+        }
         self.chooser.mode = Mode::New;
         self.chooser.kind = "company".into();
         self.chooser.new.clear();
@@ -603,19 +617,21 @@ impl MultiPartyChooser {
                 }
             })
             .collect();
-        let mut body = render(
-            MultiSelect::new(
-                format!("{}-company-search", self.chooser.prefix),
-                format!("{}[parties]", self.chooser.form),
-            )
-            .label("Companies and people")
-            .server_search("search_companies", "pick_companies", "remove_company")
-            .query(&self.chooser.query)
-            .selected(selected)
-            .results(results)
-            .create("Create company or person", "new_company")
-            .wrap_chips(),
-        )?;
+        let mut parties = MultiSelect::new(
+            format!("{}-company-search", self.chooser.prefix),
+            format!("{}[parties]", self.chooser.form),
+        )
+        .label("Companies and people")
+        .server_search("search_companies", "pick_companies", "remove_company")
+        .query(&self.chooser.query)
+        .selected(selected)
+        .results(results)
+        .wrap_chips();
+        parties = match self.missing {
+            Some(right) => parties.hint(right.existing_only()),
+            None => parties.create("Create company or person", "new_company"),
+        };
+        let mut body = render(parties)?;
         for row in &self.rows {
             if !row.errors.is_empty() {
                 body.push(&render(bilibi_ui::Alert {
@@ -683,6 +699,11 @@ pub async fn record_relationship(
     };
     if let Relation::Recorded { .. } = relation(db, pages, scope, target_kind, target).await? {
         return Ok(Ok(()));
+    }
+    if let Some(right) = pages.right() {
+        if !right.held(&**db.get().await?, scope).await? {
+            return Ok(Err(right.refusal()));
+        }
     }
     let roles = match pages
         .read_core(db, scope, "core.company.relationship_role.list", json!({}))
@@ -807,6 +828,17 @@ pub struct PartyPickerContext {
 impl PartyPickerContext {
     fn company(scope: &Scope) -> Option<i64> {
         scope.current_company().map(|id| id.get())
+    }
+    fn right(&self) -> Option<PartnerRight> {
+        PartnerRight::for_role(self.role)
+    }
+    /// Whether the person may record a new customer or supplier here, read
+    /// when a page opens so it offers only what the write accepts.
+    pub async fn may_record(&self, db: &bilibi_database::Db, scope: &Scope) -> Result<bool> {
+        match self.right() {
+            Some(right) => right.held(&**db.get().await?, scope).await,
+            None => Ok(true),
+        }
     }
     async fn read_core(
         &self,

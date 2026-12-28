@@ -13,6 +13,7 @@ use crate::web::{
     render, Written, INVOICES, SETTINGS,
 };
 use bilibi_database::{Error, Result};
+use bilibi_finance_ledger::PartnerRight;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     Alert, Attrs, Button, ButtonVariant, Choice, Combobox, Field, Form, Html, InputKind,
@@ -489,6 +490,8 @@ impl Documents {
             customer_box = customer_box
                 .create("new-company:", "Create company")
                 .also_create("new-person:", "Create person");
+        } else if self.needs_customer_right {
+            customer_box = customer_box.hint(PartnerRight::CUSTOMER.create_hint());
         }
         let mut who = render(customer_box)?;
         if credit {

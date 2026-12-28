@@ -23,7 +23,7 @@ pub async fn replace_role(
     assign(db, services, user, old, false).await
 }
 
-async fn assign(
+pub async fn assign(
     db: &mut Db,
     services: &Services,
     user: i64,

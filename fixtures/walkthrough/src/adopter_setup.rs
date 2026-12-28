@@ -35,6 +35,7 @@ pub async fn opening(
         .await?;
     let manager = sign_in(db, services, 1, 1).await?;
     approval_grants::replace_role(db, services, 3, "clerk", "finance").await?;
+    crate::give_desk(db, 1, 3, COMPANY).await?;
     let finance = sign_in(db, services, 1, 3).await?;
     let registry = services.get::<Registry>("base/agent_api.registry")?;
     let boundary = services.get::<MutationBoundary>("base/database.mutations")?;

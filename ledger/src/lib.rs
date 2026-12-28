@@ -197,7 +197,7 @@ inventory::submit! {
         dependencies: &["base/agent_api", "base/authz", "base/database", "base/datetime", "base/events", "base/integration", "base/locale", "base/menu", "base/party_ids", "base/principal_directory", "base/queue", "base/records", "base/schedule", "base/settings", "base/tenancy", "base/ui", "base/workflow", "core/company", "core/person", "core/party", "core/currency"],
         migrations: migrations::MIGRATIONS,
         services: &[Service { id: SERVICE, factory: |services| {
-            journal_approvals::bind(services.get(bilibi_workflow::SERVICE)?)?;
+            journal_approvals::bind(services.get(bilibi_workflow::SERVICE)?, services.get("base/tenancy.authentication")?)?;
             bank_links::bind()?; chart_defaults::bind()?; fiscal::bind()?; contra::bind()?;
             saved_templates::bind(services.get("base/settings.store")?)?;
             currency::bind(services.get("core/currency.currencies")?, services.get("base/settings.store")?)?;
@@ -4423,6 +4423,7 @@ mod money_seen;
 mod owed;
 pub use list_page::{ListPage, ListRequest};
 pub use money_seen::{MoneySeen, ENTRY as MONEY_SEEN_ENTRY};
+mod partner_rights;
 mod record_page;
 pub use inventory_accounting::{
     HeldSummary, InventoryAccountRole, InventoryBatch, InventoryBatchDetail, InventoryBatchLine,
@@ -4432,6 +4433,7 @@ pub use inventory_accounting::{
     UnmappedRolePair, INVENTORY_PRINCIPAL, WIP_COST_POSTED_EVENT, WIP_COST_SUBSCRIBER,
 };
 pub use owed::{DocumentTotals, Owed, OwedFigure, OwedSummary, PaymentStatus, Tally};
+pub use partner_rights::PartnerRight;
 pub use party_picker::{
     party_billing_lines, record_relationship as record_party_relationship,
     relation as party_relation, relationship_flash as party_relationship_flash, MultiPartyChooser,

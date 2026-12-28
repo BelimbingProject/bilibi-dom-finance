@@ -40,6 +40,7 @@ mkdir -p "$logs"
 WALKTHROUGHS=(
   'fixture|bilibi-finance-walkthrough-fixture|'
   'approval-journals|approval-journals|'
+  'finance-role|finance-role|'
   'auditor-pack|auditor-pack|'
   'bad-debt|bad-debt|'
   'cash-discounts|cash-discounts|'

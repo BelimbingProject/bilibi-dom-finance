@@ -4,6 +4,7 @@
 use super::Documents;
 use crate::web::{format as f, Written};
 use bilibi_database::Result;
+use bilibi_finance_ledger::PartnerRight;
 use bilibi_tenancy::Scope;
 use serde_json::json;
 
@@ -24,7 +25,12 @@ impl Documents {
         }
         if !self.can_add_customer {
             if let Some(form) = &mut self.create {
-                form.refuse("customer_id", &bilibi_ui::forbidden("add a customer"));
+                let refusal = if self.needs_customer_right {
+                    PartnerRight::CUSTOMER.refusal()
+                } else {
+                    bilibi_ui::forbidden("add a customer")
+                };
+                form.refuse("customer_id", &refusal);
             }
             return Ok(());
         }

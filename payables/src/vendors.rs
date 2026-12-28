@@ -247,6 +247,13 @@ impl Payables {
                 old.expense_account_id,
             )
         } else {
+            // A new company or person has no relationship yet, so name the role
+            // to ask for before Core reviews the creation.
+            if input.new_company.is_some() || input.new_person.is_some() {
+                PartyLinks::new(&self.parties)
+                    .authorize_new_relationship(c, s, company, "vendor")
+                    .await?;
+            }
             let target = PartyLinks::new(&self.parties)
                 .prepare_target(&self.records, c, s, company, &attrs)
                 .await?;

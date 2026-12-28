@@ -160,13 +160,13 @@ impl Customers {
                 )
             })
             .collect();
+        let picker = self.pages.party_picker();
+        let may_record = picker.may_record(db, scope).await?;
         self.create = Some(Create {
             values: HashMap::new(),
-            chooser: MultiPartyChooser::new(PREFIX, FORM).existing(
-                "Already a customer",
-                "View customer",
-                existing,
-            ),
+            chooser: MultiPartyChooser::new(PREFIX, FORM)
+                .may_record(&picker, may_record)
+                .existing("Already a customer", "View customer", existing),
             errors: Errors::default(),
         });
         Ok(true)
