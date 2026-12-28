@@ -142,7 +142,7 @@ impl Opening {
                 result.push(&render(Alert {
                     kind: StatusKind::Warning,
                     body: Html::text(
-                        "Approve the opening balances journal before recording opening bank items.",
+                        "Post the opening balances before adding opening bank items.",
                     ),
                     ..Alert::default()
                 })?);

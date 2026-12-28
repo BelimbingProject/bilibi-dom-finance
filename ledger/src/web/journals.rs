@@ -589,12 +589,6 @@ impl Journals {
                 "reviewed" => Some("Reviewed"),
                 _ => None,
             };
-            let mut status = render(status)?;
-            if let Some(review) = review {
-                status.push(&render(LateNote {
-                    text: format!("{recording} · {review}"),
-                })?);
-            }
             row = row
                 .cell(
                     "source",
@@ -604,7 +598,7 @@ impl Journals {
                         source_label(&record.source)
                     }),
                 )
-                .slot("status", status)
+                .slot("status", render(status)?)
                 .cell("recording", Cell::text(&recording))
                 .cell("review", Cell::text(review.unwrap_or("—")))
                 .slot(
@@ -998,15 +992,6 @@ struct AllDates {
     id: String,
     event: String,
     field: Html,
-}
-
-#[derive(Template)]
-#[template(
-    source = r#"<span class="ml-2 text-xs text-ink-muted">{{ text }}</span>"#,
-    ext = "html"
-)]
-struct LateNote {
-    text: String,
 }
 
 #[derive(Template)]

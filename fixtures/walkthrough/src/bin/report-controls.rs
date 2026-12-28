@@ -313,7 +313,7 @@ async fn main() -> Outcome<()> {
         .await?;
     let controls = refresh(db, book.as_mut(), &manager).await?;
     contains(&controls, "/finance/ledger/journals?entered_late=pending");
-    contains(&controls, "Entries awaiting review");
+    contains(&controls, "Entries awaiting review (1)");
     let journal_pages = services.get::<PageService<Scope, Error>>("finance/ledger.pages")?;
     let mut queue = journal_pages
         .0
@@ -330,7 +330,7 @@ async fn main() -> Outcome<()> {
         .unwrap();
     let queue = refresh(db, queue.as_mut(), &manager).await?;
     contains(&queue, "Capital paid in, entered late");
-    contains(&queue, " days late · Not reviewed");
+    assert!(!queue.contains(" days late · Not reviewed"));
     println!("NT3: Entries awaiting review counts the late entry and opens the Not reviewed queue");
 
     // A new book lets the preparer approve. Turn separation on, which needs no

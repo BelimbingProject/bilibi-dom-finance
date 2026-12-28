@@ -132,7 +132,7 @@ impl Book {
                 links.push(&render(Button {
                     id: "controls-late-journals",
                     href: "/finance/ledger/journals?entered_late=pending",
-                    body: Html::text("Entries awaiting review"),
+                    body: Html::text(&self.awaiting_review_label(db, scope).await?),
                     ..Button::default()
                 })?);
                 links
@@ -144,6 +144,39 @@ impl Book {
             labelledby: "ledger-book-controls-heading",
             body: controls,
             ..Card::default()
+        })
+    }
+
+    /// The button's words, with how many entries wait in the queue it opens.
+    async fn awaiting_review_label(
+        &self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+    ) -> Result<String> {
+        const LABEL: &str = "Entries awaiting review";
+        // The queue lists the current company, so another company's count
+        // would not match what the button opens.
+        if Pages::company(scope) != Some(self.company) {
+            return Ok(LABEL.into());
+        }
+        let queue = self
+            .pages
+            .read_in(
+                db,
+                scope,
+                self.company,
+                "finance.ledger.journals.list",
+                json!({"review": "pending", "page_size": 100}),
+            )
+            .await?;
+        let Read::Found(value) = queue else {
+            return Ok(LABEL.into());
+        };
+        let count = value["records"].as_array().map_or(0, Vec::len);
+        Ok(match count {
+            0 => LABEL.into(),
+            _ if value["more"] == true => format!("{LABEL} ({count}+)"),
+            _ => format!("{LABEL} ({count})"),
         })
     }
 
