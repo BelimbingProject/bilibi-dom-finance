@@ -212,6 +212,8 @@ async fn main() -> Outcome<()> {
             "company_id": COMPANY,
             "order_id": 1001,
             "order_number": "SO-NULL-001",
+            "payment_term_rule_kind": "net_days",
+            "payment_term_net_days": 30,
             "revision": 1,
             "order_status": "confirmed",
             "customer_kind": "company",
@@ -322,6 +324,8 @@ async fn main() -> Outcome<()> {
         .invoice_sales_delivery(db, &manager, COMPANY, deliveries[0].id, None)
         .await?;
     assert_eq!(draft.status, "draft");
+    assert_eq!(draft.issue_date.as_deref(), Some("2026-03-10"));
+    assert_eq!(draft.due_date.as_deref(), Some("2026-04-09"));
     assert_eq!(draft.lines.len(), 2);
     assert_eq!(draft.lines[0].tax_code_id, None);
     assert_eq!(draft.lines[0].tax_rate, None);
@@ -359,6 +363,7 @@ async fn main() -> Outcome<()> {
     // Issue the mixed untaxed + taxed invoice and confirm frozen party snapshots populate.
     let issued = ar.issue_document(db, &manager, COMPANY, draft.id).await?;
     assert_eq!(issued.status, "issued");
+    assert_eq!(issued.due_date, draft.due_date);
     assert_eq!(issued.party_code.as_deref(), Some("company_010"));
     assert!(issued.party_name.is_some());
 
@@ -1461,6 +1466,8 @@ async fn main() -> Outcome<()> {
         "company_id": COMPANY,
         "order_id": 1020,
         "order_number": "SO-V2-INCL-1",
+        "payment_term_rule_kind": "net_days",
+        "payment_term_net_days": 0,
         "revision": 1,
         "order_status": "confirmed",
         "customer_kind": "company",
@@ -1551,7 +1558,7 @@ async fn main() -> Outcome<()> {
         2,
         "commerce/sales.order_confirmed",
         "so:1020:r1:confirmed:p1",
-        v2_order_payload,
+        v2_order_payload.clone(),
     )
     .await?;
     let v2_order = ar
@@ -1560,6 +1567,14 @@ async fn main() -> Outcome<()> {
         .into_iter()
         .find(|o| o.order_id == 1020)
         .expect("copied v2 order");
+    ar.update_customer(
+        db,
+        &manager,
+        COMPANY,
+        draft.customer_id,
+        &json!({"payment_terms_days": 14}),
+    )
+    .await?;
     let v2_order_draft = ar
         .invoice_sales_order(db, &manager, COMPANY, v2_order.id, None)
         .await?;
@@ -1579,6 +1594,8 @@ async fn main() -> Outcome<()> {
         .issue_document(db, &manager, COMPANY, v2_order_draft.id)
         .await?;
     assert_eq!(v2_order_issued.status, "issued");
+    assert_eq!(v2_order_draft.due_date.as_deref(), Some("2026-03-10"));
+    assert_eq!(v2_order_issued.due_date, v2_order_draft.due_date);
 
     deliver_version(
         db,
@@ -1727,6 +1744,55 @@ async fn main() -> Outcome<()> {
     assert_eq!(v2_nets, ["9.43", "9.44", "9.43"]);
     assert_eq!(v2_taxes, ["0.57", "0.56", "0.57"]);
     assert_eq!(v2_totals, ["10.00", "10.00", "10.00"]);
+
+    // Sales requests are undated. Set the invoice date later, then check
+    // the order term, customer fallback and a deliberate override at issue.
+    for (id, rule, days, expected) in [
+        (1022, "net_days", Some(30), "2026-04-09"),
+        (1023, "against_document", None, "2026-03-24"),
+        (1024, "net_days", Some(30), "2026-03-11"),
+        (1025, "net_days", Some(15), "2026-03-25"),
+    ] {
+        let mut order = v2_order_payload.clone();
+        order["order_id"] = json!(id);
+        order["order_number"] = json!(format!("SO-{id}"));
+        order["payment_term_rule_kind"] = json!(rule);
+        order["payment_term_net_days"] = json!(days);
+        deliver_version(
+            db,
+            orders_sub,
+            &sys,
+            id,
+            2,
+            "commerce/sales.order_confirmed",
+            &format!("so:{id}:r1:p1"),
+            order,
+        )
+        .await?;
+        let request = json!({
+            "kind": "invoice", "source_kind": "commerce/sales_order", "source_id": id,
+            "customer_record_kind": "company", "customer_record_id": customer_party_id,
+            "lines": v2_args["lines"],
+        });
+        let undated = ar.create_draft(db, &manager, COMPANY, &request).await?;
+        assert!(undated.due_date.is_none());
+        let mut dates = json!({"issue_date": "2026-03-10"});
+        if id == 1024 {
+            dates["due_date"] = json!(expected);
+        } else if id == 1025 {
+            dates["due_date"] = json!("");
+        }
+        let dated = ar
+            .update_draft(db, &manager, COMPANY, undated.id, &dates)
+            .await?;
+        if days.is_some() && id != 1025 {
+            assert_eq!(dated.due_date.as_deref(), Some(expected));
+        } else {
+            assert!(dated.due_date.is_none());
+        }
+        let issued = ar.issue_document(db, &manager, COMPANY, dated.id).await?;
+        assert_eq!(issued.due_date.as_deref(), Some(expected));
+    }
 
     println!("PASS Commerce v1 and v2 order/delivery/return/invoice_requested events ingested, drafted, issued, and tax-inclusive totals matched to the cent");
     Ok(())
