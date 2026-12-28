@@ -18,8 +18,10 @@ use bilibi_finance_walkthrough_fixture::{
 use bilibi_tenancy::Scope;
 use bilibi_user::{AccountError, AccountField};
 use bilibi_web::App;
+use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
+use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
@@ -182,9 +184,79 @@ async fn pages(db: &mut Db, app: &App, addr: &str) -> Outcome<()> {
     Ok(())
 }
 
+/// Send the actual dialog events through the staff router so the reviewed
+/// write runs on a server worker with its default stack, including the live
+/// transport and the page. The agent calls below run on the main thread.
+async fn add_company(addr: &str, token: &str, code: &str) -> Outcome<()> {
+    let (path, open, submit, name) = match code {
+        "customer" => (
+            "/finance/receivables/customers",
+            "show_create",
+            "create_customer",
+            "Juniper Books",
+        ),
+        "vendor" => (
+            "/finance/payables/vendors",
+            "show_vendor",
+            "create_vendor",
+            "Copper Mill",
+        ),
+        _ => unreachable!(),
+    };
+    let mut request = format!("ws://{addr}/live").into_client_request()?;
+    request
+        .headers_mut()
+        .insert("Origin", format!("http://{addr}").parse()?);
+    request.headers_mut().insert(
+        "Cookie",
+        format!("{}={token}", bilibi_web::STAFF_COOKIE).parse()?,
+    );
+    let (mut socket, _) = tokio_tungstenite::connect_async(request).await?;
+    let event = |payload| json!({"type":"event","target":"page","payload":payload});
+    let messages = [
+        json!({"type":"mount","path":path,"params":{}}),
+        event(json!({"type":open})),
+        event(json!({"type":"new_company","query":format!("  {name}  ")})),
+        event(json!({"type":submit})),
+    ];
+    for (index, mut message) in messages.into_iter().enumerate() {
+        let id = index + 1;
+        message["request_id"] = json!(id);
+        socket.send(Message::text(message.to_string())).await?;
+        let reply = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            while let Some(frame) = socket.next().await {
+                if let Message::Text(text) = frame? {
+                    let reply: Value = serde_json::from_str(&text)?;
+                    if reply["request_id"] == id {
+                        return Ok::<_, Box<dyn std::error::Error>>(reply);
+                    }
+                }
+            }
+            Err(format!("{path} closed before reply {id}").into())
+        })
+        .await??;
+        if message["payload"]["type"] == submit {
+            assert_eq!(
+                reply["notice"]["kind"], "success",
+                "{submit}: {}",
+                reply["notice"]
+            );
+            assert!(
+                reply["html"]
+                    .as_str()
+                    .is_some_and(|html| html.contains(name)),
+                "{path} missing {name}"
+            );
+        }
+    }
+    socket.close(None).await?;
+    println!("PASS {path} added and listed {name}");
+    Ok(())
+}
+
 /// Finance adds a customer or supplier that Companies already records. A new
 /// one is Sales or Supply chain, and the refusal names that role.
-async fn partners(db: &mut Db, app: &App, maker: &Scope) -> Outcome<()> {
+async fn partners(db: &mut Db, app: &App, maker: &Scope, addr: &str) -> Outcome<()> {
     let services = &app.services;
     let core = services.get::<bilibi_company::CompanyService>(bilibi_company::SERVICE)?;
     let admin = sign_in(db, services, 1, 4).await?;
@@ -260,6 +332,9 @@ async fn partners(db: &mut Db, app: &App, maker: &Scope) -> Outcome<()> {
         commit_write_operation(db, services, maker, key, &existing).await?;
         assign(db, services, maker.user(), role, true).await?;
         commit_write_operation(db, services, maker, key, &new).await?;
+        let token = bilibi_finance_walkthrough_fixture::session_token(maker);
+        db.release();
+        add_company(addr, &token, code).await?;
         println!("PASS Finance adds a recorded {code}; a new one needs the {role} role");
         // Sales alone also adds a customer in Finance.
         if role == bilibi_company::SALES_ROLE {
@@ -411,7 +486,6 @@ async fn main() -> Outcome<()> {
         .await
     });
     pages(db, &app, &addr).await?;
-    server.abort();
 
     let account = |code: &str| {
         installed
@@ -498,7 +572,8 @@ async fn main() -> Outcome<()> {
         Err(PayablesError::Unauthorized)
     ));
     p.put_settings(db, &maker, COMPANY, &settings).await?;
-    partners(db, &app, &maker).await?;
+    partners(db, &app, &maker, &addr).await?;
+    server.abort();
     let vendor = vendors::vendor(db, services, &maker, COMPANY, "SUP-1", "Stationery").await?;
     let input = payments::bill_input(vendor, "SUP-100", account("5000"), amount);
     assert!(matches!(

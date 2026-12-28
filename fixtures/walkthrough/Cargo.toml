@@ -69,6 +69,8 @@ bilibi-ui.workspace = true
 bilibi-web = { path = "../../../../web" }
 bilibi-walkthrough-fixture = { path = "../../../../../fixtures/walkthrough" }
 axum.workspace = true
+futures-util.workspace = true
+tokio-tungstenite.workspace = true
 inventory.workspace = true
 jiff = "0.2.38"
 rust_decimal.workspace = true
