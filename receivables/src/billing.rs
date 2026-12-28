@@ -156,8 +156,27 @@ pub(super) async fn check_issue(
     client: &dyn OperationClient,
     tenant: i64,
     company: i64,
-    id: i64,
+    draft: &crate::Document,
 ) -> Result<()> {
+    // A Commerce request can arrive first. The order subscriber copies the
+    // order and its quotation link together under the same company lock.
+    if draft.source_kind.as_deref() == Some("commerce/sales_order") {
+        let order = client
+            .query_opt(
+                "SELECT status FROM finance_receivables_sales_orders
+                 WHERE tenant_id=$1 AND company_id=$2 AND order_id=$3",
+                &[&tenant, &company, &draft.source_id],
+            )
+            .await?
+            .ok_or_else(|| invalid("base", "Try again when the sales order appears in Finance."))?;
+        if order.get::<_, &str>(0) == "cancelled" {
+            return Err(invalid(
+                "base",
+                "Discard this draft because the sales order was cancelled.",
+            ));
+        }
+    }
+    let id = draft.id;
     if let Some(row) = client
         .query_opt(
             "SELECT b.document_id FROM finance_receivables_sale_invoices a

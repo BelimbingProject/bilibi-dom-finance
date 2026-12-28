@@ -142,7 +142,7 @@ impl Receivables {
         let chart = self.ledger.list_accounts_on(client, scope, company).await?;
         let draft = documents::read(client, tenant, company, id).await?;
         if draft.kind == "invoice" {
-            crate::billing::check_issue(client, tenant, company, id).await?;
+            crate::billing::check_issue(client, tenant, company, &draft).await?;
         }
         if draft.status != "draft" {
             return Err(R::NotADraft);

@@ -1434,6 +1434,7 @@ async fn main() -> Outcome<()> {
                 "kind": "invoice",
                 "source_kind": "commerce/quotation",
                 "source_id": v2_args["id"],
+                "issue_date": "2026-03-10",
                 "customer_record_kind": v2_args["customer_kind"],
                 "customer_record_id": v2_args["customer_id"],
                 "currency_code": v2_args["currency_code"],
@@ -1484,6 +1485,53 @@ async fn main() -> Outcome<()> {
             "total": "12.00"
         }]
     });
+    // A manual issue can beat the order event, even with a quotation invoice waiting.
+    for (order_id, quotation) in [(1098, None), (1099, Some(9101))] {
+        let early = ar
+            .create_draft(
+                db,
+                &manager,
+                COMPANY,
+                &json!({
+                    "kind":"invoice", "source_kind":"commerce/sales_order", "source_id":order_id,
+                    "customer_id":v2_req_draft.customer_id, "issue_date":"2026-03-10",
+                    "lines":v2_args["lines"]
+                }),
+            )
+            .await?;
+        let issue = ar.issue_document(db, &manager, COMPANY, early.id).await;
+        assert!(matches!(issue, Err(ReceivableError::Invalid(fields))
+            if fields.iter().any(|f| f.field == "base" && f.message.contains("sales order"))));
+
+        if quotation.is_some() {
+            ar.issue_document(db, &manager, COMPANY, v2_req_draft.id)
+                .await?;
+        }
+        let mut order = v2_order_payload.clone();
+        order["order_id"] = json!(order_id);
+        order["order_number"] = json!(format!("SO-EARLY-{order_id}"));
+        order["quotation_id"] = json!(quotation);
+        deliver_version(
+            db,
+            orders_sub,
+            &sys,
+            order_id,
+            2,
+            "commerce/sales.order_confirmed",
+            &format!("so:{order_id}:r1:confirmed:p1"),
+            order,
+        )
+        .await?;
+        let retry = ar.issue_document(db, &manager, COMPANY, early.id).await;
+        if quotation.is_some() {
+            assert!(matches!(retry, Err(ReceivableError::Invalid(fields))
+                if fields.iter().any(|f| f.message.contains(&format!("invoice {}", v2_req_draft.id)))));
+            ar.discard_draft(db, &manager, COMPANY, early.id).await?;
+        } else {
+            assert_eq!(retry?.status, "issued");
+        }
+    }
+
     deliver_version(
         db,
         orders_sub,
