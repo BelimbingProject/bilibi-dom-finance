@@ -604,8 +604,22 @@ impl Write {
         if matches!(self, Self::Replace) {
             authorize_on(c, s, company, APPROVE_DOCUMENTS).await?;
         }
-        let changes = match self {
-            Self::VendorCreate | Self::VendorUpdate => {
+        let changes = self.changes(p, c, s, company, v).await?;
+        Ok(json!({"company_id":company,"changes":changes}))
+    }
+    /// What each action would change. Picking the action here and not in an
+    /// `async fn` leaves its caller polling that one action, without stack
+    /// room for all the others.
+    fn changes<'a>(
+        self,
+        p: &'a Payables,
+        c: &'a dyn OperationClient,
+        s: &'a Scope,
+        company: i64,
+        v: &'a Value,
+    ) -> Pin<Box<dyn Future<Output = Result<Value>> + Send + 'a>> {
+        match self {
+            Self::VendorCreate | Self::VendorUpdate => Box::pin(async move {
                 let input =
                     vendor_input(c, s, company, v, matches!(self, Self::VendorUpdate)).await?;
                 let after = p
@@ -615,9 +629,9 @@ impl Write {
                     Some(id) => json!(p.vendor_read_on(c, s, company, id).await?),
                     None => Value::Null,
                 };
-                json!({"before":before,"target":after["_target"],"after":after})
-            }
-            Self::Settings => {
+                Ok(json!({"before":before,"target":after["_target"],"after":after}))
+            }),
+            Self::Settings => Box::pin(async move {
                 let input = settings_input(c, s, company, v).await?;
                 let chart = p.ledger.list_accounts_on(c, s, company).await?;
                 let (before, reason) = p.validate_settings(&chart, c, s, company, &input).await?;
@@ -637,16 +651,18 @@ impl Write {
                     ]);
                 }
                 let accounts = filter_accounts(chart, &account_ids);
-                json!({"before":before,"after":input.settings,"reason":reason,"accounts":accounts})
-            }
-            Self::BankAccountPut => {
+                Ok(
+                    json!({"before":before,"after":input.settings,"reason":reason,"accounts":accounts}),
+                )
+            }),
+            Self::BankAccountPut => Box::pin(async move {
                 let input = bank_account_input(c, s, company, v).await?;
                 let (before, normalized) = p
                     .validate_payment_bank_account(c, s, company, &input)
                     .await?;
-                json!({"before":before,"after":normalized})
-            }
-            Self::TaxCreate | Self::TaxUpdate => {
+                Ok(json!({"before":before,"after":normalized}))
+            }),
+            Self::TaxCreate | Self::TaxUpdate => Box::pin(async move {
                 let input = tax_input(c, s, company, v, matches!(self, Self::TaxUpdate)).await?;
                 let (before, after, reason) = p
                     .prepare_tax(
@@ -669,9 +685,9 @@ impl Write {
                     ],
                 )
                 .await?;
-                json!({"before":before,"after":after,"reason":reason,"accounts":accounts})
-            }
-            Self::Bill | Self::Replace | Self::Note => {
+                Ok(json!({"before":before,"after":after,"reason":reason,"accounts":accounts}))
+            }),
+            Self::Bill | Self::Replace | Self::Note => Box::pin(async move {
                 let book = p.ledger.get_book_on(c, s, company).await?;
                 let input =
                     resolve_document_input(p, c, s, company, v["bill_id"].as_i64(), v).await?;
@@ -710,13 +726,13 @@ impl Write {
                     review["replaces"] = document_value(old);
                     review["void_reason"] = json!(documents::REPLACED);
                 }
-                review
-            }
-            Self::Approve | Self::Void => {
+                Ok(review)
+            }),
+            Self::Approve | Self::Void => Box::pin(async move {
                 let d = store::document_record(c, s.tenant(), company, id(v, "document_id")?)
                     .await?
                     .ok_or(PayablesError::DocumentNotFound)?;
-                if matches!(self, Self::Approve) {
+                Ok(if matches!(self, Self::Approve) {
                     if d.status != "draft" {
                         return Err(PayablesError::NotDraft);
                     }
@@ -754,13 +770,13 @@ impl Write {
                     let reason =
                         settings::string(text(v, "void_reason")?, "void_reason", 500, true)?;
                     json!({"before":document_value(d),"status":"voided","void_reason":reason})
-                }
-            }
-            Self::Post => {
+                })
+            }),
+            Self::Post => Box::pin(async move {
                 let prepared = p
                     .prepare_post_document(c, s, company, id(v, "document_id")?)
                     .await?;
-                match prepared {
+                Ok(match prepared {
                     documents::PreparedPosting::Held(d, lines) => {
                         json!({"before":document_value(d),"status":"held","match_lines":lines,"posting":null})
                     }
@@ -778,9 +794,9 @@ impl Write {
                             .await?;
                         json!({"before":document_value(document),"status":"posted","payable_account_id":payable,"posting":entry,"match_lines":matched,"capacity":capacity})
                     }
-                }
-            }
-            Self::Submit | Self::Pay => {
+                })
+            }),
+            Self::Submit | Self::Pay => Box::pin(async move {
                 let request = if matches!(self, Self::Pay) {
                     let r = payments::request(c, s.tenant(), company, id(v, "request_id")?).await?;
                     if r.status != "submitted" {
@@ -833,7 +849,7 @@ impl Write {
                 .collect();
                 let mut payment_review = value;
                 payment_review["already_paid"] = json!(input.already_paid);
-                json!({
+                Ok(json!({
                     "request": request,
                     "payment": payment_review,
                     "allocations": input.allocations,
@@ -845,17 +861,17 @@ impl Write {
                     "capacity": capacity,
                     "posting": posting,
                     "accounts": referenced_accounts(p, c, s, company, &account_ids).await?,
-                })
-            }
-            Self::Reject => {
+                }))
+            }),
+            Self::Reject => Box::pin(async move {
                 let r = payments::request(c, s.tenant(), company, id(v, "request_id")?).await?;
                 if r.status != "submitted" {
                     return Err(PayablesError::PaymentRequestDecided);
                 }
                 let reason = settings::string(text(v, "reason")?, "reason", 500, true)?;
-                json!({"before":r,"status":"rejected","reason":reason})
-            }
-            Self::Reverse => {
+                Ok(json!({"before":r,"status":"rejected","reason":reason}))
+            }),
+            Self::Reverse => Box::pin(async move {
                 let (payment, reversal) = p
                     .prepare_payment_reversal(
                         c,
@@ -877,9 +893,11 @@ impl Write {
                         &reversal,
                     )
                     .await?;
-                json!({"before":payment,"posting":entry,"effect":"Restore the allocated bills from the reversal date"})
-            }
-            Self::SetAlreadyPaid => {
+                Ok(
+                    json!({"before":payment,"posting":entry,"effect":"Restore the allocated bills from the reversal date"}),
+                )
+            }),
+            Self::SetAlreadyPaid => Box::pin(async move {
                 let already_paid = v["already_paid"]
                     .as_bool()
                     .ok_or_else(|| invalid("already_paid", "is required"))?;
@@ -892,10 +910,9 @@ impl Write {
                         already_paid,
                     )
                     .await?;
-                json!({"before": r, "already_paid": already_paid})
-            }
-        };
-        Ok(json!({"company_id":company,"changes":changes}))
+                Ok(json!({"before": r, "already_paid": already_paid}))
+            }),
+        }
     }
 }
 
