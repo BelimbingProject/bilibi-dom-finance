@@ -9,7 +9,7 @@ use bilibi_finance_attachments::{Attachments, NewFile};
 use bilibi_finance_ledger::Money;
 use bilibi_finance_payables::{
     DocumentLineInput, DocumentPageQuery, NewDocument, Payables, Settings, SettingsInput,
-    DOCUMENT_SOURCE,
+    VendorInput, DOCUMENT_SOURCE,
 };
 use bilibi_finance_walkthrough_fixture::{
     attachments::configure_storage, install, sign_in, COMPANY,
@@ -111,6 +111,28 @@ async fn main() -> Outcome<()> {
         "North Paper",
     )
     .await?;
+    let vendor_record = p.get_vendor(db, &manager, COMPANY, vendor).await?;
+    if vendor_record.payment_terms_days != 30 {
+        p.update_vendor(
+            db,
+            &manager,
+            COMPANY,
+            vendor,
+            &VendorInput {
+                payment_terms_days: 30,
+                payable_account_id: vendor_record.payable_account_id,
+                expense_account_id: vendor_record.expense_account_id,
+                tax_code_id: vendor_record.tax_code_id,
+                active: vendor_record.active,
+                bank_account_number: vendor_record.bank_account_number,
+                bank_code: vendor_record.bank_code,
+                payee_id: vendor_record.payee_id,
+                national_id: vendor_record.national_id,
+                ..Default::default()
+            },
+        )
+        .await?;
+    }
     let draft = |number: &str, amount: &str, order: Option<i64>| -> Outcome<NewDocument> {
         Ok(NewDocument {
             vendor_id: Some(vendor),
@@ -468,12 +490,97 @@ async fn main() -> Outcome<()> {
                 .await
         };
         send(db, &mut bills, LiveInput::Refresh).await?;
-        send(
+        let opened = send(
             db,
             &mut bills,
             LiveInput::Event(&serde_json::json!({"type":"show_record"})),
         )
         .await?;
+        assert!(!opened
+            .html
+            .contains("Leave empty to use the payment terms set for the supplier."));
+        let picked = send(
+            db,
+            &mut bills,
+            LiveInput::Event(&serde_json::json!({
+                "type":"edit",
+                "bill[vendor]":vendor.to_string(),
+                "bill[date]":"2026-12-20",
+                "bill[due]":""
+            })),
+        )
+        .await?;
+        assert!(picked
+            .html
+            .contains("name=\"bill[due]\" value=\"2027-01-19\""));
+        let moved = send(
+            db,
+            &mut bills,
+            LiveInput::Event(&serde_json::json!({
+                "type":"edit",
+                "bill[vendor]":vendor.to_string(),
+                "bill[date]":"2026-12-01",
+                "bill[due]":"2027-01-19"
+            })),
+        )
+        .await?;
+        assert!(moved
+            .html
+            .contains("name=\"bill[due]\" value=\"2026-12-31\""));
+        let custom = send(
+            db,
+            &mut bills,
+            LiveInput::Event(&serde_json::json!({
+                "type":"edit",
+                "bill[vendor]":vendor.to_string(),
+                "bill[date]":"2026-12-01",
+                "bill[due]":"2027-01-10"
+            })),
+        )
+        .await?;
+        assert!(custom
+            .html
+            .contains("name=\"bill[due]\" value=\"2027-01-10\""));
+        let kept = send(
+            db,
+            &mut bills,
+            LiveInput::Event(&serde_json::json!({
+                "type":"edit",
+                "bill[vendor]":vendor.to_string(),
+                "bill[date]":"2026-12-05",
+                "bill[due]":"2027-01-10"
+            })),
+        )
+        .await?;
+        assert!(kept
+            .html
+            .contains("name=\"bill[due]\" value=\"2027-01-10\""));
+        let cleared = send(
+            db,
+            &mut bills,
+            LiveInput::Event(&serde_json::json!({
+                "type":"edit",
+                "bill[vendor]":vendor.to_string(),
+                "bill[date]":"2026-12-05",
+                "bill[due]":""
+            })),
+        )
+        .await?;
+        assert!(cleared.html.contains("name=\"bill[due]\" value=\"\""));
+        let refilled = send(
+            db,
+            &mut bills,
+            LiveInput::Event(&serde_json::json!({
+                "type":"edit",
+                "bill[vendor]":vendor.to_string(),
+                "bill[date]":"2026-10-01",
+                "bill[due]":""
+            })),
+        )
+        .await?;
+        assert!(refilled
+            .html
+            .contains("name=\"bill[due]\" value=\"2026-10-31\""));
         let mut next = 0;
         let bytes = b"%PDF-1.4\nSupplier invoice\n%%EOF";
         let uploads = bills.uploads().ok_or(Error::Internal)?;
@@ -495,11 +602,16 @@ async fn main() -> Outcome<()> {
         let upload_id = *id;
         let mut save = serde_json::json!({
             "type":"save","bill[vendor]":vendor.to_string(),"bill[number]":"Paper-42",
-            "bill[date]":"2026-10-17","bill[line_1_description]":"Paper supplies",
+            "bill[date]":"2026-10-17","bill[due]":"2026-10-31",
+            "bill[line_1_description]":"Paper supplies",
             "bill[line_1_account]":account("5000")?.to_string(),"bill[line_1_amount]":"1,234.56"
         });
         let pending = send(db, &mut bills, LiveInput::Event(&save)).await?;
         assert!(pending.redirect.is_none() && pending.html.contains("finish uploading"));
+        assert!(pending
+            .html
+            .contains("name=\"bill[due]\" value=\"2026-11-16\""));
+        save["bill[due]"] = "2026-11-16".into();
         bills
             .uploads()
             .ok_or(Error::Internal)?
@@ -522,10 +634,69 @@ async fn main() -> Outcome<()> {
             .and_then(|url| url.rsplit('/').next())
             .ok_or("draft was not saved")?
             .parse()?;
-        assert_eq!(
-            p.get_document(db, &manager, COMPANY, id).await?.status,
-            "draft"
-        );
+        let saved_doc = p.get_document(db, &manager, COMPANY, id).await?;
+        assert_eq!(saved_doc.status, "draft");
+        assert_eq!(saved_doc.due_date, date(2026, 11, 16));
+        let mut correcting = pages
+            .0
+            .mount(PageRequest {
+                db,
+                operation: "bills",
+                scope: Some(&manager),
+                path: &query,
+                query: &HashMap::from([("correct".into(), id.to_string())]),
+                body: &[],
+                framed: false,
+            })
+            .await?
+            .ok_or(Error::Internal)?;
+        send(db, &mut correcting, LiveInput::Refresh).await?;
+        let shifted = send(
+            db,
+            &mut correcting,
+            LiveInput::Event(&serde_json::json!({
+                "type":"edit",
+                "bill[vendor]":vendor.to_string(),
+                "bill[date]":"2026-10-10",
+                "bill[due]":"2026-11-16"
+            })),
+        )
+        .await?;
+        assert!(shifted
+            .html
+            .contains("name=\"bill[due]\" value=\"2026-11-09\""));
+        let mut custom_draft = draft("Paper-custom-due", "50.00", None)?;
+        custom_draft.due_date = Some(date(2026, 10, 25));
+        let custom_saved = p.create_bill(db, &manager, COMPANY, &custom_draft).await?;
+        let mut correcting_custom = pages
+            .0
+            .mount(PageRequest {
+                db,
+                operation: "bills",
+                scope: Some(&manager),
+                path: &query,
+                query: &HashMap::from([("correct".into(), custom_saved.id.to_string())]),
+                body: &[],
+                framed: false,
+            })
+            .await?
+            .ok_or(Error::Internal)?;
+        send(db, &mut correcting_custom, LiveInput::Refresh).await?;
+        let custom_kept = send(
+            db,
+            &mut correcting_custom,
+            LiveInput::Event(&serde_json::json!({
+                "type":"edit",
+                "bill[vendor]":vendor.to_string(),
+                "bill[date]":"2026-10-10",
+                "bill[due]":"2026-10-25"
+            })),
+        )
+        .await?;
+        assert!(custom_kept
+            .html
+            .contains("name=\"bill[due]\" value=\"2026-10-25\""));
+        println!("Bill due date: follows invoice date on new and corrected drafts, and preserves a typed due date.");
         let files = services.get::<Attachments>(bilibi_finance_attachments::SERVICE)?;
         let linked = files
             .list_attachments(db, &manager, COMPANY, DOCUMENT_SOURCE, id)

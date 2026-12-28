@@ -111,13 +111,14 @@ impl BillForm {
             field("date", "date", "Date", &d.date)
                 .kind(InputKind::Date)
                 .required(),
-            field("due", "due", "Due date", &d.due)
-                .kind(InputKind::Date)
-                .hint(if self.note {
-                    "Leave empty to use the document date."
+            {
+                let due = field("due", "due", "Due date", &d.due).kind(InputKind::Date);
+                if self.note {
+                    due.hint("Leave empty to use the document date.")
                 } else {
-                    "Leave empty to use the payment terms set for the supplier."
-                }),
+                    due
+                }
+            },
             field("description", "description", "Description", &d.description),
         ];
         if !self.note && self.is_foreign() {
