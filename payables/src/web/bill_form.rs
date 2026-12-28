@@ -453,6 +453,12 @@ impl BillForm {
             }
         }
         self.draft = draft;
+        if !self.note
+            && !self.draft.due.is_empty()
+            && self.terms_due().as_deref() == Some(self.draft.due.as_str())
+        {
+            self.draft.filled_due = self.draft.due.clone();
+        }
         if let (Some(d), false) = (&self.source, self.note) {
             let units = self.doc_units().ok_or(Error::Internal)?;
             let mut saved: BTreeMap<i64, Decimal> = BTreeMap::new();
@@ -575,31 +581,35 @@ impl BillForm {
             d.next = d.next.max(d.lines.last().map_or(0, |l| l.id));
         }
         let defaults = self.vendor_defaults();
-        let d = &mut self.draft;
-        if previous != d.vendor {
-            if let Some(v) = self.suppliers.iter().find(|v| v.id.to_string() == d.vendor) {
-                let (account, tax) = defaults;
-                for line in &mut d.lines {
-                    if line.account.is_empty() || line.account == line.filled_account {
-                        line.account = account.clone();
-                        line.filled_account = account.clone();
-                    }
-                    if line.tax.is_empty() || line.tax == line.filled_tax {
-                        line.tax = tax.clone();
-                        line.filled_tax = tax.clone();
-                    }
+        let vendor_changed = previous != self.draft.vendor;
+        let date_changed = prev_date != self.draft.date;
+        if vendor_changed
+            && self
+                .suppliers
+                .iter()
+                .any(|v| v.id.to_string() == self.draft.vendor)
+        {
+            let (account, tax) = defaults;
+            for line in &mut self.draft.lines {
+                if line.account.is_empty() || line.account == line.filled_account {
+                    line.account = account.clone();
+                    line.filled_account = account.clone();
                 }
-                if d.due.is_empty() || d.due == d.filled_due {
-                    if let Ok(date) = d.date.parse::<jiff::civil::Date>() {
-                        d.due = date
-                            .checked_add(jiff::Span::new().days(i64::from(v.payment_terms_days)))
-                            .map(|d| d.to_string())
-                            .unwrap_or_default();
-                        d.filled_due = d.due.clone();
-                    }
+                if line.tax.is_empty() || line.tax == line.filled_tax {
+                    line.tax = tax.clone();
+                    line.filled_tax = tax.clone();
                 }
             }
         }
+        if (vendor_changed || date_changed)
+            && (self.draft.due.is_empty() || self.draft.due == self.draft.filled_due)
+        {
+            if let Some(due) = self.terms_due() {
+                self.draft.due = due.clone();
+                self.draft.filled_due = due;
+            }
+        }
+        let d = &mut self.draft;
         for (key, text) in &fields {
             let Some(code) = key
                 .strip_prefix("tax_")
@@ -621,8 +631,21 @@ impl BillForm {
             .retain(|code, _| lines.iter().any(|l| l.tax.trim() == code.to_string()));
         self.follow_lines(worked_before, &typed_before);
         let currency_changed = prev_currency != self.draft.currency;
-        let date_changed = prev_date != self.draft.date;
         (currency_changed, date_changed)
+    }
+
+    /// The chosen supplier's due date for the current invoice date.
+    fn terms_due(&self) -> Option<String> {
+        let vendor = self
+            .suppliers
+            .iter()
+            .find(|v| v.id.to_string() == self.draft.vendor)?;
+        let date = self.draft.date.parse::<jiff::civil::Date>().ok()?;
+        Some(
+            date.checked_add(jiff::Span::new().days(i64::from(vendor.payment_terms_days)))
+                .map(|d| d.to_string())
+                .unwrap_or_default(),
+        )
     }
 
     /// The chosen supplier's usual account and tax code, blank without one.
