@@ -40,6 +40,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::oneshot;
 
+mod requests;
+
 pub type Outcome<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 /// The company the section clears documents for.
@@ -1025,6 +1027,7 @@ pub async fn run(
         "NE3-LOSTREPLY-1",
         "NE3-LATE-1",
         "NE3-PORTAL-1",
+        "NE3-REQUEST-1",
     ] {
         let view = einvoice
             .issue_document(db, manager, COMPANY, &draft(code, None))
@@ -1275,6 +1278,16 @@ pub async fn run(
             .await,
     );
     println!("stand-in saw:\n  {}", standin.drain().join("\n  "));
+    requests::run(
+        db,
+        services,
+        manager,
+        viewer,
+        &standin,
+        documents["NE3-REQUEST-1"],
+        documents["NE3-LATE-1"],
+    )
+    .await?;
     crate::einvoice_bridge::run(db, services, manager, viewer).await?;
     let _ = stop.send(true);
     let _ = worker.await;

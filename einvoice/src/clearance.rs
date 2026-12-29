@@ -494,34 +494,15 @@ impl Einvoice {
         company_id: i64,
         document_id: i64,
     ) -> Result<DocumentView> {
-        let client = db.get().await.map_err(Error::from)?;
-        authorize(&**client, scope, company_id, SUBMIT).await?;
-        self.ensure_writable(db, scope, company_id, Writer::Session(SUBMIT))
-            .await?;
-        let recorded = self.fetch(db, scope, company_id, document_id).await?;
-        if recorded.document_uuid().is_none() {
-            return Err(EinvoiceError::NotSubmitted);
-        }
-        let credentials = self
-            .credentials(db, scope, company_id, &recorded.document.environment)
-            .await?;
-        match self
-            .read_status(
-                db,
-                scope,
-                company_id,
-                &recorded,
-                &credentials,
-                Writer::Session(SUBMIT),
-            )
-            .await
-        {
-            Ok(_) => self.view(db, scope, company_id, document_id).await,
-            Err(Outcome::Retry(code) | Outcome::Cancel(code)) => {
-                Err(EinvoiceError::Authority(code))
-            }
-            Err(Outcome::Completed) => self.view(db, scope, company_id, document_id).await,
-        }
+        self.clear_document(
+            db,
+            scope,
+            company_id,
+            document_id,
+            (None, None),
+            Writer::Session(SUBMIT),
+        )
+        .await
     }
 
     /// Cancels a validated document at the authority with `reason` (1 to 300
@@ -548,31 +529,47 @@ impl Einvoice {
         document_id: i64,
         reason: &str,
     ) -> Result<DocumentView> {
-        let authority = Self::authority();
-        let client = db.get().await.map_err(Error::from)?;
-        authorize(&**client, scope, company_id, CANCEL).await?;
+        self.clear_document(
+            db,
+            scope,
+            company_id,
+            document_id,
+            (Some(reason), None),
+            Writer::Session(CANCEL),
+        )
+        .await
+    }
+
+    /// Shared by review, enqueue and execution. The authority sets the window.
+    pub(crate) async fn check_request(
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        company_id: i64,
+        document_id: i64,
+        reason: Option<&str>,
+    ) -> Result<Recorded> {
         let tenant = scope.tenant();
-        let recorded = documents::fetch(&**client, tenant, company_id, document_id)
+        let recorded = documents::fetch(client, tenant, company_id, document_id)
             .await?
             .ok_or(EinvoiceError::DocumentNotFound)?;
-        let Some(uuid) = recorded
-            .document_uuid()
-            .filter(|_| CANCELLABLE.contains(&recorded.status()))
-            .map(str::to_owned)
-        else {
-            return Err(EinvoiceError::NotCancellable);
+        let Some(reason) = reason else {
+            return recorded
+                .document_uuid()
+                .is_some()
+                .then_some(recorded)
+                .ok_or(EinvoiceError::NotSubmitted);
         };
+        if recorded.document_uuid().is_none() || !CANCELLABLE.contains(&recorded.status()) {
+            return Err(EinvoiceError::NotCancellable);
+        }
         if recorded
-            .cancellable_until(&authority)
-            .is_some_and(|until| Timestamp::now() > until)
+            .cancellable_until(&Self::authority())
+            .is_none_or(|until| Timestamp::now() >= until)
         {
             return Err(EinvoiceError::CancellationPeriodOver);
         }
-        // A note the authority holds (submitted, valid, or under rejection)
-        // keeps its original from being cancelled; the authority refuses that
-        // too.
-        let notes = documents::notes_of(&**client, tenant, company_id, document_id).await?;
-        if documents::statuses(&**client, tenant, company_id, &notes)
+        let notes = documents::notes_of(client, tenant, company_id, document_id).await?;
+        if documents::statuses(client, tenant, company_id, &notes)
             .await?
             .iter()
             .any(|(_, status)| ACTIVE_NOTE_STATUSES.contains(&status.as_str()))
@@ -582,23 +579,55 @@ impl Einvoice {
         if reason.trim().is_empty() || reason.chars().count() > REASON_LENGTH {
             return Err(EinvoiceError::InvalidReason);
         }
-        self.ensure_writable(db, scope, company_id, Writer::Session(CANCEL))
-            .await?;
+        Ok(recorded)
+    }
+
+    /// The page runs this immediately. A queued request must still name the
+    /// submission that was reviewed, even if this document was later resubmitted.
+    pub(crate) async fn clear_document(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company_id: i64,
+        document_id: i64,
+        (reason, submission): (Option<&str>, Option<i32>),
+        writer: Writer<'_>,
+    ) -> Result<DocumentView> {
+        let client = db.get().await.map_err(Error::from)?;
+        let capability = if reason.is_some() { CANCEL } else { SUBMIT };
+        authorize(&**client, scope, company_id, capability).await?;
+        let recorded =
+            Self::check_request(&**client, scope, company_id, document_id, reason).await?;
+        if submission.is_some() && submission != recorded.submission_sequence() {
+            return Err(EinvoiceError::NotSubmitted);
+        }
+        self.ensure_writable(db, scope, company_id, writer).await?;
         let document = &recorded.document;
         let credentials = self
             .credentials(db, scope, company_id, &document.environment)
             .await?;
+        let Some(reason) = reason else {
+            return match self
+                .read_status(db, scope, company_id, &recorded, &credentials, writer)
+                .await
+            {
+                Ok(_) | Err(Outcome::Completed) => {
+                    self.view(db, scope, company_id, document_id).await
+                }
+                Err(Outcome::Retry(code) | Outcome::Cancel(code)) => {
+                    Err(EinvoiceError::Authority(code))
+                }
+            };
+        };
+        let authority = Self::authority();
+        let uuid = recorded
+            .document_uuid()
+            .ok_or(EinvoiceError::NotCancellable)?
+            .to_owned();
         // An earlier cancellation request may have reached the authority even
         // when its answer was lost. Check its status before sending another.
         let status = self
-            .read_status(
-                db,
-                scope,
-                company_id,
-                &recorded,
-                &credentials,
-                Writer::Session(CANCEL),
-            )
+            .read_status(db, scope, company_id, &recorded, &credentials, writer)
             .await
             .map_err(|outcome| match outcome {
                 Outcome::Retry("rate_limited") => EinvoiceError::RateLimited,
@@ -613,10 +642,12 @@ impl Einvoice {
         if !CANCELLABLE.contains(&status.as_str()) {
             return Err(EinvoiceError::NotCancellable);
         }
-        let observed = self.fetch(db, scope, company_id, document_id).await?;
+        // The read can reveal an earlier validation time or a new note.
+        let client = db.get().await.map_err(Error::from)?;
+        let observed =
+            Self::check_request(&**client, scope, company_id, document_id, Some(reason)).await?;
         if observed.submission_sequence() != recorded.submission_sequence()
             || observed.document_uuid() != Some(uuid.as_str())
-            || !CANCELLABLE.contains(&observed.status())
         {
             return Err(EinvoiceError::NotCancellable);
         }
@@ -639,6 +670,7 @@ impl Einvoice {
                         scope,
                         company_id,
                         &observed,
+                        writer,
                         event,
                         ("finance.einvoice.cancelled", &base, &answer),
                     )
@@ -650,7 +682,7 @@ impl Einvoice {
                         company_id,
                         document_id,
                         FollowUp::Reverse,
-                        Writer::Session(CANCEL),
+                        writer,
                     )
                     .await;
                 }
@@ -668,6 +700,7 @@ impl Einvoice {
                     scope,
                     company_id,
                     &observed,
+                    writer,
                     event,
                     ("finance.einvoice.cancellation.refused", &base, &answer),
                 )
@@ -1481,16 +1514,17 @@ impl Einvoice {
         scope: &Scope,
         company_id: i64,
         recorded: &Recorded,
+        writer: Writer<'_>,
         event: NewEvent,
         (name, base, answer): (&str, &Value, &Answer),
     ) -> Result<bool> {
         let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
-            .write(
+            .begin(
                 client,
                 scope,
                 company_id,
-                CANCEL,
+                writer,
                 "finance.einvoice.cancel_document",
             )
             .await?;
@@ -1536,19 +1570,8 @@ impl Einvoice {
         }
         let environment = &recorded.document.environment;
         let credentials = self
-            .read_credentials(client, scope, company_id, environment)
+            .require_credentials(client, scope, company_id, environment)
             .await?;
-        if !credentials
-            .client_id
-            .as_deref()
-            .is_some_and(|id| !id.is_empty())
-            || !credentials
-                .client_secret
-                .as_deref()
-                .is_some_and(|secret| !secret.is_empty())
-        {
-            return Err(EinvoiceError::MissingCredentials);
-        }
         let target = company_target(company_id)?;
         let version = text(
             &self
@@ -1610,6 +1633,30 @@ impl Einvoice {
         Ok(certificate
             .key_matches(&key)
             .then_some(SigningKey { certificate, key }))
+    }
+
+    pub(crate) async fn require_credentials(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        company_id: i64,
+        environment: &str,
+    ) -> Result<Credentials> {
+        let credentials = self
+            .read_credentials(client, scope, company_id, environment)
+            .await?;
+        if !credentials
+            .client_id
+            .as_deref()
+            .is_some_and(|id| !id.is_empty())
+            || !credentials
+                .client_secret
+                .as_deref()
+                .is_some_and(|secret| !secret.is_empty())
+        {
+            return Err(EinvoiceError::MissingCredentials);
+        }
+        Ok(credentials)
     }
 
     async fn credentials(
@@ -1894,7 +1941,7 @@ fn write_refusal(error: WriteError) -> EinvoiceError {
 }
 
 /// The two identifiers a submit or poll job carries, and nothing else.
-fn job_args(company_id: i64, document_id: i64) -> Value {
+pub(crate) fn job_args(company_id: i64, document_id: i64) -> Value {
     json!({ "company_id": company_id, "document_id": document_id })
 }
 

@@ -1,9 +1,9 @@
-//! The submit and poll jobs (Bilimbi `Bilimbi.Finance.Einvoice.SubmitWorker`
+//! The clearance jobs. Submit and poll (Bilimbi `Bilimbi.Finance.Einvoice.SubmitWorker`
 //! and `PollWorker`). The person queues the submit job with
 //! `Queue::enqueue_for`. The submit job queues the poll with
 //! `Queue::enqueue_next`, because a job channel cannot call `enqueue_for`.
 //! Each runs as the person who asked; the queue re-proves that person and
-//! their `finance.einvoice.documents.submit` grant on every attempt, and a
+//! their submit grant (cancel for cancellation) on every attempt, and a
 //! job without one is cancelled (`actor_refused`). The arguments are the
 //! company and document IDs and nothing else.
 //!
@@ -16,7 +16,7 @@
 //! while the authority is still processing.
 use crate::clearance::{Writer, POLL_WORKER, SUBMIT_WORKER};
 use crate::contributions::provenance;
-use crate::{Einvoice, MODULE, SUBMIT};
+use crate::{Einvoice, CANCEL, MODULE, SUBMIT};
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_module_registry::{Contribution, Provenance};
@@ -32,6 +32,11 @@ use std::sync::Arc;
 pub(crate) const SUBMIT_SERVICE: &str = "finance/einvoice.submit_job";
 /// The registry service of the poll job's handler.
 pub(crate) const POLL_SERVICE: &str = "finance/einvoice.poll_job";
+
+pub(crate) const REFRESH_SERVICE: &str = "finance/einvoice.refresh_job";
+pub(crate) const CANCEL_SERVICE: &str = "finance/einvoice.cancel_job";
+pub(crate) const REFRESH_WORKER: &str = "finance/einvoice-refresh";
+pub(crate) const CANCEL_WORKER: &str = "finance/einvoice-cancel";
 
 /// An exact allowlist: the two identifiers and nothing else reach the queue.
 fn validate_args(args: Value) -> Result<Value> {
@@ -64,11 +69,23 @@ inventory::submit! { Contribution::new(HANDLERS, POLL_WORKER, provenance!(), &Ha
     capability: SUBMIT,
 }) }
 
-/// Which of the two jobs a handler runs.
+inventory::submit! { Contribution::new(WORKERS, REFRESH_WORKER, provenance!(), &POLL_JOB) }
+inventory::submit! { Contribution::new(WORKERS, CANCEL_WORKER, provenance!(), &POLL_JOB) }
+inventory::submit! { Contribution::new(HANDLERS, REFRESH_WORKER, provenance!(), &HandlerBinding {
+    service: REFRESH_SERVICE,
+    capability: SUBMIT,
+}) }
+inventory::submit! { Contribution::new(HANDLERS, CANCEL_WORKER, provenance!(), &HandlerBinding {
+    service: CANCEL_SERVICE,
+    capability: CANCEL,
+}) }
+
+/// Which of the jobs a handler runs.
 #[derive(Clone, Copy)]
 pub(crate) enum Job {
     Submit,
     Poll,
+    Request(crate::clearance_requests::Request),
 }
 
 /// The queue handler of a job, bound to the facade.
@@ -100,6 +117,18 @@ impl Handler for ClearanceJob {
                 Job::Submit => {
                     self.einvoice
                         .submission(db, scope, company_id, document_id, Timestamp::now(), writer)
+                        .await
+                }
+                Job::Request(request) => {
+                    request
+                        .run(
+                            &self.einvoice,
+                            db,
+                            scope,
+                            execution,
+                            company_id,
+                            document_id,
+                        )
                         .await
                 }
                 Job::Poll => {
