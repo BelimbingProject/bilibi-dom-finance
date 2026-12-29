@@ -243,8 +243,22 @@ pub(crate) async fn link(
 
 /// The entry an approval posts: the journal's date, description, reference
 /// and lines (including transaction currency, exchange rate and amounts).
-pub(crate) fn entry(journal: &Journal) -> NewEntry {
-    NewEntry {
+pub(crate) async fn entry_for_approval(
+    client: &dyn OperationClient,
+    tenant: i64,
+    company: i64,
+    journal: &Journal,
+) -> crate::Result<NewEntry> {
+    // Another posting can win the company lock after submission or preview.
+    // Final approval runs this check again under that lock before posting.
+    if crate::opening::is_opening(client, tenant, company, journal.id).await?
+        && crate::opening::has_posted_entries(client, tenant, company).await?
+    {
+        return Err(LedgerError::ApprovalRefused(
+            "Reject this opening journal because the book already has posted entries.".into(),
+        ));
+    }
+    Ok(NewEntry {
         entry_date: journal.entry_date,
         description: journal.description.clone(),
         reference: journal.reference.clone(),
@@ -263,7 +277,7 @@ pub(crate) fn entry(journal: &Journal) -> NewEntry {
                 dimensions: crate::dimensions::tags_of(&line.dimensions),
             })
             .collect(),
-    }
+    })
 }
 
 /// Lightweight journal metadata and total debit for approval inspection.

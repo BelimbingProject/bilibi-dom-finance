@@ -2986,7 +2986,7 @@ impl Ledger {
             scope,
             company_id,
             &book,
-            &journals::entry(&journal),
+            &journals::entry_for_approval(tx.sql(), tenant, company_id, &journal).await?,
             None,
             entries::Inactive::Listed(&[]),
             line_currency::CurrencyPolicy::AllowWithdrawn,

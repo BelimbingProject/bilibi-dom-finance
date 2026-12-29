@@ -275,6 +275,24 @@ async fn main() -> Outcome<()> {
     }
     assert_eq!(before, pin(db, &ledger, &manager).await?);
     println!("PASS: direct, impersonated and live agent self-approval refused; no entry or journal decision");
+    // Both submissions are waiting on an empty book. Approve the ordinary
+    // journal first to reproduce the gap between opening submission and posting.
+    let opening = ledger
+        .submit_opening_balances(
+            db,
+            &manager,
+            COMPANY,
+            &bilibi_finance_ledger::OpeningBalances {
+                conversion_date: date(2026, 1, 1),
+                currency_code: installed.book.currency_code.clone(),
+                source_reference: "CLOSING-2025".into(),
+                csv: "source_id,account_code,debit,credit\nbank,1000,100,\ncapital,3000,,100\n"
+                    .into(),
+                replaces_journal_id: None,
+            },
+        )
+        .await?;
+    assert_eq!(opening.status, JournalStatus::Submitted);
     let vote = action(
         &item(db, &engine, &reviewer, &journal).await?,
         "finance-journal-replay-proof",
@@ -311,6 +329,27 @@ async fn main() -> Outcome<()> {
         JournalStatus::Approved
     );
     println!("PASS: independent approval and duplicate commit post exactly one entry");
+
+    assert!(matches!(
+        ledger.approve_journal(db, &reviewer, COMPANY, opening.id).await,
+        Err(LedgerError::ApprovalRefused(message)) if message.contains("posted entries")
+    ));
+    assert_eq!(pin(db, &ledger, &manager).await?, before + 1);
+    assert_eq!(
+        item(db, &engine, &reviewer, &opening).await?.request.state,
+        "awaiting"
+    );
+    let rejected = ledger
+        .reject_journal(
+            db,
+            &reviewer,
+            COMPANY,
+            opening.id,
+            "The first entry has posted",
+        )
+        .await?;
+    assert_eq!(rejected.status, JournalStatus::Rejected);
+    println!("PASS: an intervening posting prevents opening approval and still allows rejection");
 
     policy(db, &ledger, &engine, &manager, true).await?;
     let exceptional = ledger
