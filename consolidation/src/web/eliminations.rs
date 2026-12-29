@@ -699,7 +699,7 @@ impl Screen {
     }
 
     /// Opens the prepare dialog for a template, with the month a link asked
-    /// for or the page's filtered month.
+    /// for or the first month of the page's filter.
     fn open_prepare(&mut self, id: i64, period: Option<String>) {
         let Some(template) = self.template(id).cloned() else {
             return;

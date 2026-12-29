@@ -1,6 +1,6 @@
-//! The intercompany check's records: for a group and month, the two sides of
-//! each company pair on the elimination accounts, their difference, and the
-//! elimination lines no pair could be built from.
+//! The intercompany check's records: for a group and a run of months, the two
+//! sides of each company pair on the elimination accounts, their difference,
+//! and the elimination lines no pair could be built from.
 use crate::elimination_types::LineRole;
 use serde::Serialize;
 use std::fmt;
@@ -87,7 +87,7 @@ pub struct IntercompanyUnassigned {
     pub counterpart_company_name: Option<String>,
 }
 
-/// The whole check for one group and month.
+/// The whole check for one group and a run of months.
 #[derive(Clone, Debug, Serialize)]
 pub struct IntercompanyCheck {
     pub group_id: i64,

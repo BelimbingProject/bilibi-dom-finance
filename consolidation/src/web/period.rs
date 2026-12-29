@@ -29,6 +29,7 @@ impl MonthFilter {
     pub(super) fn new(id: &str, query: &HashMap<String, String>) -> Self {
         let clock = Clock {
             timezone: "Etc/UTC".into(),
+            // company-day: a placeholder; sync sets the company or tenant clock.
             today: jiff::Timestamp::now()
                 .to_zoned(jiff::tz::TimeZone::UTC)
                 .date(),

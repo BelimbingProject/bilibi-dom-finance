@@ -1,8 +1,9 @@
-//! The intercompany check: for one consolidation group and month, the two
-//! sides recorded on the elimination accounts, company pair by company pair or
-//! as a group comparison, with the difference between them. The counterpart of an elimination line is the
-//! member company stored on it; a line whose counterpart company is not
-//! readable goes to the unassigned bucket, never guessed from its text.
+//! The intercompany check: for one consolidation group and a run of months,
+//! the two sides recorded on the elimination accounts, company pair by
+//! company pair or as a group comparison, with the difference between them.
+//! The counterpart of an elimination line is the member company stored on it;
+//! a line whose counterpart company is not readable goes to the unassigned
+//! bucket, never guessed from its text.
 use crate::elimination_store as store;
 use crate::elimination_types::{month_start, EntryFilter, LineRole};
 use crate::groups::authorize;
