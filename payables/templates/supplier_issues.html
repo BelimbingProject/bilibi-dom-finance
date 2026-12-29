@@ -1,0 +1,13 @@
+{% import "components.html" as ui %}
+{% call ui::card(id=id, role="alert") %}
+{% call ui::section_heading(id=heading_id, title="Needs supplier check") %}{% endcall %}
+<p class="mt-2 text-sm text-ink">{{ summary }}</p>
+<ul class="mt-2 list-disc space-y-1 pl-5 text-sm text-ink">
+{% for item in items %}
+  <li id="{{ item.dom_id }}">
+    {% if let Some(bill_href) = item.bill_href %}<a href="{{ bill_href }}" class="font-medium text-action hover:underline">{{ item.bill_label }}</a> · {% endif %}Line {{ item.line_number }} ({{ item.order_ref }}): bill is for {{ item.bill_vendor }} · {{ item.order_vendor }}
+  </li>
+{% endfor %}
+</ul>
+<div class="mt-2 flex flex-wrap gap-2">{{ actions }}</div>
+{% endcall %}

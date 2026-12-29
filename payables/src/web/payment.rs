@@ -30,6 +30,7 @@ pub(super) struct Request {
     payment: Option<Payment>,
     reversal: Option<Payment>,
     batch_link: Option<crate::PaymentBatchLink>,
+    supplier_issues: Vec<crate::supplier_issues::BillSupplierIssue>,
     bills: HashMap<i64, Document>,
     accounts: Vec<Account>,
     units: Option<MinorUnits>,
@@ -67,6 +68,7 @@ impl Request {
             payment: None,
             reversal: None,
             batch_link: None,
+            supplier_issues: Vec::new(),
             bills: HashMap::new(),
             accounts: vec![],
             units: None,
@@ -115,6 +117,7 @@ impl Request {
         self.payment = None;
         self.reversal = None;
         self.batch_link = None;
+        self.supplier_issues.clear();
         self.bills.clear();
         self.panels.clear();
         self.awaits_someone_else = false;
@@ -162,6 +165,23 @@ impl Request {
         let Some(request) = &self.request else {
             return Ok(());
         };
+        if let Ok(mut answer) = self
+            .pages
+            .contracts
+            .read(
+                db,
+                scope,
+                "finance.payables.payment_request.get",
+                &json!({"company_id": company, "request_id": request.id}),
+            )
+            .await
+        {
+            if answer["result"]["supplier_issues"].is_array() {
+                self.supplier_issues =
+                    serde_json::from_value(answer["result"]["supplier_issues"].take())
+                        .unwrap_or_default();
+            }
+        }
         if let Some(id) = request.decision.as_ref().and_then(|d| d.payment_id) {
             self.payment = self
                 .pages
@@ -631,22 +651,35 @@ impl Request {
                 },
             })?);
         }
+        let mut title_actions = status.clone();
+        if !self.supplier_issues.is_empty() {
+            title_actions.push(&f::badge(
+                "Needs supplier check",
+                bilibi_ui::BadgeKind::Warning,
+                false,
+            )?);
+        }
+        let mut page_parts = Vec::new();
+        if let Some(card) = super::supplier_issues::payment_card(&self.supplier_issues)? {
+            page_parts.push(card);
+        }
+        page_parts.push(DocumentLayout::render(
+            "payables-payment-layout",
+            sections,
+            render(Summary {
+                facts: render(Facts {
+                    id: "payables-payment-summary",
+                    items: summary,
+                })?,
+                extra: parts,
+            })?,
+        )?);
         View {
             flash,
-            title_actions: status,
+            title_actions,
             subtitle: "",
             actions: self.header_actions(r, &title)?,
-            layout: DocumentLayout::render(
-                "payables-payment-layout",
-                sections,
-                render(Summary {
-                    facts: render(Facts {
-                        id: "payables-payment-summary",
-                        items: summary,
-                    })?,
-                    extra: parts,
-                })?,
-            )?,
+            parts: page_parts,
             title,
             dialog,
         }
@@ -944,7 +977,7 @@ struct View<'a> {
     title: String,
     subtitle: &'a str,
     actions: Html,
-    layout: Html,
+    parts: Vec<Html>,
     dialog: Option<Html>,
 }
 

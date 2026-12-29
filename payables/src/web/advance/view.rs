@@ -197,7 +197,7 @@ impl AdvancePage {
             title_actions: advance_status(&p.status)?,
             subtitle: format!("Supplier advance to {}", p.party_name),
             actions: self.header_actions(p, &title)?,
-            layout: DocumentLayout::render(
+            parts: vec![DocumentLayout::render(
                 "payables-advance-layout",
                 render(Sections { facts, allocations })?,
                 render(Summary {
@@ -206,7 +206,7 @@ impl AdvancePage {
                         items: summary_items,
                     })?,
                 })?,
-            )?,
+            )?],
             title,
             dialog,
         }
@@ -363,7 +363,7 @@ struct View<'a> {
     title: String,
     subtitle: String,
     actions: Html,
-    layout: Html,
+    parts: Vec<Html>,
     dialog: Option<Html>,
 }
 

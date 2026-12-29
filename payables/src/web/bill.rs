@@ -52,6 +52,7 @@ pub(super) struct Bill {
     matches: ListColumns,
     settlements_cols: ListColumns,
     payments: Vec<crate::agent_operations::BillPayment>,
+    supplier_issues: Vec<crate::supplier_issues::BillSupplierIssue>,
     read_failed: bool,
     applied: Vec<crate::prepayments::operations::Applied>,
     advances: super::advances::Available,
@@ -118,6 +119,7 @@ impl Bill {
                 &["amount"],
             )?,
             payments: Vec::new(),
+            supplier_issues: Vec::new(),
             read_failed: false,
             applied: vec![],
             advances: Default::default(),
@@ -135,6 +137,7 @@ impl Bill {
         self.document = None;
         self.read_failed = false;
         self.payments.clear();
+        self.supplier_issues.clear();
         self.can_contra = false;
         self.contra_party = None;
         (self.units, self.accounts) = self.pages.account_context(db, scope).await?;
@@ -165,6 +168,10 @@ impl Bill {
                     return Ok(());
                 };
                 self.payments = payments;
+            }
+            if !historical && result["supplier_issues"].is_array() {
+                self.supplier_issues = serde_json::from_value(result["supplier_issues"].take())
+                    .map_err(|_| Error::Internal)?;
             }
             self.applied = serde_json::from_value(result["prepayment_allocations"].take())
                 .map_err(|_| Error::Internal)?;

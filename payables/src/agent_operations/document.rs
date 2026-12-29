@@ -40,10 +40,23 @@ pub(super) async fn get(
         } else {
             None
         };
+        let supplier_issues = if record.document_type == "bill" && record.status != "voided" {
+            crate::supplier_issues::for_document(
+                client,
+                &owner()?.parties,
+                scope,
+                company,
+                document,
+            )
+            .await?
+        } else {
+            Vec::new()
+        };
         let mut result = document_value(record);
         if let Some(payments) = payments {
             result["payment_allocations"] = json!(payments);
         }
+        result["supplier_issues"] = json!(supplier_issues);
         result
     };
     result["prepayment_allocations"] = crate::prepayments::operations::applied(
