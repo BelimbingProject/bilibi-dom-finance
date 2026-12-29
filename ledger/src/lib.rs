@@ -1642,8 +1642,19 @@ impl Ledger {
         company_id: i64,
     ) -> Result<Vec<i64>> {
         let client = db.get().await.map_err(Error::from)?;
-        agent_operations::authorize_on(&**client, scope, company_id, VIEW).await?;
-        Ok(bank_links::account_ids(&**client, scope.tenant(), company_id).await?)
+        self.bank_linked_account_ids_on(&**client, scope, company_id)
+            .await
+    }
+
+    /// Bank-linked choices on the caller's operation connection.
+    pub async fn bank_linked_account_ids_on(
+        &self,
+        client: &dyn bilibi_agent_api::OperationClient,
+        scope: &Scope,
+        company_id: i64,
+    ) -> Result<Vec<i64>> {
+        agent_operations::authorize_on(client, scope, company_id, VIEW).await?;
+        Ok(bank_links::account_ids(client, scope.tenant(), company_id).await?)
     }
 
     /// One posted record of `module`, as that module describes it for its

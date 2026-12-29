@@ -41,6 +41,7 @@ bilibi_menu::contribute!(
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "finance/payroll.pages", bilibi_module_registry::Provenance { module: MODULE, source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
     service: "finance/payroll.pages",
     contracts: &[
+        ("record_settlement", "finance.payroll.claim.settle"),
         ("confirm_reversal", "finance.payroll.posting.reverse"),
         ("post_all_claims", "finance.payroll.claim.post"),
         ("post_claim", "finance.payroll.claim.post"),

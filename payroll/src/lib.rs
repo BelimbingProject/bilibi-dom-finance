@@ -5,6 +5,7 @@ mod configuration;
 mod contributions;
 mod evidence;
 mod posting;
+mod settlement;
 mod source;
 mod store;
 mod web;
@@ -33,6 +34,7 @@ inventory::submit! {
             ("finance-payroll-001-payroll", include_str!("../migrations/001-payroll.sql")),
             ("finance-payroll-002-people-source", include_str!("../migrations/002-people-source.sql")),
             ("finance-payroll-003-claim-currency-decimals", include_str!("../migrations/003-claim-currency-decimals.sql")),
+            ("finance-payroll-004-claim-settlement", include_str!("../migrations/004-claim-settlement.sql")),
         ],
         services: &[
             Service {
@@ -153,6 +155,7 @@ pub struct MappingChange {
 pub struct Posting {
     pub id: i64,
     pub source_kind: String,
+    pub claim_posting_id: Option<i64>,
     pub source_id: i64,
     pub source_reference: String,
     pub entry_id: i64,
@@ -235,9 +238,10 @@ impl Payroll {
         let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company, VIEW).await?;
         self.require_source()?;
-        let claims = source::claims(&**client, scope, company).await?;
-        let mut rows = claims.iter().map(|c| serde_json::json!({"id":c.id,"reference":c.reference,"currency_code":c.currency_code,"approved_on":c.approved_on.map(|d|d.to_string()),"amount":c.amount.to_string(),"category_code":c.category_code})).collect::<Vec<_>>();
+        let mut rows = source::claim_rows(&**client, scope, company).await?;
         self.source_standing(&**client, scope, company, "claim", &mut rows)
+            .await?;
+        self.settlement_standing(client, scope, company, &mut rows)
             .await?;
         Ok(rows)
     }

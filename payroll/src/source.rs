@@ -55,6 +55,8 @@ struct ClaimApproved {
     approved_amount: String,
     approval_date: String,
     category_code: String,
+    reimbursed_at: Option<String>,
+    payment_reference: Option<String>,
 }
 
 struct People;
@@ -117,6 +119,18 @@ impl Subscribe for People {
                     let amount = exact(&claim.approved_amount)?;
                     let old = tx.query_opt("SELECT to_jsonb(c) FROM finance_payroll_source_claims c WHERE tenant_id=$1 AND company_id=$2 AND claim_id=$3", &[&tenant,&company,&claim.claim_id]).await?.map(|r| r.get::<_,Value>(0));
                     let reimbursed = event.name == CLAIM_REIMBURSED;
+                    let paid_at = if reimbursed {
+                        claim
+                            .reimbursed_at
+                            .as_deref()
+                            .map(str::parse::<jiff::Timestamp>)
+                            .transpose()
+                            .map_err(|_| Error::Invalid)?
+                            .map(|t| t.to_string())
+                    } else {
+                        None
+                    };
+                    let reference = claim.payment_reference.filter(|_| reimbursed);
                     if let Some(old) = old {
                         // Reimbursement adds standing, never changes the frozen
                         // approval facts (including when an approval is replayed).
@@ -129,11 +143,11 @@ impl Subscribe for People {
                             return Err(Error::Invalid);
                         }
                         if reimbursed && old["reimbursed"] != true {
-                            let new: Value = tx.query_one("UPDATE finance_payroll_source_claims SET reimbursed=true,event_key=$4 WHERE tenant_id=$1 AND company_id=$2 AND claim_id=$3 RETURNING to_jsonb(finance_payroll_source_claims.*)", &[&tenant,&company,&claim.claim_id,&event.key]).await?.get(0);
+                            let new: Value = tx.query_one("UPDATE finance_payroll_source_claims SET reimbursed=true,event_key=$4,reimbursed_at=$5::text::timestamptz,payment_reference=$6 WHERE tenant_id=$1 AND company_id=$2 AND claim_id=$3 RETURNING to_jsonb(finance_payroll_source_claims.*)", &[&tenant,&company,&claim.claim_id,&event.key,&paid_at,&reference]).await?.get(0);
                             changes.push(store::change("source_claim", old, new));
                         }
                     } else {
-                        insert(tx, tenant, claim.company_id, "source_claim", "finance_payroll_source_claims", json!({"claim_id":claim.claim_id,"reference":claim.reference,"currency_code":claim.currency,"approved_on":date.to_string(),"amount":amount.to_string(),"category_code":claim.category_code,"reimbursed":reimbursed,"event_key":event.key}), &mut changes).await?;
+                        insert(tx, tenant, claim.company_id, "source_claim", "finance_payroll_source_claims", json!({"claim_id":claim.claim_id,"reference":claim.reference,"currency_code":claim.currency,"approved_on":date.to_string(),"amount":amount.to_string(),"category_code":claim.category_code,"reimbursed":reimbursed,"reimbursed_at":paid_at,"payment_reference":reference,"event_key":event.key}), &mut changes).await?;
                     }
                 }
                 _ => return Err(Error::Invalid),
@@ -230,4 +244,25 @@ pub(crate) async fn claims(
     company: i64,
 ) -> Result<Vec<Claim>> {
     client.query("SELECT claim_id,reference,currency_code,approved_on::text,amount,category_code FROM finance_payroll_source_claims WHERE tenant_id=$1 AND company_id=$2 ORDER BY approved_on DESC,claim_id DESC", &[&scope.tenant(),&company]).await?.iter().map(|r| Ok(Claim {id:r.get(0),reference:r.get(1),currency_code:r.get(2),approved_on:Some(r.get::<_,String>(3).parse().map_err(|_| Error::Internal)?),amount:exact(r.get(4))?,category_code:Some(r.get(5))})).collect()
+}
+
+pub(crate) async fn claim_rows(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company: i64,
+) -> Result<Vec<Value>> {
+    Ok(client
+        .query(
+            "SELECT to_jsonb(c) FROM (
+        SELECT claim_id AS id, reference, currency_code, approved_on, amount, category_code,
+               reimbursed, (reimbursed_at AT TIME ZONE base_company_zone($1,$2))::date AS paid_on,
+               payment_reference
+        FROM finance_payroll_source_claims WHERE tenant_id=$1 AND company_id=$2
+        ORDER BY approved_on DESC,claim_id DESC) c",
+            &[&scope.tenant(), &company],
+        )
+        .await?
+        .iter()
+        .map(|r| r.get(0))
+        .collect())
 }
