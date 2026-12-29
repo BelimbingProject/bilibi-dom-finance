@@ -696,6 +696,18 @@ impl Payables {
                 }
                 e => e,
             })?;
+            // Use the account frozen at posting, even after a supplier or
+            // company default changes. This is a payment field, not a line error.
+            if b.payable_account_id == Some(input.paid_from_account_id) {
+                return Err(invalid(
+                    "paid_from_account_id",
+                    if decided_request {
+                        "Reject this request because it pays a bill from its own payable account."
+                    } else {
+                        "Choose a bank, cash, card or clearing account instead of the bill's payable account."
+                    },
+                ));
+            }
             total = total + amount;
             if latest
                 .as_ref()

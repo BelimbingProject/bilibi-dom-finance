@@ -307,27 +307,58 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "party_document_number",
         "already recorded",
     );
-    let requested = p
-        .submit_payment(
+    // The first bill keeps the supplier override after the supplier returns
+    // to the company default. Neither bill can fund a combined payment.
+    let mut standard = input.clone();
+    standard.payable_account_id = None;
+    p.update_vendor(db, &manager, 1, id, &standard).await?;
+    let second = p
+        .create_bill(db, &manager, 1, &draft("STANDARD-BILL"))
+        .await?;
+    let second = bilibi_finance_walkthrough_fixture::payables::approve_then_post(
+        db, &p, &reviewer, &manager, 1, second.id,
+    )
+    .await?;
+    assert_eq!(second.payable_account_id, Some(payable));
+    let mut settlement = bilibi_finance_walkthrough_fixture::payments::request(
+        id,
+        bill.id,
+        vendor_control.id,
+        money("10"),
+        date(2026, 10, 12),
+    );
+    refused(
+        p.submit_payment(db, &manager, 1, &settlement).await,
+        "paid_from_account_id",
+        "payable account",
+    );
+    settlement.allocations.push(AllocationInput {
+        document_id: second.id,
+        amount: money("20"),
+    });
+    for account_id in [vendor_control.id, payable] {
+        settlement.paid_from_account_id = account_id;
+        refused(
+            p.submit_payment(db, &manager, 1, &settlement).await,
+            "paid_from_account_id",
+            "payable account",
+        );
+    }
+    let card = ledger
+        .create_account(
             db,
             &manager,
             1,
-            &NewPayment {
-                payment_date: date(2026, 10, 12),
-                vendor_id: Some(id),
-                supplier_key: None,
-                paid_from_account_id: bank,
-                exchange_rate: None,
-                reference: None,
-                description: None,
-                allocations: vec![AllocationInput {
-                    document_id: bill.id,
-                    amount: money("10"),
-                }],
-                already_paid: false,
-            },
+            &bilibi_finance_ledger::NewAccount::new(
+                "2200",
+                "Company card",
+                bilibi_finance_ledger::AccountType::Liability,
+            ),
         )
         .await?;
+    settlement.paid_from_account_id = card.id;
+    settlement.already_paid = true;
+    let requested = p.submit_payment(db, &manager, 1, &settlement).await?;
     assert_eq!(requested.vendor_id, Some(id));
     // Embed slots: the payment page draws a header panel and one below for
     // the manager, and a viewer without the header panel's capability sees
@@ -416,6 +447,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let payment = p.approve_payment(db, &reviewer, 1, requested.id).await?;
     assert_eq!(payment.party_key, format!("vendor:{id}"));
     assert_eq!(payment.vendor_id, Some(id));
+    let entry = ledger.get_entry(db, &manager, 1, payment.entry_id).await?;
+    assert!(entry
+        .lines
+        .iter()
+        .any(|l| l.account_id == card.id && l.credit == money("30")));
+    for (account_id, amount) in [(vendor_control.id, "10"), (payable, "20")] {
+        assert!(entry
+            .lines
+            .iter()
+            .any(|l| l.account_id == account_id && l.debit == money(amount)));
+    }
+    println!("Supplier payment: both original payable accounts refused, separate card credited.");
     db.get()
         .await?
         .execute(

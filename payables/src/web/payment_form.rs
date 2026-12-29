@@ -3,7 +3,7 @@
 //! for it; this saves the request through `finance.payables.payment.submit`,
 //! the contract the agent doors call. Someone else approves it afterwards.
 use super::{company, format as f, record_id, render, Pages, Written, PAYMENTS};
-use crate::{AgedParty, AgingQuery, SUBMIT_PAYMENTS};
+use crate::{AgedDocument, AgedParty, AgingQuery, SUBMIT_PAYMENTS};
 use askama::Template;
 use bilibi_database::{Error, Result};
 use bilibi_finance_ledger::{Account, AccountType, MinorUnits, Money, MoneySeen};
@@ -16,7 +16,7 @@ use bilibi_ui::{
 };
 use jiff::civil::Date;
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 const PREFIX: &str = "payment";
 
@@ -79,18 +79,23 @@ impl PaymentForm {
         })
     }
 
+    fn selected_bills(&self) -> impl Iterator<Item = &AgedDocument> {
+        self.party()
+            .into_iter()
+            .flat_map(|p| &p.documents)
+            .filter(move |doc| {
+                self.draft
+                    .amounts
+                    .get(&doc.id)
+                    .is_some_and(|a| !a.trim().is_empty())
+            })
+    }
+
     fn active_currency(&self) -> Option<String> {
-        let party = self.party()?;
-        for doc in &party.documents {
-            if self
-                .draft
-                .amounts
-                .get(&doc.id)
-                .is_some_and(|a| !a.trim().is_empty())
-            {
-                return Some(doc.currency_code.clone());
-            }
+        if let Some(doc) = self.selected_bills().next() {
+            return Some(doc.currency_code.clone());
         }
+        let party = self.party()?;
         let first = party.documents.first()?;
         if party
             .documents
@@ -140,8 +145,7 @@ impl PaymentForm {
                 }),
             )
             .await;
-        // Accounts linked to a bank account come first, then other asset
-        // accounts; the choice itself is as wide as it always was.
+        // Keep the full ordered list so clearing amounts restores the choices.
         let linked = self
             .pages
             .ledger
@@ -554,7 +558,25 @@ impl PaymentForm {
         }
     }
 
-    pub(super) fn body(&self) -> Result<String> {
+    /// Reconcile every way amounts change, including bill and statement
+    /// prefills and Pay everything owed. Never silently pick another account.
+    fn paid_from_choices(&mut self) -> Vec<Choice> {
+        let excluded: BTreeSet<_> = self
+            .selected_bills()
+            .map(|b| b.control_account_id)
+            .collect();
+        let selected = self.draft.account.parse::<i64>().ok();
+        if selected.is_some_and(|id| excluded.contains(&id)) {
+            self.draft.account.clear();
+        }
+        self.accounts
+            .iter()
+            .filter(|a| !excluded.contains(&a.id))
+            .map(|a| Choice::new(&a.name, a.id.to_string()).detail(&a.code))
+            .collect()
+    }
+
+    pub(super) fn body(&mut self) -> Result<String> {
         let returning = self.seen.as_ref().and_then(|seen| seen.back(None));
         let back = render(BackLink {
             href: returning.as_deref().unwrap_or(PAYMENTS),
@@ -577,6 +599,7 @@ impl PaymentForm {
             .map_err(|_| Error::Internal);
         }
         let units = self.units.ok_or(Error::Internal)?;
+        let paid_from = self.paid_from_choices();
         let d = &self.draft;
         let field = |key: &str, element: &str, label: &str, value: &str| {
             Field::in_form(PREFIX, key)
@@ -609,8 +632,7 @@ impl PaymentForm {
                         .collect(),
                 )
                 .required(),
-            field("reference", "reference", "Reference", &d.reference)
-                .hint("Your bank reference or cheque number, if you have one."),
+            field("reference", "reference", "Reference", &d.reference),
             field("description", "description", "Description", &d.description),
         ];
         if let Some(cur) = self.active_currency().filter(|c| *c != self.currency) {
@@ -641,20 +663,14 @@ impl PaymentForm {
             .aria_label("Paid from")
             .value(d.account.clone())
             .placeholder("Search accounts")
-            .options(
-                self.accounts
-                    .iter()
-                    .map(|a| Choice::new(&a.name, a.id.to_string()).detail(&a.code))
-                    .collect(),
-            )
-            .errors(self.errors_for("payables-pay-account"))
-            .hint("The bank or cash account you pay from.");
+            .options(paid_from)
+            .errors(self.errors_for("payables-pay-account"));
         let already_paid = Field::in_form(PREFIX, "already_paid")
             .id("payables-pay-already-paid")
             .label("Already paid")
             .kind(InputKind::Switch)
             .value(if d.already_paid { "true" } else { "false" })
-            .hint("By cheque, cash or online banking, not a payment file.");
+            .hint("Turn on for payments made outside a bank payment file.");
         let mut rows = Vec::new();
         if let Some(party) = self.party() {
             for doc in &party.documents {
@@ -828,11 +844,6 @@ impl PaymentForm {
             details,
             account,
             already_paid,
-            subtitle: if d.already_paid {
-                "Nothing posts to the books until someone else approves the request."
-            } else {
-                "Nothing is paid until someone else approves the request."
-            },
             rows,
             fill,
             none_owed,
@@ -916,9 +927,9 @@ impl PaymentForm {
                 flash: Some((
                     StatusKind::Success,
                     if self.draft.already_paid {
-                        "Payment recorded. Nothing posts until someone else approves it."
+                        "Payment recorded for approval."
                     } else {
-                        "Payment requested. Nothing is paid until someone else approves it."
+                        "Payment requested."
                     }
                     .into(),
                 )),
@@ -973,7 +984,6 @@ struct View {
     details: Vec<Field>,
     account: Combobox,
     already_paid: Field,
-    subtitle: &'static str,
     rows: Vec<Row>,
     fill: Option<(Html, Html)>,
     none_owed: bool,
