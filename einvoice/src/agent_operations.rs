@@ -159,16 +159,32 @@ impl Einvoice {
         scope: &Scope,
         company: i64,
         document: i64,
-    ) -> Result<DocumentView> {
+        job: Option<i64>,
+    ) -> Result<Value> {
         self.operation_company(client, scope, company, VIEW).await?;
+        // Observe the job first so a completed job cannot accompany a stale document.
+        let request = match job {
+            Some(job) => Some(
+                clearance_requests::request_status(client, scope.tenant(), company, document, job)
+                    .await?,
+            ),
+            None => None,
+        };
         let recorded = documents::fetch(client, scope.tenant(), company, document)
             .await?
             .ok_or(EinvoiceError::DocumentNotFound)?;
         let portal = self
             .portal_on(client, &recorded.document.environment)
             .await?;
-        self.view_on(client, scope, company, recorded, &portal)
-            .await
+        let mut result = json!(
+            self.view_on(client, scope, company, recorded, &portal)
+                .await?
+        );
+        result["path"] = json!(format!("/finance/einvoice/documents/{document}"));
+        if let Some(request) = request {
+            result["request"] = request;
+        }
+        Ok(result)
     }
 
     async fn documents_on(
@@ -620,15 +636,20 @@ impl ReadHandler for Read {
                         .map_err(failure)?;
                     json!({"records": records})
                 }
-                Self::Get => json!(service
+                Self::Get => service
                     .operation_document(
                         client,
                         scope,
                         company,
-                        id(input, "document_id").map_err(failure)?
+                        id(input, "document_id").map_err(failure)?,
+                        input
+                            .get("job_id")
+                            .map(|_| id(input, "job_id"))
+                            .transpose()
+                            .map_err(failure)?,
                     )
                     .await
-                    .map_err(failure)?),
+                    .map_err(failure)?,
                 Self::List => {
                     let limit = input["page_size"].as_i64().unwrap_or(50).min(100);
                     let before = input
@@ -708,6 +729,11 @@ pub(super) fn get() -> Value {
         json!({"company_id":identifier(),"document_id":identifier()}),
     )
 }
+fn document_read() -> Value {
+    let mut schema = get();
+    schema["properties"]["job_id"] = identifier();
+    schema
+}
 fn list() -> Value {
     object(
         &["company_id"],
@@ -749,7 +775,9 @@ inventory::submit! { Contribution::new(DEFINITIONS,"finance/einvoice.operations"
     operations:&[
         Operation {key:"finance.einvoice.document.issue",title:"Issue an e-invoice document",summary:"Record an immutable fiscal document linked to a Receivables or Payables entry. Requires ledger view too. Does not submit or post a second entry.",keywords:&["invoice","self-billed","tax document"],capability:ISSUE,input:issue,output,handler:Handler::SafeWrite(&Issue),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.einvoice.document.submit",title:"Send an e-invoice to the tax authority",summary:"Queue an issued, released, refused or invalid document for submission. The authority's answer arrives later as a new status; read the document to see it.",keywords:&["submit","send","MyInvois"],capability:SUBMIT,input:get,output,handler:Handler::SafeWrite(&Submit),channels:Channels::Every,step_up:&[]},
-        Operation {key:"finance.einvoice.document.get",title:"Read an e-invoice document",summary:"Read immutable parties, lines and totals, status events, authority identifiers, source links and ledger follow-up flags.",keywords:&[],capability:VIEW,input:get,output,handler:Handler::Read(&Read::Get),channels:Channels::Every,step_up:&[]},
+        Operation {key:"finance.einvoice.document.refresh",title:"Refresh an e-invoice status",summary:"Queue a status check with the tax authority. Pass the returned job_id to finance.einvoice.document.get to track it.",keywords:&["refresh","status","MyInvois"],capability:SUBMIT,input:get,output,handler:Handler::SafeWrite(&clearance_requests::Request::Refresh),channels:Channels::Every,step_up:&[]},
+        Operation {key:"finance.einvoice.document.cancel",title:"Cancel an e-invoice",summary:"Request cancellation of a valid or buyer-rejected e-invoice before its deadline. Give a reason of 1 to 300 characters. Track the job_id with finance.einvoice.document.get.",keywords:&["cancel","cancellation","MyInvois"],capability:CANCEL,input:clearance_requests::cancel_input,output,handler:Handler::SafeWrite(&clearance_requests::Request::Cancel),channels:Channels::Every,step_up:&[]},
+        Operation {key:"finance.einvoice.document.get",title:"Read an e-invoice document",summary:"Read immutable parties, lines and totals, status events, authority identifiers, source links and ledger follow-up flags. Include job_id to track a refresh or cancellation.",keywords:&[],capability:VIEW,input:document_read,output,handler:Handler::Read(&Read::Get),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.einvoice.document.list",title:"List e-invoice documents",summary:"Read document summaries newest first with an exclusive before cursor; at most 100 per page, default 50.",keywords:&[],capability:VIEW,input:list,output,handler:Handler::Read(&Read::List),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.einvoice.party.prefill",title:"Prefill an e-invoice party",summary:"Read visible Core company facts and active billing address for a fiscal draft; restricted company facts refuse the prefill.",keywords:&[],capability:VIEW,input:prefill_party,output,handler:Handler::Read(&Read::PrefillParty),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.einvoice.source.list",title:"List records that can get an e-invoice",summary:"Read the newest issued invoices and credit notes with no e-invoice that stands, each as the source to start one from; complete is false when older ones were not looked at.",keywords:&["invoice","credit note"],capability:VIEW,input:company_only,output,handler:Handler::Read(&Read::Sources),channels:Channels::Every,step_up:&[]},

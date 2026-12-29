@@ -28,6 +28,7 @@ mod authority;
 mod buyer_prefill;
 mod certificate;
 mod clearance;
+mod clearance_requests;
 mod code_lists;
 mod configuration;
 mod consolidation;
@@ -130,6 +131,7 @@ inventory::submit! {
             ("finance-einvoice-003-source-links", include_str!("../migrations/003-source-links.sql")),
             ("finance-einvoice-004-currency-decimals", include_str!("../migrations/004-currency-decimals.sql")),
             ("finance-einvoice-005-environment", include_str!("../migrations/005-environment.sql")),
+            ("finance-einvoice-006-clearance-requests", include_str!("../migrations/006-clearance-requests.sql")),
         ],
         services: &[
             Service { id: SERVICE, factory: |services| {
@@ -169,6 +171,8 @@ inventory::submit! {
             )) },
             Service { id: workers::SUBMIT_SERVICE, factory: |services| workers::handler(services, workers::Job::Submit) },
             Service { id: workers::POLL_SERVICE, factory: |services| workers::handler(services, workers::Job::Poll) },
+            Service { id: workers::REFRESH_SERVICE, factory: |services| workers::handler(services, workers::Job::Request(clearance_requests::Request::Refresh)) },
+            Service { id: workers::CANCEL_SERVICE, factory: |services| workers::handler(services, workers::Job::Request(clearance_requests::Request::Cancel)) },
             Service { id: web::control::SERVICE, factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::control::Pages {
                 einvoice: services.get(SERVICE)?,
                 contracts: services.get(bilibi_agent_api::page::SERVICE)?,
