@@ -241,7 +241,7 @@ impl Payroll {
         let mut rows = source::claim_rows(&**client, scope, company).await?;
         self.source_standing(&**client, scope, company, "claim", &mut rows)
             .await?;
-        self.settlement_standing(&**client, scope, company, &mut rows)
+        self.settlement_standing(&client, scope, company, &mut rows)
             .await?;
         Ok(rows)
     }
