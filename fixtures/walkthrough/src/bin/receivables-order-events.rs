@@ -371,6 +371,21 @@ async fn main() -> Outcome<()> {
     assert!(row["party_code"].is_null());
     assert!(row["party_name"].is_null());
 
+    // The order's due date follows the delivery draft's issue date; a typed
+    // one stays, and clearing it brings the order's term back.
+    for (change, due) in [
+        (json!({"issue_date": "2026-03-12"}), Some("2026-04-11")),
+        (json!({"due_date": "2026-04-30"}), Some("2026-04-30")),
+        (json!({"issue_date": "2026-03-10"}), Some("2026-04-30")),
+        (json!({"due_date": ""}), None),
+        (json!({"issue_date": "2026-03-10"}), Some("2026-04-09")),
+    ] {
+        let changed = ar
+            .update_draft(db, &manager, COMPANY, draft.id, &change)
+            .await?;
+        assert_eq!(changed.due_date.as_deref(), due, "after {change}");
+    }
+
     // Issue the mixed untaxed + taxed invoice and confirm frozen party snapshots populate.
     let issued = ar.issue_document(db, &manager, COMPANY, draft.id).await?;
     assert_eq!(issued.status, "issued");
@@ -1601,6 +1616,20 @@ async fn main() -> Outcome<()> {
         v2_order_draft.total.shown(installed.book.minor_units),
         "12.00"
     );
+    // Due on receipt: the due date moves with the issue date instead of
+    // refusing a date later than the old one.
+    for day in ["2026-03-12", "2026-03-10"] {
+        let changed = ar
+            .update_draft(
+                db,
+                &manager,
+                COMPANY,
+                v2_order_draft.id,
+                &json!({"issue_date": day}),
+            )
+            .await?;
+        assert_eq!(changed.due_date.as_deref(), Some(day));
+    }
     let v2_order_issued = ar
         .issue_document(db, &manager, COMPANY, v2_order_draft.id)
         .await?;
