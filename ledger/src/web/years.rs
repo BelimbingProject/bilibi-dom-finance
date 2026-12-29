@@ -157,11 +157,11 @@ enum Pick {
 /// A line under the years of several companies.
 #[derive(askama::Template)]
 #[template(
-    source = r#"<p id="ledger-years-note" class="mt-4 text-xs text-ink-muted">{{ text }}</p>"#,
+    source = r#"<p id="ledger-years-note" class="mt-4 text-xs text-ink-muted">{{ body }}</p>"#,
     ext = "html"
 )]
 struct Note {
-    text: String,
+    body: Html,
 }
 
 const FILTER_FORM: &str = "company_filter";
@@ -185,7 +185,7 @@ pub(super) struct Years {
     pick: Pick,
     choice: Option<Chosen>,
     opening: Option<Opening>,
-    inventory_hold: Option<(i64, String)>,
+    close_block: Option<(i64, String, &'static str, &'static str)>,
 }
 
 impl Years {
@@ -204,7 +204,7 @@ impl Years {
             },
             choice: None,
             opening: None,
-            inventory_hold: None,
+            close_block: None,
         })
     }
 
@@ -315,13 +315,13 @@ impl Years {
             body.push(&no_company("ledger-years-no-company")?);
         } else {
             body.push(&self.filter(scope, &companies, &listed)?);
-            if let Some((hold_company, hold_msg)) = &self.inventory_hold {
+            if let Some((hold_company, hold_msg, hold_href, hold_label)) = &self.close_block {
                 let mut hold_body = Html::text(hold_msg);
                 if Pages::company(scope) == Some(*hold_company) {
                     hold_body.push(&Html::text(" "));
                     hold_body.push(&render(bilibi_ui::ActionLink {
-                        href: "/finance/ledger/inventory?tab=events",
-                        body: Html::text("Go to inventory postings"),
+                        href: hold_href,
+                        body: Html::text(hold_label),
                         ..bilibi_ui::ActionLink::default()
                     })?);
                 }
@@ -365,16 +365,21 @@ impl Years {
                 }
             }
             if unopened > 0 {
-                body.push(&render(Note {
-                    text: format!(
-                        "{unopened} {} no open book, so no fiscal years. See Company books.",
-                        if unopened == 1 {
-                            "company has"
-                        } else {
-                            "companies have"
-                        }
-                    ),
+                let mut note = Html::text(&format!(
+                    "{unopened} {} no open book, so no fiscal years. See ",
+                    if unopened == 1 {
+                        "company has"
+                    } else {
+                        "companies have"
+                    }
+                ));
+                note.push(&render(bilibi_ui::ActionLink {
+                    href: "/finance/ledger/books",
+                    body: Html::text("Company books"),
+                    ..bilibi_ui::ActionLink::default()
                 })?);
+                note.push(&Html::text("."));
+                body.push(&render(Note { body: note })?);
             }
         }
         let mut page = render(Header {
@@ -1080,7 +1085,7 @@ impl Years {
             notice: String::new(),
         };
         if !kind.needs_reason() {
-            self.inventory_hold = None;
+            self.close_block = None;
             match self
                 .pages
                 .review_in(
@@ -1098,7 +1103,19 @@ impl Years {
                 Err(failure) => {
                     let msg = failure.text(&choice.label);
                     if msg.contains("unposted inventory") {
-                        self.inventory_hold = Some((company.id, choice.say(msg)));
+                        self.close_block = Some((
+                            company.id,
+                            choice.say(msg),
+                            "/finance/ledger/inventory?tab=events",
+                            "Go to inventory postings",
+                        ));
+                    } else if msg.contains("retained-earnings") {
+                        self.close_block = Some((
+                            company.id,
+                            choice.say(msg),
+                            "/finance/ledger/accounts",
+                            "Go to chart of accounts",
+                        ));
                     } else {
                         self.flash.error(choice.say(msg));
                     }
@@ -1148,7 +1165,19 @@ impl Years {
             Err(failure) => {
                 let msg = failure.text(&choice.label);
                 if msg.contains("unposted inventory") {
-                    self.inventory_hold = Some((choice.company, choice.say(msg)));
+                    self.close_block = Some((
+                        choice.company,
+                        choice.say(msg),
+                        "/finance/ledger/inventory?tab=events",
+                        "Go to inventory postings",
+                    ));
+                } else if msg.contains("retained-earnings") {
+                    self.close_block = Some((
+                        choice.company,
+                        choice.say(msg),
+                        "/finance/ledger/accounts",
+                        "Go to chart of accounts",
+                    ));
                 } else {
                     self.flash.error(choice.say(msg));
                 }

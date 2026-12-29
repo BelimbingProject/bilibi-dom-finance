@@ -94,6 +94,7 @@ struct Screen {
     context: Value,
     runs: Vec<Value>,
     run: Option<Value>,
+    book_not_open: bool,
     next_year: Option<bilibi_finance_ledger::NextYearNotice>,
 }
 
@@ -123,6 +124,7 @@ impl Pages {
             context: Value::Null,
             runs: Vec::new(),
             run: None,
+            book_not_open: false,
             next_year: None,
         }
     }
@@ -324,6 +326,7 @@ impl Screen {
     }
 
     async fn load(&mut self, db: &mut Db, scope: &Scope) -> Result<(), RevaluationError> {
+        self.book_not_open = false;
         let Some(company) = company(scope) else {
             return Ok(());
         };
@@ -542,7 +545,12 @@ impl LiveState<Scope, Error> for Screen {
                 }
             }
             if let Err(error) = self.load(request.db, scope).await {
-                if !(self.operation == "run" && matches!(error, RevaluationError::NotFound)) {
+                if matches!(error, RevaluationError::BookNotOpen)
+                    || matches!(&error, RevaluationError::Invalid(fields) if fields.iter().any(|f| f.message.contains("Open the company's ledger book first.")))
+                {
+                    self.book_not_open = true;
+                } else if !(self.operation == "run" && matches!(error, RevaluationError::NotFound))
+                {
                     self.note(error);
                 }
             }
@@ -556,10 +564,10 @@ impl LiveState<Scope, Error> for Screen {
                     ..bilibi_ui::NO_FLASH
                 },
             })?;
-            let body = if company(scope).is_none() {
-                render(EmptyState::missing("Choose a company to work in.", ""))?
+            let body = if let Some(company_id) = company(scope) {
+                self.page(company_id, &name, &display)?
             } else {
-                self.page(&name, &display)?
+                render(EmptyState::missing("Choose a company to work in.", ""))?
             };
             html.push(&render(bilibi_ui::Page {
                 id: "revaluation",

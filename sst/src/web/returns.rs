@@ -26,6 +26,7 @@ use std::collections::HashMap;
 pub(super) struct Returns {
     pages: Pages,
     registration: Option<Registration>,
+    company_id: Option<i64>,
     periods: Vec<TaxablePeriod>,
     returns: Option<Vec<TaxReturn>>,
     refusal: Option<SstError>,
@@ -51,6 +52,7 @@ impl Returns {
         Ok(Self {
             pages,
             registration: None,
+            company_id: None,
             periods: vec![],
             returns: None,
             refusal: None,
@@ -103,9 +105,10 @@ impl Returns {
     pub(super) async fn reload(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
         let clock = self.pages.clock(db, scope).await?;
         self.today = self.pages.today(db, scope).await?;
+        self.company_id = company(scope);
         let sst = &self.pages.sst;
         let loaded = async {
-            let company = company(scope).ok_or(SstError::Unauthorized)?;
+            let company = self.company_id.ok_or(SstError::Unauthorized)?;
             let registrations = sst.list_registrations(db, scope, company).await?;
             let periods = sst
                 .taxable_periods(db, scope, company, None, Some(6))
@@ -201,10 +204,21 @@ impl Returns {
             .refusal
             .as_ref()
             .map(|e| {
-                render(
-                    EmptyState::missing("SST returns unavailable", f::refusal(e))
-                        .id("sst-returns-refusal"),
-                )
+                let mut empty = EmptyState::missing("SST returns unavailable", f::refusal(e))
+                    .id("sst-returns-refusal");
+                if matches!(e, SstError::BookNotOpen) {
+                    if let Some(id) = self.company_id {
+                        let href = format!("/finance/ledger/books/{id}?next={INDEX}");
+                        empty = empty.action(render(Button {
+                            id: "sst-returns-open-book",
+                            href: &href,
+                            variant: ButtonVariant::Primary,
+                            body: Html::text("Open the book"),
+                            ..Button::default()
+                        })?);
+                    }
+                }
+                render(empty)
             })
             .transpose()?;
         let unregistered = (self.refusal.is_none() && self.registration.is_none())

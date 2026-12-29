@@ -646,10 +646,19 @@ impl Screen {
         })?;
         body.push(&self.year_toolbar()?);
         if self.years.is_empty() {
-            body.push(&render(EmptyState::missing(
-                "No fiscal year yet.",
-                "Open a fiscal year in the ledger first; a budget is kept per fiscal year.",
-            ))?);
+            body.push(&render(
+                EmptyState::missing(
+                    "No fiscal year yet.",
+                    "Open a fiscal year in the ledger first; a budget is kept per fiscal year.",
+                )
+                .id("budget-no-fiscal-year")
+                .action(render(Button {
+                    id: "budget-go-fiscal-years",
+                    href: "/finance/ledger/fiscal-years",
+                    body: Html::text("Go to fiscal years"),
+                    ..Button::default()
+                })?),
+            )?);
         } else if self.lines().is_empty() {
             let mut empty = EmptyState::missing(
                 "No budget for this year yet.",

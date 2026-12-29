@@ -10,6 +10,7 @@ use bilibi_ui::{Alert, Button, ButtonVariant, Field, Form, Html, Modal, StatusKi
 /// Active foreign-currency charge/interest posting dialog state.
 #[derive(Clone, Debug)]
 pub(in crate::web::reconciliation) struct PostDialog {
+    pub account_id: i64,
     pub line_id: i64,
     pub kind: &'static str,
     pub line_date: String,
@@ -68,6 +69,7 @@ impl PostDialog {
             ),
         };
         Some(Self {
+            account_id: account.id,
             line_id,
             kind,
             line_date,
@@ -118,10 +120,20 @@ impl PostDialog {
         };
         let mut body = Html::EMPTY;
         if let Some(err) = &self.error {
+            let mut alert_body = Html::text(err);
+            if err.contains("charges account") || err.contains("interest account") {
+                alert_body.push(&Html::text(" "));
+                let href = format!("/finance/reconciliation?edit={}", self.account_id);
+                alert_body.push(&render(bilibi_ui::ActionLink {
+                    href: &href,
+                    body: Html::text("Edit bank account"),
+                    ..bilibi_ui::ActionLink::default()
+                })?);
+            }
             body.push(&render(Alert {
                 id: "post-line-error",
                 kind: StatusKind::Error,
-                body: Html::text(err),
+                body: alert_body,
                 ..Alert::default()
             })?);
         }

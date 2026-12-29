@@ -9,9 +9,9 @@ use super::{alert_html, render};
 use askama::Template;
 use bilibi_database::Error;
 use bilibi_ui::{
-    BackLink, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, Cell, Choice, Combobox,
-    ConfirmDialog, EmptyState, Field, FlexRow, FlexTable, Form, Header, Html, IconButton,
-    InputKind, ListColumns, Modal, TableEmpty, Toggle,
+    ActionLink, Alert, BackLink, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, Cell,
+    Choice, Combobox, ConfirmDialog, EmptyState, Field, FlexRow, FlexTable, Form, Header, Html,
+    IconButton, InputKind, ListColumns, Modal, StatusKind, TableEmpty, Toggle,
 };
 use serde_json::Value;
 
@@ -426,7 +426,23 @@ impl Screen {
     }
 
     fn open_book_dialog(&self) -> Result<Html, Error> {
-        let mut body = alert_html("elimination-book-alert", &self.alert)?;
+        let mut body = if self.alert.contains("adjustment company") {
+            let mut text = Html::text(&self.alert);
+            text.push(&Html::text(" "));
+            text.push(&render(ActionLink {
+                href: "/finance/consolidation",
+                body: Html::text("Go to consolidation"),
+                ..ActionLink::default()
+            })?);
+            render(Alert {
+                id: "elimination-book-alert",
+                kind: StatusKind::Error,
+                body: text,
+                ..Alert::default()
+            })?
+        } else {
+            alert_html("elimination-book-alert", &self.alert)?
+        };
         body.push(&render(
             Field::in_form("book", "name")
                 .label("Book name")
