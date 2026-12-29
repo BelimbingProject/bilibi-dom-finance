@@ -4,7 +4,7 @@ use super::{
     Bill,
 };
 use crate::Document;
-use bilibi_database::{Error, Result};
+use bilibi_database::Result;
 use bilibi_finance_ledger::MinorUnits;
 use bilibi_ui::{BadgeKind, Card, Cell, FlexRow, FlexTable, Html, SectionHeading};
 
@@ -20,32 +20,13 @@ impl Bill {
         }
         let mut rows = Vec::new();
         for p in &self.payments {
-            let pid = p["id"].as_i64().ok_or(Error::Invalid)?;
-            let request_id = p["request_id"].as_i64().ok_or(Error::Invalid)?;
-            let pnum = p["payment_number"].as_i64().ok_or(Error::Invalid)?;
-            let pdate = p["payment_date"].as_str().unwrap_or("");
-            let reversed = !p["reversed_by_payment_id"].is_null();
-            let allocated = p["allocations"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|a| a["document_id"].as_i64() == Some(d.id))
-                .filter_map(|a| {
-                    a["amount"]
-                        .as_str()
-                        .and_then(|s| s.parse::<rust_decimal::Decimal>().ok())
-                })
-                .sum::<rust_decimal::Decimal>();
-            let shown = if d.currency_code != d.book_currency_code {
-                format!(
-                    "{} {}",
-                    bilibi_finance_ledger::Money::display_decimal(allocated, units),
-                    d.currency_code
-                )
-            } else {
-                bilibi_finance_ledger::Money::display_decimal(allocated, units)
-            };
-            let badge = if reversed {
+            let pid = p.id;
+            let mut shown = p.amount.display(units);
+            if p.currency_code != d.book_currency_code {
+                shown.push(' ');
+                shown.push_str(&p.currency_code);
+            }
+            let badge = if p.reversed {
                 f::badge("Reversed", BadgeKind::Warning, false)?
             } else {
                 f::badge("Posted", BadgeKind::Success, false)?
@@ -56,14 +37,14 @@ impl Bill {
                 row.slot(
                     "document",
                     render(bilibi_ui::ActionLink {
-                        href: &format!("{PAYMENTS}/{request_id}"),
-                        body: Html::text(&format!("PAY #{pnum}")),
+                        href: &format!("{PAYMENTS}/{}", p.request_id),
+                        body: Html::text(&format!("PAY #{}", p.payment_number)),
                         ..bilibi_ui::ActionLink::default()
                     })?,
                 )
                 .cell(
                     "date",
-                    Cell::text(bilibi_finance_ledger::dates::display_text(pdate)),
+                    Cell::text(bilibi_finance_ledger::dates::display(p.payment_date)),
                 )
                 .cell("amount", Cell::text(shown))
                 .slot("status", badge),
