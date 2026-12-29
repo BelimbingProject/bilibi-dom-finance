@@ -323,7 +323,7 @@ fn supplier_label(field: &str) -> &str {
 }
 
 /// This company's e-invoice settings in System settings.
-pub(super) fn settings_href(scope: &Scope) -> String {
+pub(in crate::web) fn settings_href(scope: &Scope) -> String {
     match scope.current_company() {
         Some(id) => format!(
             "/system/settings?company={}&module=finance/einvoice",
