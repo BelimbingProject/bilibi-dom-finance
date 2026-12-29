@@ -291,7 +291,7 @@ fn output() -> Value {
 
 inventory::submit! { Contribution::new(DEFINITIONS, "finance/reports.ratio-operations", Provenance { module: MODULE, source: file!(), line: line!() }, &Definitions {
     operations: &[
-        Operation { key: "finance.reports.ratios.get", title: "Read ratio rows", summary: "Read the company's ratio rows, its dated share counts and the starting set SBG's reports use.", keywords: &["ratio", "EPS", "days"], capability: VIEW, input: company_schema, output, handler: Handler::Read(&RatiosRead), channels: Channels::Every, step_up: &[] },
+        Operation { key: "finance.reports.ratios.get", title: "Read ratio rows", summary: "Read the company's ratio rows, its dated share counts and the starter ratios.", keywords: &["ratio", "EPS", "days"], capability: VIEW, input: company_schema, output, handler: Handler::Read(&RatiosRead), channels: Channels::Every, step_up: &[] },
         Operation { key: "finance.reports.ratios.set", title: "Set ratio rows", summary: "Replace the company's ratio rows: each a name, the report it is shown under, its format and its numerator and denominator formulas over account ranges or statement lines.", keywords: &["ratio", "formula"], capability: MANAGE_ACCOUNTS, input: ratios_schema, output, handler: Handler::SafeWrite(&RatiosSave), channels: Channels::Every, step_up: &[] },
         Operation { key: "finance.reports.share_counts.set", title: "Set share counts", summary: "Replace the company's dated share counts, which EPS uses as of each column's end.", keywords: &["share", "EPS"], capability: MANAGE_ACCOUNTS, input: shares_schema, output, handler: Handler::SafeWrite(&ShareCountsSave), channels: Channels::Every, step_up: &[] },
     ],

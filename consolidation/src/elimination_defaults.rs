@@ -1,7 +1,5 @@
-//! The elimination categories a new adjustment book starts with, from the
-//! SBG AX chart of accounts (the report's sections 15.3.3 and 15.3.4). They
-//! are data, not rules: every group edits its own copy, because a chart of
-//! accounts is a company's data.
+//! New adjustment books copy these templates. Each group can change the
+//! example account codes to match its chart.
 
 use crate::{LineRole, LineSide};
 
@@ -20,78 +18,76 @@ const RECEIVABLE: LineRole = LineRole::Receivable;
 const PAYABLE: LineRole = LineRole::Payable;
 const OTHER: LineRole = LineRole::Other;
 
-/// Nine categories: the seven the SBG adjustment company actually posts, plus
-/// the intercompany balance and sales categories of the abandoned standard
-/// rules. Residential rental is part of the rental category.
+/// The rental category includes residential rental.
 pub(crate) const TEMPLATES: [DefaultTemplate; 9] = [
     DefaultTemplate {
         code: "rental",
         name: "Intercompany rental",
         lines: &[
-            ("63301000", DEBIT, INCOME),
-            ("57102001", CREDIT, EXPENSE),
-            ("73202001", CREDIT, EXPENSE),
-            ("63401000", DEBIT, INCOME),
-            ("73102510", CREDIT, EXPENSE),
+            ("4530", DEBIT, INCOME),
+            ("5410", CREDIT, EXPENSE),
+            ("6210", CREDIT, EXPENSE),
+            ("4531", DEBIT, INCOME),
+            ("6211", CREDIT, EXPENSE),
         ],
     },
     DefaultTemplate {
         code: "land_rental",
         name: "Intercompany land rental",
-        lines: &[("63501000", DEBIT, INCOME), ("10121000", CREDIT, OTHER)],
+        lines: &[("4532", DEBIT, INCOME), ("1260", CREDIT, OTHER)],
     },
     DefaultTemplate {
         code: "accounting_fee",
         name: "Intercompany accounting fee",
-        lines: &[("63101000", DEBIT, INCOME), ("73803500", CREDIT, EXPENSE)],
+        lines: &[("4210", DEBIT, INCOME), ("6310", CREDIT, EXPENSE)],
     },
     DefaultTemplate {
         code: "dividend",
         name: "Intercompany dividend",
         lines: &[
-            ("65101000", DEBIT, INCOME),
-            ("95101000", CREDIT, OTHER),
-            ("30501000", DEBIT, PAYABLE),
-            ("15801000", CREDIT, RECEIVABLE),
+            ("4540", DEBIT, INCOME),
+            ("3300", CREDIT, OTHER),
+            ("2135", DEBIT, PAYABLE),
+            ("1180", CREDIT, RECEIVABLE),
         ],
     },
     DefaultTemplate {
         code: "investment_capital",
         name: "Investment in subsidiary against share capital",
-        lines: &[("20101000", DEBIT, OTHER), ("10201000", CREDIT, OTHER)],
+        lines: &[("3100", DEBIT, OTHER), ("1270", CREDIT, OTHER)],
     },
     DefaultTemplate {
         code: "non_controlling_interest",
         name: "Non-controlling interest",
-        lines: &[("92101000", DEBIT, OTHER), ("25101000", CREDIT, OTHER)],
+        lines: &[("3400", DEBIT, OTHER), ("3410", CREDIT, OTHER)],
     },
     DefaultTemplate {
         code: "associate",
         name: "Associate (equity method)",
-        lines: &[("90001000", DEBIT, OTHER), ("10201010", CREDIT, OTHER)],
+        lines: &[("4550", DEBIT, OTHER), ("1271", CREDIT, OTHER)],
     },
     DefaultTemplate {
         code: "amount_due",
         name: "Intercompany amount due from/(to)",
         lines: &[
-            ("15203000", CREDIT, RECEIVABLE),
-            ("15204000", CREDIT, RECEIVABLE),
-            ("15205000", CREDIT, RECEIVABLE),
-            ("15202500", CREDIT, RECEIVABLE),
-            ("15301500", DEBIT, PAYABLE),
-            ("15302000", DEBIT, PAYABLE),
-            ("15302100", DEBIT, PAYABLE),
-            ("15302010", DEBIT, PAYABLE),
+            ("1131", CREDIT, RECEIVABLE),
+            ("1132", CREDIT, RECEIVABLE),
+            ("1133", CREDIT, RECEIVABLE),
+            ("1134", CREDIT, RECEIVABLE),
+            ("2111", DEBIT, PAYABLE),
+            ("2112", DEBIT, PAYABLE),
+            ("2113", DEBIT, PAYABLE),
+            ("2114", DEBIT, PAYABLE),
         ],
     },
     DefaultTemplate {
         code: "sales_purchases",
         name: "Intercompany sales and cost of sales/purchases",
         lines: &[
-            ("40102000", DEBIT, INCOME),
-            ("40801000", CREDIT, EXPENSE),
-            ("40802000", CREDIT, EXPENSE),
-            ("51101010", CREDIT, EXPENSE),
+            ("4110", DEBIT, INCOME),
+            ("5110", CREDIT, EXPENSE),
+            ("5120", CREDIT, EXPENSE),
+            ("5130", CREDIT, EXPENSE),
         ],
     },
 ];

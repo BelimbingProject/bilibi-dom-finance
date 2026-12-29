@@ -267,12 +267,12 @@ they govern this code and are not copied here.
   through `reports/src/comparatives.rs` and the Comparatives view of the
   Reports page, never a second report engine or fiscal math of a page's own:
   a column is a `ColumnSpec`, saved layouts live in
-  `finance.reports.comparative_layouts`, and the built-in patterns are the
-  Management Reporter patterns SBG uses (`reports/README.md#fiscal-comparatives-and-saved-column-layouts`).
+  `finance.reports.comparative_layouts`, and the built-in patterns cover
+  common comparisons (`reports/README.md#fiscal-comparatives-and-saved-column-layouts`).
 - A ratio under a statement is a formula over account ranges or the named
   lines in `reports/src/ratios.rs` (`finance.reports.ratio_rows`), never a
-  ratio hard-coded in a page or a second calculation: a company adds SBG's
-  starting set on the Ratios tab of `/finance/reports/sections` and changes
+  ratio hard-coded in a page or a second calculation: a company adds the
+  starter ratios on the Ratios tab of `/finance/reports/sections` and changes
   the ranges to its own chart, and EPS reads the dated share counts
   (`finance.reports.share_counts`), never a hard-coded share number, days in
   a month or a year.

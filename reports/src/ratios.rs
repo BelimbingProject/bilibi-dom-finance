@@ -1,5 +1,4 @@
-//! Ratio rows under the management reports (Bilimbi has no equivalent; the
-//! shapes come from SBG's Management Reporter row definitions).
+//! Ratio rows under the management reports.
 //!
 //! A ratio row is a name, the report it belongs to, how its figure is shown,
 //! and a numerator and denominator formula over account ranges or the
@@ -8,7 +7,7 @@
 //! marker rather than an error.
 //!
 //! Account codes, ratio rows and share counts are the company's data: the
-//! shipped SBG set is a starting point applied on request, never a default.
+//! starter set is applied only on request.
 
 use crate::{
     configuration::{RATIO_ROWS, SHARE_COUNTS},
@@ -31,7 +30,7 @@ pub const MAX_SHARE_COUNTS: usize = 200;
 /// missing source also says which.
 pub const BLANK: &str = "n/a";
 
-const SBG_SET: &str = include_str!("../templates/sbg-ratios.json");
+const STARTER_RATIOS: &str = include_str!("../templates/starter-ratios.json");
 
 /// The statement a ratio row is shown under.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -219,7 +218,7 @@ pub struct Term {
 pub struct Formula(pub Vec<Term>);
 
 impl Formula {
-    /// Reads `40101000..40301000 - 40501000..59991000 + net_income`. A `+` or
+    /// Reads `4100..4399 - 5100..5999 + net_income`. A `+` or
     /// `-` joins terms only with spaces around it, because a code may hold one.
     pub fn parse(text: &str) -> std::result::Result<Self, String> {
         const DANGLING: &str = "Write a term after each sign.";
@@ -389,9 +388,9 @@ impl RatioLine {
     }
 }
 
-/// The rows a company may start from: SBG's Management Reporter set.
+/// Example rows a company can adapt to its chart.
 pub fn starting_rows() -> Vec<RatioRow> {
-    serde_json::from_str(SBG_SET).unwrap_or_default()
+    serde_json::from_str(STARTER_RATIOS).unwrap_or_default()
 }
 
 pub fn starting_json() -> Value {
@@ -516,7 +515,5 @@ impl Reports {
 
 /// The formula hint the page shows.
 pub fn formula_hint() -> &'static str {
-    "Account codes or ranges (40101000..40301000), and the lines net_income, total_equity \
-     or shares, joined by + and - with a space on each side (a sign with no space is part \
-     of the code). Put flow: or balance: before a range to choose the movement or the balance."
+    "Leave spaces around + and - in formulas like 4100..4399 - 5100..5999."
 }

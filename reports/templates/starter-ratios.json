@@ -3,22 +3,22 @@
     "name": "GP %",
     "report": "profit_and_loss",
     "format": "percent",
-    "numerator": "40101000..40301000 - 40501000..59991000",
-    "denominator": "40101000..40301000"
+    "numerator": "4100..4399 - 5100..5999",
+    "denominator": "4100..4399"
   },
   {
     "name": "Opex %",
     "report": "profit_and_loss",
     "format": "percent",
-    "numerator": "60101000..79997000",
-    "denominator": "40101000..40301000"
+    "numerator": "6100..6999",
+    "denominator": "4100..4399"
   },
   {
     "name": "EBITDA %",
     "report": "profit_and_loss",
     "format": "percent",
-    "numerator": "40101000..40301000 - 40501000..59991000 - 60101000..79997000 + 76101000..76997000",
-    "denominator": "40101000..40301000"
+    "numerator": "4100..4399 - 5100..5999 - 6100..6999 + 6390..6392",
+    "denominator": "4100..4399"
   },
   {
     "name": "EPS",
@@ -31,35 +31,35 @@
     "name": "Current ratio",
     "report": "balance_sheet",
     "format": "ratio",
-    "numerator": "15100000..15999999",
-    "denominator": "30100000..30499999"
+    "numerator": "1100..1199",
+    "denominator": "2100..2199"
   },
   {
     "name": "Debtor days",
     "report": "balance_sheet",
     "format": "days",
-    "numerator": "15201000..15209999",
-    "denominator": "flow:40101000..40301000"
+    "numerator": "1130..1139",
+    "denominator": "flow:4100..4399"
   },
   {
     "name": "Creditor days",
     "report": "balance_sheet",
     "format": "days",
-    "numerator": "30101000..30209999",
-    "denominator": "flow:40501000..59991000"
+    "numerator": "2110..2119",
+    "denominator": "flow:5100..5999"
   },
   {
     "name": "Inventory days",
     "report": "balance_sheet",
     "format": "days",
-    "numerator": "15101000..15109930",
-    "denominator": "flow:40501000..59991000"
+    "numerator": "1160..1169",
+    "denominator": "flow:5100..5999"
   },
   {
     "name": "Gearing",
     "report": "balance_sheet",
     "format": "ratio",
-    "numerator": "30300000..30399999 + 35100000..35299999",
+    "numerator": "2190..2199 + 2210..2229",
     "denominator": "total_equity"
   }
 ]
