@@ -269,6 +269,46 @@ pub(crate) fn convert_to_functional(
     Money::convert(txn_amount, exchange_rate, book_units).map_err(|e| invalid(field, e.to_string()))
 }
 
+/// Clear the exact carrying amount on payoff. A partial settlement must
+/// leave at least one book minor unit for the remaining foreign amount.
+pub(crate) fn cleared_functional(
+    alloc_txn: Money,
+    rem_txn: Money,
+    rem_func: Money,
+    rate: Decimal,
+    book_units: MinorUnits,
+    field: &'static str,
+) -> Result<Money> {
+    if alloc_txn == rem_txn {
+        if !rem_func.is_positive() {
+            return Err(invalid(
+                field,
+                "Check the remaining balance in the book currency before settling this amount.",
+            ));
+        }
+        return Ok(rem_func);
+    }
+    let converted = convert_to_functional(alloc_txn.amount(), rate, book_units, field)?;
+    if !converted.is_positive() {
+        return Err(invalid(
+            field,
+            "converts to zero in the book currency at this exchange rate",
+        ));
+    }
+    let step = Decimal::new(1, u32::from(book_units.get()));
+    if converted.amount() >= rem_func.amount() {
+        let clamped = rem_func.amount() - step;
+        if clamped <= Decimal::ZERO {
+            return Err(invalid(
+                field,
+                "Settle the full balance because the remaining amount would round to zero.",
+            ));
+        }
+        return Money::new(clamped, book_units).map_err(|e| invalid(field, e.to_string()));
+    }
+    Ok(converted)
+}
+
 /// Formats a decimal exchange rate cleanly without trailing zeroes.
 pub(crate) fn as_decimal_text<S: serde::Serializer>(
     value: &Decimal,

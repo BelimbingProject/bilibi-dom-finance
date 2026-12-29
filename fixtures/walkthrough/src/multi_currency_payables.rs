@@ -281,6 +281,10 @@ pub async fn prove_fx_opening_import(
     let fx_csv = format!(
         "source_id,vendor_code,vendor_name,document_reference,document_date,due_date,original_total,outstanding,control_account_code,party_kind,item_kind,source_kind,source_system,currency_code,source_tax_facts,exchange_rate,functional_outstanding\n\
          open-usd-1,{v2_code},Global Opening Supplier,OPEN-USD-001,2026-06-15,2026-07-15,1000.00,1000.00,2000,company,bill,bill,legacy-erp,USD,unknown,4.5000,4500.00\n\
+         extra-bill,{v2_code},Global Opening Supplier,FX-BILL,2026-06-15,2026-07-15,100,100,2000,company,bill,bill,legacy-erp,USD,unknown,4.50,450.00\n\
+         extra-credit,{v2_code},Global Opening Supplier,FX-CREDIT,2026-06-15,,100,100,2000,company,supplier_credit,credit_note,legacy-erp,USD,unknown,4.50,450.00\n\
+         small-bill,{v2_code},Global Opening Supplier,FX-SMALL,2026-06-15,2026-07-15,1,1,2000,company,bill,bill,legacy-erp,USD,unknown,0.60,0.60\n\
+         small-credit,{v2_code},Global Opening Supplier,FX-OFFSET,2026-06-15,,1,1,2000,company,supplier_credit,credit_note,legacy-erp,USD,unknown,0.60,0.60\n\
          open-jpy-1,{v2_code},Global Opening Supplier,OPEN-JPY-001,2026-06-20,2026-07-20,150000,150000,2000,company,bill,bill,legacy-erp,JPY,unknown,0.0300,4500.00\n"
     );
     let classifications = json!([
@@ -323,7 +327,7 @@ pub async fn prove_fx_opening_import(
     let opening_docs = payables
         .list_documents(db, manager, company2, &DocumentQuery::default())
         .await?;
-    assert_eq!(opening_docs.len(), 2);
+    assert_eq!(opening_docs.len(), 6);
     let usd_open_doc = opening_docs
         .iter()
         .find(|d| d.party_document_number.as_deref() == Some("OPEN-USD-001"))
@@ -364,6 +368,59 @@ pub async fn prove_fx_opening_import(
         .await?;
     assert_eq!(open_after.outstanding, Some(usd("0.00")));
     assert_eq!(open_after.functional_outstanding, Some(myr("0.00")));
+    let doc_id = |reference: &str| {
+        opening_docs
+            .iter()
+            .find(|d| d.party_document_number.as_deref() == Some(reference))
+            .expect("opening item")
+            .id
+    };
+    for (day, amount) in [("2026-07-15", "0.01"), ("2026-07-01", "99.99")] {
+        payables.apply_credit(db, manager, company2, &json!({
+             "reference":format!("APPLY-{day}"), "effective_date":day, "amount":amount,
+             "target_document_id":doc_id("FX-BILL"), "credit_document_id":doc_id("FX-CREDIT"),
+         })).await?;
+    }
+    for (index, (paid, booked)) in [("0.96", "0.58"), ("0.03", "0.01"), ("0.01", "0.01")]
+        .iter()
+        .enumerate()
+    {
+        let request = payables
+            .submit_payment(
+                db,
+                manager,
+                company2,
+                &NewPayment {
+                    payment_date: date(2026, 7, 20),
+                    vendor_id: Some(vendor2),
+                    supplier_key: None,
+                    paid_from_account_id: cash2,
+                    exchange_rate: Some(dec("0.60")),
+                    reference: Some(format!("PART-{index}")),
+                    description: None,
+                    allocations: vec![AllocationInput {
+                        document_id: doc_id("FX-SMALL"),
+                        amount: usd(paid),
+                    }],
+                    already_paid: true,
+                },
+            )
+            .await?;
+        let payment = payables
+            .approve_payment(db, approver, company2, request.id)
+            .await?;
+        assert_eq!(
+            payment.allocations[0].functional_booking_amount,
+            Some(myr(booked))
+        );
+    }
+    for reference in ["FX-BILL", "FX-CREDIT", "FX-SMALL"] {
+        let settled = payables
+            .get_document(db, manager, company2, doc_id(reference))
+            .await?;
+        assert_eq!(settled.outstanding, Some(Money::ZERO));
+        assert_eq!(settled.functional_outstanding, Some(Money::ZERO));
+    }
     let tie2 = payables
         .tie_out_control_accounts(
             db,

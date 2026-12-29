@@ -5,7 +5,7 @@ use super::{
     Prepayment, PrepaymentAllocation,
 };
 use crate::{
-    balances, currency, invalid, join,
+    currency, invalid, join,
     settings::{account, optional, string},
     store::{self, Table},
     Payables, PayablesError, Result, MODULE, POST_PAYMENTS,
@@ -46,41 +46,6 @@ struct DraftLine {
     amount: Money,
     func_advance: Money,
     func_settled: Money,
-}
-
-fn cleared_functional(
-    alloc_txn: Money,
-    rem_txn: Money,
-    rem_func: Money,
-    rate: Decimal,
-    book_units: MinorUnits,
-    field: &'static str,
-) -> Result<Money> {
-    if alloc_txn == rem_txn {
-        if !rem_func.is_positive() {
-            return Err(invalid(field, "exceeds remaining functional balance"));
-        }
-        return Ok(rem_func);
-    }
-    let converted = currency::convert_to_functional(alloc_txn.amount(), rate, book_units, field)?;
-    if !converted.is_positive() {
-        return Err(invalid(
-            field,
-            "converts to zero in the book currency at this exchange rate",
-        ));
-    }
-    let step = Decimal::new(1, u32::from(book_units.get()));
-    if converted.amount() >= rem_func.amount() {
-        let clamped = rem_func.amount() - step;
-        if clamped <= Decimal::ZERO {
-            return Err(invalid(
-                field,
-                "remaining book-currency balance is too small for a partial allocation; allocate the full remaining balance",
-            ));
-        }
-        return Money::new(clamped, book_units).map_err(|e| invalid(field, e.to_string()));
-    }
-    Ok(converted)
 }
 
 fn distribute_residual(
@@ -348,9 +313,10 @@ impl Payables {
                 if !amount.is_positive() {
                     return Err(invalid("amount", "must be greater than 0"));
                 }
-                if amount
-                    > balances::lowest(c, tenant, company, b.id, input.allocation_date).await?
-                {
+                let (txn_rem, func_rem) =
+                    crate::settlements::lowest(c, tenant, company, b.id, input.allocation_date)
+                        .await?;
+                if amount > txn_rem {
                     return Err(invalid("amount", "exceeds what is owed on the bill"));
                 }
                 let control = b.payable_account_id.ok_or(PayablesError::NotPostedBill)?;
@@ -360,9 +326,8 @@ impl Payables {
                     "document_id",
                     AccountType::Liability,
                 )?;
-                let (txn_rem, func_rem) = store::outstanding_both(c, tenant, company, b.id).await?;
                 let func_settled = if is_foreign {
-                    cleared_functional(
+                    currency::cleared_functional(
                         amount,
                         txn_rem,
                         func_rem,
@@ -428,7 +393,7 @@ impl Payables {
         }
 
         let total_func_advance = if is_foreign {
-            cleared_functional(
+            currency::cleared_functional(
                 total_txn,
                 prepayment.remaining_amount,
                 prepayment.functional_remaining_amount,

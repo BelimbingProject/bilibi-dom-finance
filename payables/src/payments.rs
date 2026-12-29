@@ -677,13 +677,12 @@ impl Payables {
                 if !amount.is_positive() {
                     return Err(invalid("amount", "must be greater than 0"));
                 }
-                if amount
-                    > balances::lowest(c, s.tenant(), company, b.id, input.payment_date).await?
-                {
+                let (txn_rem, func_rem) =
+                    crate::settlements::lowest(c, s.tenant(), company, b.id, input.payment_date)
+                        .await?;
+                if amount > txn_rem {
                     return Err(invalid("amount", "exceeds what is owed on the bill"));
                 }
-                let (txn_rem, func_rem) =
-                    store::outstanding_both(c, s.tenant(), company, b.id).await?;
                 Ok((b, amount, txn_rem, func_rem))
             }
             .await;
