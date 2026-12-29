@@ -1292,6 +1292,70 @@ async fn run(pool: &bilibi_database_pool::Pool, db: &mut Db, services: &Services
     raw.batch_execute("ROLLBACK").await?;
     assert_eq!((numbered, version), (1, 5));
     println!("the database numbers what the writer sent: return number 0 stored as {numbered}, registration version 99 as {version}");
+    let mixed = issue(db, invoice("2026-11-06", &[("SV6", "100"), ("SV8", "100")])).await?;
+    issue(db, json!({
+         "kind":"credit_note", "series_id":series[1], "customer_id":customer,
+         "credited_document_id":mixed.id,"issue_date":"2026-11-08","description":"Return all services taxed at 8%",
+         "lines":[{"description":"Returned services","quantity":"1","unit_price":"100","tax_code_id":codes["SV8"]}]
+     })).await?;
+    let cutoff = date(2027, 11, 7);
+    let unpaid = ar
+        .received_tax_totals(
+            db,
+            &admin,
+            COMPANY,
+            &bilibi_finance_receivables::ReceivedTaxOptions::new(cutoff, cutoff),
+        )
+        .await?;
+    for (code, expected) in [("SV6", "6"), ("SV8", "0")] {
+        let row = unpaid
+            .iter()
+            .find(|r| r.measure == "unpaid" && r.tax_code == code)
+            .expect("tax rate");
+        assert_eq!(row.tax_amount, d(expected));
+        assert_eq!(row.document_count, 1);
+    }
+    // Each receipt covers 10% of the original invoice. At cutoff the
+    // credited rate must also undo the share already reported as received.
+    for day in ["2026-11-07", "2026-11-09"] {
+        ar.record_payment(
+            db,
+            &admin,
+            COMPANY,
+            &json!({
+                "series_id":series[2],"customer_id":customer,"payment_date":day,
+                "amount":"21.40","deposit_account_id":accounts.bank,
+                "allocations":[{"document_id":mixed.id,"amount":"21.40"}]
+            }),
+        )
+        .await?;
+    }
+    let mut measures = Vec::new();
+    for (from, to) in [(date(2026, 11, 6), date(2026, 11, 9)), (cutoff, cutoff)] {
+        measures.extend(
+            ar.received_tax_totals(
+                db,
+                &admin,
+                COMPANY,
+                &bilibi_finance_receivables::ReceivedTaxOptions::new(from, to),
+            )
+            .await?,
+        );
+    }
+    for (code, paid, due, base) in [
+        ("SV6", "1.20", "4.80", "80"),
+        ("SV8", "1.60", "-1.60", "-20"),
+    ] {
+        let row = |measure: &str| {
+            measures
+                .iter()
+                .find(|r| r.measure == measure && r.tax_code == code)
+                .expect("tax measure")
+        };
+        assert_eq!(row("received").tax_amount, d(paid));
+        assert_eq!(row("unpaid").tax_amount, d(due));
+        assert_eq!(row("unpaid").taxable_amount, d(base));
+    }
     returns::run(
         pool,
         db,

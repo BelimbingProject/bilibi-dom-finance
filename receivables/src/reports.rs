@@ -662,6 +662,40 @@ impl Receivables {
             for r in due {
                 days.entry(r.get(1)).or_default().insert(r.get(0), r.get(2));
             }
+            // Early credit notes reduce the unpaid amount, not every rate
+            // proportionally. Compute the invoice share before those credits
+            // and then deduct each note's own tax lines at the same cutoff.
+            let mut credits: BTreeMap<i64, Vec<(i64, Decimal)>> = BTreeMap::new();
+            for row in client
+                .query(
+                    "SELECT d.id, c.id, c.total
+                  FROM finance_receivables_documents d
+                  JOIN finance_receivables_documents c
+                    ON c.tenant_id=$1 AND c.company_id=$2 AND c.credited_document_id=d.id
+                  WHERE d.tenant_id=$1 AND d.company_id=$2 AND d.kind='invoice'
+                    AND d.status='issued' AND d.ledger_entry_number<=$5
+                    AND c.kind='credit_note' AND c.status='issued' AND c.ledger_entry_number<=$5
+                    AND c.issue_date <= (d.issue_date+make_interval(months=>$6::integer))::date
+                    AND (d.issue_date+make_interval(months=>$6::integer))::date+1
+                        BETWEEN $3::text::date AND $4::text::date",
+                    &[
+                        &scope.tenant(),
+                        &company,
+                        &options.from.to_string(),
+                        &options.to.to_string(),
+                        &pin,
+                        &options.unpaid_months,
+                    ],
+                )
+                .await
+                .map_err(Error::from)?
+            {
+                credits
+                    .entry(row.get(0))
+                    .or_default()
+                    .push((row.get(1), row.get(2)));
+            }
+            let mut credited_invoices = BTreeMap::new();
             for (day, write_offs) in days {
                 // Source-backed opening credits carry no newly taxable receipt or
                 // inferred tax share. Their settlement stream changes aging only;
@@ -671,7 +705,19 @@ impl Receivables {
                     let Some(&written_off) = write_offs.get(&id) else {
                         continue;
                     };
-                    let amount = d.get::<_, Decimal>("outstanding") + written_off;
+                    let mut amount = d.get::<_, Decimal>("outstanding") + written_off;
+                    for (note, total) in credits.remove(&id).unwrap_or_default() {
+                        amount += total;
+                        credited_invoices.insert(note, id);
+                        received.insert(
+                            ("unpaid".into(), note),
+                            Received {
+                                total,
+                                before: Decimal::ZERO,
+                                window: Some(total),
+                            },
+                        );
+                    }
                     if amount <= Decimal::ZERO {
                         continue;
                     }
@@ -730,9 +776,17 @@ impl Receivables {
                                 BTreeSet::new(),
                             )
                         });
-                    row.taxable_amount += parts.part(tax.get(6), places).ok_or(Error::Internal)?;
-                    row.tax_amount += parts.part(tax.get(7), places).ok_or(Error::Internal)?;
-                    ids.insert(*id);
+                    let taxable = parts.part(tax.get(6), places).ok_or(Error::Internal)?;
+                    let amount = parts.part(tax.get(7), places).ok_or(Error::Internal)?;
+                    if let Some(&invoice) = credited_invoices.get(id) {
+                        row.taxable_amount -= taxable;
+                        row.tax_amount -= amount;
+                        ids.insert(invoice);
+                    } else {
+                        row.taxable_amount += taxable;
+                        row.tax_amount += amount;
+                        ids.insert(*id);
+                    }
                 }
             }
             let mut rows: Vec<_> = groups
