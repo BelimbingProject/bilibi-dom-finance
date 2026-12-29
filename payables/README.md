@@ -88,6 +88,16 @@ Migration `finance-payables-013-multi-currency` adds transaction-currency, excha
 
 Run the multi-currency payables walkthrough on a disposable database with `DATABASE_URL=… cargo run -p bilibi-finance-walkthrough-fixture --bin multi-currency-payables` (pass `--serve` to inspect the pages in a browser).
 
+## Filling a new bill from a file
+
+Choose one invoice in a PDF with selectable text (up to 5 pages and 8 MiB). **Fill from file** names the configured provider. Only pressing it sends the extracted text, once. The provider can see every printed detail, including addresses and bank information. The original file stays in the open form until **Save draft**. The installation and company AI switches must both be on. The host needs the Platform Media PDF reader.
+
+Payables offers the action to people with document creation, Payables view, ledger view and attachment creation in the active work company. It matches the supplier locally against the form’s active choices. An exact name shared by two suppliers needs a choice. Check the marked fields and compare the printed total with your lines and tax. Undo or replacing the file removes untouched suggestions. You can keep typing or save while a read is pending.
+
+A connected app can call the same `finance.payables.bill.suggest` read with an empty object to discover the provider and its revision. To request one provider call, send the revision and the app’s own `text` (up to 64 KiB). A different destination requires a fresh choice. The result supplies printed facts for review, never a supplier ID. Only `finance.payables.bill.create` records a new draft.
+
+Run the `payables-bill-setup` walkthrough through `scripts/run-walkthroughs.sh` to exercise the form with a loopback provider and disposable storage.
+
 ## Documents
 
 A bill records a party snapshot, the party's own number, dates, description and positive lines against active asset/expense accounts, or an account the ledger maps as goods received not invoiced (see Bills for received stock). A debit note or corrected draft may also use the accounts its source bill already uses. A duplicate party number is refused until the original is voided. Due date defaults to the document date plus the vendor’s payment terms and cannot precede the document date. A debit note copies a posted bill's party, cannot precede the bill, and cannot exceed its remaining balance either when recorded or when posted. That balance is the bill less posted debit notes and allocated payments, counting reversal dates. Recording and posting a debit note checks the minimum balance on every later date, so a backdated note cannot overdraw a bill that a later payment temporarily settled.

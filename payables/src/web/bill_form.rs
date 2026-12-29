@@ -5,6 +5,7 @@
 //! draft through the `finance.payables.bill.create`, `.bill.replace_draft` and
 //! `.debit_note.create` contracts the agent doors call, and leaves approving
 //! and posting to the bill's own page.
+mod fill;
 mod orders;
 pub(super) mod setup;
 mod view;
@@ -143,6 +144,7 @@ pub(super) struct BillForm {
     correcting: Option<i64>,
     source: Option<Document>,
     draft: Draft,
+    fill: fill::Fill,
     pub(super) uploads: Option<Uploads>,
     started: bool,
     errors: Vec<(String, String)>,
@@ -175,6 +177,7 @@ impl BillForm {
             correcting: if note { None } else { id("correct") },
             source: None,
             draft: Draft::default(),
+            fill: fill::Fill::default(),
             uploads: None,
             started: false,
             errors: vec![],
@@ -223,6 +226,9 @@ impl BillForm {
         scope: &Scope,
     ) -> Result<()> {
         self.unavailable = None;
+        self.fill
+            .owner
+            .get_or_insert_with(|| fill::Fill::owner(scope));
         let Some(company) = company(scope) else {
             self.unavailable = Some(setup::Stop::said(
                 "Choose a company to record documents for.",
@@ -526,6 +532,11 @@ impl BillForm {
                 fields.insert(key, text);
             }
         }
+        let from_user = v.get("type").is_some();
+        if self.uploads.is_some() && from_user {
+            self.fill
+                .track(&self.draft, &mut fields, v["type"] == "edit");
+        }
         let units = self.doc_units();
         let d = &mut self.draft;
         let take = |fields: &HashMap<&str, &str>, key: &str, into: &mut String| {
@@ -585,10 +596,11 @@ impl BillForm {
         let vendor_changed = previous != self.draft.vendor;
         let date_changed = prev_date != self.draft.date;
         if vendor_changed
-            && self
-                .suppliers
-                .iter()
-                .any(|v| v.id.to_string() == self.draft.vendor)
+            && (self.draft.vendor.is_empty()
+                || self
+                    .suppliers
+                    .iter()
+                    .any(|v| v.id.to_string() == self.draft.vendor))
         {
             let (account, tax) = defaults;
             for line in &mut self.draft.lines {
@@ -603,12 +615,13 @@ impl BillForm {
             }
         }
         if (vendor_changed || date_changed)
+            && (from_user || !self.fill.edited("due"))
+            && !self.fill.original.contains_key("due")
             && (self.draft.due.is_empty() || self.draft.due == self.draft.filled_due)
         {
-            if let Some(due) = self.terms_due() {
-                self.draft.due = due.clone();
-                self.draft.filled_due = due;
-            }
+            let due = self.terms_due().unwrap_or_default();
+            self.draft.due = due.clone();
+            self.draft.filled_due = due;
         }
         let d = &mut self.draft;
         for (key, text) in &fields {
@@ -1143,6 +1156,7 @@ impl BillForm {
                 }
             }
             "save" => {
+                self.fill.stop();
                 let needed = if self.correcting.is_some() {
                     [CREATE_DOCUMENTS, APPROVE_DOCUMENTS].to_vec()
                 } else {

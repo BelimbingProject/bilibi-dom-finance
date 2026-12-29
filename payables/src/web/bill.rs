@@ -551,6 +551,13 @@ impl Bill {
 impl LiveState<Scope, Error> for Bill {
     fn update<'a>(&'a mut self, r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
+            if self
+                .debit_note
+                .as_ref()
+                .is_some_and(|form| !form.belongs_to(r.scope))
+            {
+                self.debit_note = None;
+            }
             if let LiveInput::Event(v) = r.input {
                 let kind = v["type"].as_str().unwrap_or("");
                 if !self.balance_pins.is_object() {

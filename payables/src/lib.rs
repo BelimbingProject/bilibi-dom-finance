@@ -107,7 +107,7 @@ pub const PREPAYMENT_SOURCE: &str = prepayments::PREPAYMENT_SOURCE;
 
 inventory::submit! { Module {
     id: MODULE, layer: Layer::Domains,
-    dependencies: &["base/agent_api", "base/artifacts", "base/audit", "base/authz", "base/database", "base/datetime", "base/events", "base/locale", "base/menu", "base/party_ids", "base/principal_directory", "base/records", "base/settings", "base/tenancy", "base/ui", "core/address", "core/company", "core/currency", "core/party", "finance/attachments", "finance/ledger"],
+    dependencies: &["base/agent_api", "base/ai", "base/media", "base/artifacts", "base/audit", "base/authz", "base/database", "base/datetime", "base/events", "base/locale", "base/menu", "base/party_ids", "base/principal_directory", "base/records", "base/settings", "base/tenancy", "base/ui", "core/address", "core/company", "core/currency", "core/party", "finance/attachments", "finance/ledger"],
     migrations: &[
         ("finance-payables-001-documents", include_str!("../migrations/001-documents.sql")),
         ("finance-payables-002-payments", include_str!("../migrations/002-payments.sql")),
@@ -139,6 +139,7 @@ inventory::submit! { Module {
             ("finance-payables-026-order-owners", include_str!("../migrations/026-order-owners.sql")),
     ],
     services: &[Service { id: SERVICE, factory: |s| { let catalog = bilibi_module_registry::Catalog::discover(&bilibi_module_registry::discover()?)?; let payables = Arc::new(Payables {
+        ai: s.get(bilibi_ai::SERVICE)?,
         ledger: s.get(bilibi_finance_ledger::SERVICE)?,
         attachments: s.get(bilibi_finance_attachments::SERVICE)?,
         currencies: s.get(bilibi_currency::SERVICE)?,
@@ -150,6 +151,8 @@ inventory::submit! { Module {
         order_source: orders::available(&*s.get::<bilibi_events::Events>(bilibi_events::SERVICE)?),
         events: s.get::<bilibi_events::Events>(bilibi_events::SERVICE)?,
     }); opening_operations::bind(payables.clone())?; agent_operations::bind(payables.clone())?; batch_operations::bind(payables.clone())?; prepayments::operations::bind(payables.clone())?; contra::bind(payables.clone())?; Ok(payables) } }, Service { id: web::PAGES, factory: |s| Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages {
+        media: s.get(bilibi_media::SERVICE)?,
+        background: s.get(bilibi_database::BACKGROUND)?,
         records: s.get(bilibi_records::SERVICE)?,
         parties: s.get("base/tenancy.parties")?,
         contracts: s.get(bilibi_agent_api::page::SERVICE)?,
@@ -695,6 +698,7 @@ pub struct DocumentPageRow {
 }
 
 pub struct Payables {
+    ai: Arc<bilibi_ai::Ai>,
     ledger: Arc<Ledger>,
     attachments: Arc<bilibi_finance_attachments::Attachments>,
     currencies: Arc<bilibi_currency::Currencies>,

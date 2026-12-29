@@ -122,7 +122,7 @@ jobs:
       - name: Prepare e-invoice PDF tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y poppler-utils zbar-tools
+          sudo apt-get install -y poppler-utils zbar-tools bubblewrap
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           echo "WALKTHROUGH_CHROMIUM=$(command -v google-chrome)" >> "$GITHUB_ENV"
 
