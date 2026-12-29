@@ -864,6 +864,61 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "reversal after the last period: {:?}",
         after_last.refusals
     );
+    let mut permanent = PostInput {
+        valuation_date: date(2026, 4, 1),
+        rate_type: "closing".into(),
+        auto_reverse: false,
+    };
+    revaluation.post(db, &manager, 1, &permanent).await?;
+    let note = payables
+        .create_debit_note(
+            db,
+            &manager,
+            1,
+            bill.id,
+            &NewDocument {
+                vendor_id: None,
+                party_document_number: Some("USD-DN-FULL".into()),
+                document_date: date(2026, 4, 2),
+                due_date: None,
+                currency_code: None,
+                exchange_rate: None,
+                description: None,
+                lines: vec![DocumentLineInput {
+                    tariff_code: None,
+                    description: "Returned supplies".into(),
+                    account_id: expense,
+                    amount: myr("200.00"),
+                    tax_code_id: Some(input_tax.id),
+                    external_order_line_id: None,
+                    order_line_id: None,
+                    quantity: None,
+                    dimensions: Vec::new(),
+                }],
+                tax_lines: None,
+            },
+        )
+        .await?;
+    approve_then_post(db, &payables, &approver, &manager, 1, note.id).await?;
+    permanent.valuation_date = date(2026, 4, 30);
+    let next = revaluation.preview(db, &manager, 1, &permanent).await?;
+    assert_eq!(next.lines.len(), 1);
+    assert_eq!(next.lines[0].account_id, payable);
+    assert_eq!(next.lines[0].already_booked, myr("-100.00"));
+    assert_eq!(next.lines[0].gain_loss, myr("100.00"));
+    assert_eq!(next.lines[0].source_id, bill.id);
+    assert_eq!(next.lines[0].closing_rate, dec("4.50"));
+    let offset = revaluation.post(db, &manager, 1, &permanent).await?;
+    let entry = ledger.get_entry(db, &manager, 1, offset.entry_id).await?;
+    assert_balanced(&entry, dec("100.00"));
+    assert_eq!(side(&entry, payable, true), dec("100.00"));
+    assert_eq!(side(&entry, gain, false), dec("100.00"));
+    permanent.valuation_date = date(2026, 5, 1);
+    assert!(revaluation
+        .preview(db, &manager, 1, &permanent)
+        .await?
+        .lines
+        .is_empty());
     println!("fx revaluation posted run {run_id}");
     Ok(())
 }
