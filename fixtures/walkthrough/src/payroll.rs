@@ -11,6 +11,7 @@ use bilibi_module_registry::Services;
 use jiff::civil::date;
 use serde_json::Value;
 
+mod settlement;
 type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
 
 #[macro_export]
@@ -493,5 +494,6 @@ pub async fn run(
         "Payroll contracts passed: configuration/no-op, isolation, unavailable/no events, owner rollback, independent capability, historical reversal/race/mirror, five evidence datasets, audit and retention guards"
     );
     crate::payroll_ui::run(db, services, ids[2]).await?;
+    settlement::run(db, services).await?;
     Ok(())
 }

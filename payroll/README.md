@@ -4,7 +4,7 @@ Post recognised payroll and staff claims to the ledger.
 
 ## Start here
 
-Choose posting accounts and mappings, then post an available payroll run or approved claim.
+Choose posting accounts and mappings, then post an available payroll run or approved claim. For a paid claim, choose **Record settlement** and select the cash or bank account used, or link the journal that already recorded the payment.
 
 ## Keep in mind
 
@@ -12,7 +12,7 @@ This module does not calculate payroll, pay staff or file statutory returns. Sou
 
 The sections below record the module’s detailed contracts, permissions and limits.
 
-`finance/payroll` recognises finalised payroll runs and approved staff claims in the ledger. It mirrors Bilimbi `Bilimbi.Finance.Payroll` at `4abfaf829321f8540581d833752a086b21b45ba9`. It does not calculate payroll, submit statutory returns, pay salaries or settle reimbursements.
+`finance/payroll` recognises finalised payroll runs and approved staff claims in the ledger. It mirrors Bilimbi `Bilimbi.Finance.Payroll` at `4abfaf829321f8540581d833752a086b21b45ba9`. It does not calculate payroll, submit statutory returns, pay salaries or send reimbursements.
 
 ## Pages
 
@@ -30,9 +30,9 @@ Finance keeps its own copy of three documented People events, all version 1:
 | --- | --- |
 | `people/payroll.run_approved` | Company, run ID, reference, currency, pay date, exact components by code and direction |
 | `people/claims.request_approved` | Company, claim ID, reference, currency, exact approved amount, approval date, category code |
-| `people/claims.request_reimbursed` | The same approval facts, plus reimbursement standing |
+| `people/claims.request_reimbursed` | The same approval facts, plus reimbursement time and payment reference when supplied |
 
-`source.rs` parses these contracts into private Finance types. Migration `finance-payroll-002-people-source` creates `finance_payroll_source_runs`, `finance_payroll_source_components` and `finance_payroll_source_claims`. Exact amounts stay decimal text until the posting code rounds them to the book's minor units. A claim arrives with at most its currency's decimals (ADR 48), and the claim list shows it with the decimals it arrived with; migration `finance-payroll-003-claim-currency-decimals` lets the copy hold up to four. Delivery locks the company and commits every changed projection row with the Base Events receipt and audit. A reimbursement retains the original approval facts and cannot make a posted claim eligible for another entry.
+`source.rs` parses these contracts into private Finance types. Migration `finance-payroll-002-people-source` creates `finance_payroll_source_runs`, `finance_payroll_source_components` and `finance_payroll_source_claims`. Exact amounts stay decimal text until the posting code rounds them to the book's minor units. A claim arrives with at most its currency's decimals (ADR 48), and the claim list shows it with the decimals it arrived with; migration `finance-payroll-003-claim-currency-decimals` lets the copy hold up to four. Delivery locks the company and commits every changed projection row with the Base Events receipt and audit. A reimbursement retains the original approval facts and cannot post the expense a second time.
 
 There is no People Cargo dependency, descriptor edge, port call or table read. `people_available()` checks the mounted event declarations. When any required publisher is absent, authorized source lists and posting calls return `PeopleUnavailable` (“The payroll and claims source is not installed.”), without attempts or entries. Local settings, mappings, logs, evidence and correction still work. Remounting restores the source lists from the retained copy.
 
@@ -52,7 +52,7 @@ Writes open `Ledger::write`, recheck the owner's capability inside the audited t
 
 ## Shared operations
 
-The page service (`finance/payroll.pages`) executes every business write through `PageContracts` and declares `Pending::None`. Both the browser pages and AI Connect share these five write operations (`src/agent_operations/`):
+The page service (`finance/payroll.pages`) executes every business write through `PageContracts` and declares `Pending::None`. Both the browser pages and AI Connect share these operations (`src/agent_operations/`):
 
 | Operation | Capability | Notes |
 | --- | --- | --- |
@@ -60,9 +60,11 @@ The page service (`finance/payroll.pages`) executes every business write through
 | `finance.payroll.mapping.save` | `finance.payroll.settings.manage` | Upserts a component or claim-category mapping (requires `finance.ledger.view`) |
 | `finance.payroll.run.post` | `finance.payroll.postings.post` | Previews and posts a finalised run to the ledger |
 | `finance.payroll.claim.post` | `finance.payroll.postings.post` | Previews and posts an approved staff claim (also used per unposted claim by `post_all_claims`) |
+| `finance.payroll.claim.settlement_options` | `finance.payroll.postings.post` | Reads the original liability, amount, payment day, reference, eligible accounts and matching journals for `claim_id` |
+| `finance.payroll.claim.settle` | `finance.payroll.postings.post` | Posts the settlement from `account_id` or links an existing `entry_id` for `claim_id` |
 | `finance.payroll.posting.reverse` | `finance.payroll.postings.post` | Previews and reverses an owned payroll/claim posting |
 
-All five shared operation previews and results omit raw actor/impersonator user IDs and attempt actor IDs. When `finance.payroll.view` is absent, `settings.set` and `mapping.save` validate inputs without carrying forward or exposing prior configuration, `run.post` and `claim.post` withhold state-dependent refusals behind `SourceNotFound`, and `posting.reverse` withholds `AlreadyReversed` and state-dependent ledger refusals behind `PostingNotFound`.
+Shared operation previews and results omit raw actor/impersonator user IDs and attempt actor IDs. When `finance.payroll.view` is absent, `settings.set` and `mapping.save` validate inputs without carrying forward or exposing prior configuration, `run.post` and `claim.post` withhold state-dependent refusals behind `SourceNotFound`, and `posting.reverse` withholds `AlreadyReversed` and state-dependent ledger refusals behind `PostingNotFound`.
 
 ## Posting accounts and mappings
 
@@ -89,6 +91,16 @@ Entries are owned by `finance/payroll` with `payroll_run:<id>` or `claim:<id>`. 
 
 Preflight and duplicate refusals create no attempt. Other accounting refusals roll back before a fresh authorized write records `posting_failed`/`reversal_failed`; this is best effort if the company became unwritable or the database cannot be reached. Structured transient SQL states (lock unavailable, serialization, deadlock, cancellation), I/O and pool failures retry once in fresh transactions, reconciling durable success before retry/failure after a potentially lost commit acknowledgement. Nontransient infrastructure errors remain errors. The pinned Platform hides the underlying driver's closed-connection flag; a connection failure with no exposed cause cannot be classified precisely and is returned rather than guessed retryable.
 
+## Reimbursed claims
+
+**Paid to employee** shows the payment reported by People. **In the books** distinguishes an unposted expense, a posted or reversed expense and a settled claim. Settlement requires the existing Payroll view and posting rights and Ledger view and entry posting rights. A payment never triggers a bank instruction.
+
+Migration `finance-payroll-004-claim-settlement` retains the reimbursement instant and optional reference. A reimbursement can arrive first because it carries the approval facts. A later approval or replay leaves those facts intact. The suggested `entry_date` is the payment day in the company time zone. For older reimbursements without a time, enter the date or link a journal. A new journal can override the date and `reference`.
+
+A new settlement debits the original credit account for the exact amount posted, even if the account has since closed or Payroll settings have changed. It credits the chosen active asset account. Bank-linked accounts appear first. A link uses a live, unowned, two-line journal with the same debit account and amount and a corresponding asset credit in the book currency. Check the journal number, date and reference before linking. A journal can clear only one claim.
+
+The settlement event points back to the original posted event through `claim_posting_id`. The company lock and unique successor index allow one live settlement. The first settlement uses the original posting ID as its source ID. After reversal the preceding settlement ID takes its place. Reverse an owned `claim_settlement` from Postings made. Reverse a linked manual journal in Journals. Either reversal leaves the original expense available for correction and keeps the link in evidence. Reverse the settlement before reversing the expense.
+
 ## Evidence and bounds
 
 `evidence_datasets()` lists `mapping`, `mapping_change`, `posting_event`, `settings`, `settings_change`, `source_run`, `source_component`, `source_claim`. `evidence_page(scope, company, dataset, limit, after)` exposes explicit field order, JSON rows and next cursor; IDs ascend, `limit` is 1–500 (default 500), `after` is nonnegative (default zero). A full final page returns its last ID, so the caller may need an empty follow-up. Exact decimal totals and ISO dates/times are strings. Each call is a live authorized read, not a pinned multi-page snapshot. Change/event convenience lists traverse those pages in ascending ID order. The unpaged Postings page returns all originals with standing, newest first, so old originals remain reachable for correction. Mappings are ordered by kind/code/direction.
@@ -103,6 +115,8 @@ DATABASE_URL=postgres://…/disposable BILIBI_SETTINGS_KEY=$(openssl rand -hex 3
 ```
 
 The Payroll section asserts configuration/no-op histories, account roles, isolation and withheld writes, source `unavailable` without attempts when People is absent, empty source lists before delivery when People is mounted, Ledger owner rollback and independent grants, an explicitly labelled historical posting's reasoned reversal, earlier-date failure and retry, concurrent reversal, mirrored lines, all evidence cursors, audited affected rows, and PostgreSQL retention/uniqueness/event-shape refusals. No unit tests, provider stubs or production seeds.
+
+The settlement scenario delivers the reimbursement before approval to the registered subscriber. It uses a historical owned claim posting on the Finance-only build, checks the 80.00 expense and cleared payable through Ledger, replays both events, retries settlement, reverses and links a manual settlement without a second entry.
 
 Its page scenarios run through the registered PageService: accounts chosen in place (alone once set up), the mapping dialog's field refusals and direction-bound accounts, row accounts changed in place, independent column controls, Ledger-withheld labels, grants revoked after mount, malformed reversal dates that keep the dialog, cancel and one-shot confirmation, and complete change history beyond 500 rows. Browser proof uses this disposable database and the real app; it never seeds a product installation.
 
