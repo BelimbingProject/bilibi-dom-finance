@@ -52,7 +52,7 @@ impl Payables {
         if scope.current_company().map(|c| c.get()) != Some(company) {
             return Err(PayablesError::Unauthorized);
         }
-        let client = db.get().await?;
+        let client = db.get().await.map_err(Error::from)?;
         for cap in [
             VIEW,
             CREATE_DOCUMENTS,
@@ -130,7 +130,7 @@ impl Payables {
         if let Some(code) = printed(facts.currency, 3)
             .filter(|s| s.len() == 3 && s.bytes().all(|b| b.is_ascii_alphabetic()))
         {
-            let client = db.get().await?;
+            let client = db.get().await.map_err(Error::from)?;
             if let Some(c) = self
                 .currencies
                 .get(&**client, scope, &code)
