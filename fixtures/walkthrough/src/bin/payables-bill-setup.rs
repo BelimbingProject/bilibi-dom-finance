@@ -134,8 +134,11 @@ async fn main() -> Outcome<()> {
         .set_direct(db, &admin, 2, "finance.ledger.view", Some(Direct::Deny))
         .await?;
     let html = dialog(db, &pages, &viewer).await?;
-    says(&html, "You cannot read this company");
-    says(&html, "Ask an administrator to check your access");
+    says(&html, "You cannot read the books of this company");
+    says(
+        &html,
+        "Ask an administrator for the Finance role, which lets you read those books.",
+    );
     not_says(&html, "Set up before recording a bill");
     says(&html, "payables-record-close");
     println!("PASS: a person who cannot read the books is told that, not that the book is missing");
