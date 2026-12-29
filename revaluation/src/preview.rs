@@ -226,11 +226,7 @@ pub(crate) async fn prepare(
             &AgingQuery::default(),
         )
         .await?;
-    let booked = store::already_booked(client, scope.tenant(), company_id, &as_of).await?;
-    let booked: BTreeMap<(String, i64), Decimal> = booked
-        .into_iter()
-        .map(|(kind, id, amount)| ((kind, id), amount))
-        .collect();
+    let mut booked = store::already_booked(client, scope.tenant(), company_id, &as_of).await?;
     let mut rates: BTreeMap<String, Option<Priced>> = BTreeMap::new();
     let mut missing = BTreeSet::new();
     let mut lines = Vec::new();
@@ -245,7 +241,7 @@ pub(crate) async fn prepare(
                     input,
                     &book,
                     &rate_type,
-                    &booked,
+                    &mut booked,
                     &mut rates,
                     &mut missing,
                     &mut refusals,
@@ -270,7 +266,7 @@ pub(crate) async fn prepare(
                     input,
                     &book,
                     &rate_type,
-                    &booked,
+                    &mut booked,
                     &mut rates,
                     &mut missing,
                     &mut refusals,
@@ -298,7 +294,7 @@ pub(crate) async fn prepare(
                     input,
                     &book,
                     &rate_type,
-                    &booked,
+                    &mut booked,
                     &mut rates,
                     &mut missing,
                     &mut refusals,
@@ -324,7 +320,7 @@ pub(crate) async fn prepare(
                     input,
                     &book,
                     &rate_type,
-                    &booked,
+                    &mut booked,
                     &mut rates,
                     &mut missing,
                     &mut refusals,
@@ -350,7 +346,7 @@ pub(crate) async fn prepare(
                 input,
                 &book,
                 &rate_type,
-                &booked,
+                &mut booked,
                 &mut rates,
                 &mut missing,
                 &mut refusals,
@@ -362,9 +358,31 @@ pub(crate) async fn prepare(
                 &document.currency_code,
                 document.outstanding.amount(),
                 document.functional_outstanding,
-                true,
+                document.kind == "opening_credit",
             )
             .await?;
+        }
+        // Ageing omits settled documents. Unwind each unexpired adjustment
+        // left over after processing the open items, on its original control.
+        // No foreign balance remains to price, so retain the last rate as evidence.
+        for ((kind, id), prior) in &booked {
+            if kind == "bank" || prior.amount.is_zero() {
+                continue;
+            }
+            let amount = crate::money_of(prior.amount, book.minor_units)?;
+            lines.push(PreviewLine {
+                source_kind: kind.clone(),
+                source_id: *id,
+                source_label: prior.label.clone(),
+                account_id: prior.account_id,
+                currency_code: prior.currency.clone(),
+                foreign_amount: Decimal::ZERO,
+                carrying_amount: Money::ZERO,
+                closing_rate: prior.rate,
+                rate_id: prior.rate_id,
+                already_booked: amount,
+                gain_loss: -amount,
+            });
         }
         let by_pair: BTreeMap<(i64, &str), &ForeignAccountPosition> = positions
             .rows
@@ -437,7 +455,7 @@ async fn push_document(
     input: &PostInput,
     book: &bilibi_finance_ledger::Book,
     rate_type: &str,
-    booked: &BTreeMap<(String, i64), Decimal>,
+    booked: &mut store::Booked,
     rates: &mut BTreeMap<String, Option<Priced>>,
     missing: &mut BTreeSet<String>,
     refusals: &mut Vec<FieldError>,
@@ -492,7 +510,7 @@ async fn push_money(
     input: &PostInput,
     book: &bilibi_finance_ledger::Book,
     rate_type: &str,
-    booked: &BTreeMap<(String, i64), Decimal>,
+    booked: &mut store::Booked,
     rates: &mut BTreeMap<String, Option<Priced>>,
     missing: &mut BTreeSet<String>,
     refusals: &mut Vec<FieldError>,
@@ -511,6 +529,9 @@ async fn push_money(
     {
         return Ok(());
     }
+    let prior = booked
+        .remove(&(kind.to_string(), source_id))
+        .map_or(Decimal::ZERO, |prior| prior.amount);
     let Some(priced) = price(
         revaluation,
         op,
@@ -528,20 +549,14 @@ async fn push_money(
     else {
         return Ok(());
     };
+    // Apply the normal side once. A negative residual reverses that
+    // side, even when the other currency has already cleared.
     let foreign = if asset_side {
-        outstanding.abs()
+        outstanding
     } else {
-        -outstanding.abs()
+        -outstanding
     };
-    let carrying = if asset_side {
-        carrying.abs()
-    } else {
-        -carrying.abs()
-    };
-    let prior = booked
-        .get(&(kind.to_string(), source_id))
-        .copied()
-        .unwrap_or(Decimal::ZERO);
+    let carrying = if asset_side { carrying } else { -carrying };
     let Ok(prior) = crate::money_of(prior, book.minor_units) else {
         refusals.push(FieldError::new(
             "base",
@@ -585,7 +600,7 @@ async fn push_bank(
     input: &PostInput,
     book: &bilibi_finance_ledger::Book,
     rate_type: &str,
-    booked: &BTreeMap<(String, i64), Decimal>,
+    booked: &store::Booked,
     rates: &mut BTreeMap<String, Option<Priced>>,
     missing: &mut BTreeSet<String>,
     refusals: &mut Vec<FieldError>,
@@ -599,8 +614,7 @@ async fn push_bank(
     let carrying = position.foreign_functional;
     let prior_amount = booked
         .get(&("bank".to_string(), source_id))
-        .copied()
-        .unwrap_or(Decimal::ZERO);
+        .map_or(Decimal::ZERO, |prior| prior.amount);
     if position.foreign_net.is_zero() && carrying.is_zero() && prior_amount.is_zero() {
         return Ok(());
     }

@@ -288,26 +288,51 @@ pub(crate) async fn earlier_run_still_open(
         .get(0))
 }
 
+pub(crate) struct Prior {
+    pub amount: Decimal,
+    pub label: String,
+    pub account_id: i64,
+    pub currency: String,
+    pub rate: Decimal,
+    pub rate_id: Option<i64>,
+}
+
+pub(crate) type Booked = std::collections::BTreeMap<(String, i64), Prior>;
+
 pub(crate) async fn already_booked(
     client: &(impl GenericClient + Sync),
     tenant: i64,
     company: i64,
     as_of: &str,
-) -> Result<Vec<(String, i64, Decimal)>> {
+) -> Result<Booked> {
     let rows = client
         .query(
-            "SELECT l.source_kind, l.source_id, COALESCE(sum(l.gain_loss), 0) \
+            "SELECT DISTINCT ON (l.source_kind, l.source_id) l.source_kind, l.source_id, \
+              sum(l.gain_loss) OVER (PARTITION BY l.source_kind, l.source_id), \
+              l.source_label, l.account_id, l.currency_code, l.closing_rate, l.rate_id \
              FROM finance_revaluation_run_lines l \
              JOIN finance_revaluation_runs r ON r.id = l.run_id \
              WHERE r.tenant_id=$1 AND r.company_id=$2 AND r.valuation_date <= $3::text::date \
                AND (r.reversal_date IS NULL OR r.reversal_date > $3::text::date) \
-             GROUP BY l.source_kind, l.source_id",
+             ORDER BY l.source_kind, l.source_id, r.valuation_date DESC",
             &[&tenant, &company, &as_of],
         )
         .await?;
     Ok(rows
         .iter()
-        .map(|row| (row.get(0), row.get(1), row.get(2)))
+        .map(|row| {
+            (
+                (row.get(0), row.get(1)),
+                Prior {
+                    amount: row.get(2),
+                    label: row.get(3),
+                    account_id: row.get(4),
+                    currency: row.get(5),
+                    rate: row.get(6),
+                    rate_id: row.get(7),
+                },
+            )
+        })
         .collect())
 }
 
