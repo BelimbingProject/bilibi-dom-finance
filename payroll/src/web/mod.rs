@@ -33,6 +33,7 @@ use std::{collections::HashMap, sync::Arc};
 
 mod mapping;
 mod postings;
+mod settlement;
 mod setup;
 
 #[derive(Clone)]
@@ -66,6 +67,8 @@ fn known_field(field: &str) -> Option<&'static str> {
         "expense_account_id" => "expense_account_id",
         "liability_account_id" => "liability_account_id",
         "entry_date" => "entry_date",
+        "reference" => "reference",
+        "account_id" | "entry_id" => "payment",
         _ => return None,
     })
 }
@@ -160,6 +163,7 @@ struct State {
     error_form: &'static str,
     /// A dialog's refusal that has no field of its own.
     dialog_alert: Option<String>,
+    settlement: Option<settlement::Draft>,
     /// The posting whose reversal dialog is open.
     reversing: Option<i64>,
     reversal: HashMap<String, String>,
@@ -203,6 +207,7 @@ impl State {
                         ("category", "Category"),
                         ("date", "Approved on"),
                         ("amount", "Amount"),
+                        ("paid", "Paid to employee"),
                         ("standing", "In the books"),
                         ("failure", "Last failure"),
                     ],
@@ -260,6 +265,7 @@ impl State {
             errors: Vec::new(),
             error_form: "",
             dialog_alert: None,
+            settlement: None,
             reversing: None,
             reversal: HashMap::new(),
             flash: None,
@@ -287,6 +293,7 @@ impl State {
                 "liability_account_id",
             ],
             "reversal" => &["reason", "entry_date"],
+            "settlement" => &["payment", "entry_date", "reference"],
             _ => &[],
         };
         let message = match &error {
@@ -326,6 +333,7 @@ impl State {
                 "liability_account_id",
             ],
             "reversal" => &["reason", "entry_date"],
+            "settlement" => &["payment", "entry_date", "reference"],
             _ => &[],
         };
         let message = match written {
@@ -395,6 +403,12 @@ impl State {
                 self.dialog_alert = None;
                 return Ok(());
             }
+            "cancel_settlement" => {
+                self.settlement = None;
+                self.errors.clear();
+                self.dialog_alert = None;
+                return Ok(());
+            }
             "cancel_reversal" => {
                 self.reversing = None;
                 self.reversal.clear();
@@ -423,12 +437,19 @@ impl State {
         );
         let posting_event = matches!(
             event,
-            "post_run" | "post_claim" | "post_all_claims" | "reverse" | "confirm_reversal"
+            "post_run"
+                | "post_claim"
+                | "post_all_claims"
+                | "reverse"
+                | "confirm_reversal"
+                | "settle"
+                | "record_settlement"
+                | "change_settlement"
         );
         if (settings_event && !self.setup) || (posting_event && self.setup) {
             return Ok(());
         }
-        if matches!(event, "new_mapping" | "reverse")
+        if matches!(event, "new_mapping" | "reverse" | "settle")
             && ((settings_event && !self.allowed(db, scope, MANAGE_SETTINGS).await?)
                 || (posting_event && !self.allowed(db, scope, POST_POSTINGS).await?))
         {
@@ -445,7 +466,8 @@ impl State {
                 self.setup_event(db, scope, credential, company, value, event)
                     .await?
             }
-            "reverse" | "change_reversal" | "confirm_reversal" | "post_run" | "post_claim"
+            "settle" | "change_settlement" | "record_settlement" | "reverse"
+            | "change_reversal" | "confirm_reversal" | "post_run" | "post_claim"
             | "post_all_claims" => {
                 self.posting_event(db, scope, credential, company, value, event)
                     .await?

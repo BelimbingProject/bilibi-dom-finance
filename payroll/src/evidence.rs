@@ -92,6 +92,7 @@ fn dataset(name: &str) -> Option<(&'static str, &'static [&'static str])> {
                 "tenant_id",
                 "company_id",
                 "source_kind",
+                "claim_posting_id",
                 "source_id",
                 "source_reference",
                 "event",
@@ -144,6 +145,8 @@ fn dataset(name: &str) -> Option<(&'static str, &'static [&'static str])> {
                 "amount",
                 "category_code",
                 "reimbursed",
+                "reimbursed_at",
+                "payment_reference",
                 "event_key",
             ],
         ),
@@ -188,7 +191,12 @@ impl Payroll {
         let columns = fields
             .iter()
             .map(|f| {
-                if *f == "total" {
+                if *f == "reimbursed_at" {
+                    format!(
+                        "to_char({f} AT TIME ZONE 'UTC','{}') AS {f}",
+                        crate::store::ISO
+                    )
+                } else if *f == "total" {
                     "total::text AS total".to_owned()
                 } else if matches!(
                     *f,

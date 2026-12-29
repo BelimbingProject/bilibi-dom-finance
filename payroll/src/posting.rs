@@ -349,7 +349,7 @@ impl Payroll {
 
     pub(crate) async fn prepare_reverse_on(
         &self,
-        client: &(impl tokio_postgres::GenericClient + Sync),
+        client: &tokio_postgres::Transaction<'_>,
         scope: &Scope,
         company: i64,
         id: i64,
@@ -358,6 +358,21 @@ impl Payroll {
         can_read: bool,
     ) -> Result<PreparedReverse> {
         let post = store::posting(client, scope.tenant(), company, id).await?;
+        if post.source_kind == "claim_link" {
+            return Err(PayrollError::PostingNotFound);
+        }
+        if post.source_kind == "claim"
+            && self
+                .next_settlement(client, scope, company, id)
+                .await?
+                .is_none()
+        {
+            return Err(if can_read {
+                crate::settlement::refusal("Reverse the settlement journal first.")
+            } else {
+                PayrollError::PostingNotFound
+            });
+        }
         if post.reversal.is_some() {
             return Err(if can_read {
                 PayrollError::AlreadyReversed
@@ -387,10 +402,10 @@ impl Payroll {
             entry_date: date,
             description: format!(
                 "Reversal of {} {}",
-                if post.source_kind == "payroll_run" {
-                    "Payroll run"
-                } else {
-                    "Staff"
+                match post.source_kind.as_str() {
+                    "payroll_run" => "Payroll run",
+                    "claim_settlement" => "Staff reimbursement",
+                    _ => "Staff",
                 },
                 post.source_reference
             ),

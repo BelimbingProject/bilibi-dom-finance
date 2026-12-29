@@ -232,6 +232,7 @@ fn posting_view(p: &Posting) -> Value {
     let mut out = json!({
         "id": p.id,
         "source_kind": p.source_kind,
+        "claim_posting_id": p.claim_posting_id,
         "source_id": p.source_id,
         "source_reference": p.source_reference,
         "entry_id": p.entry_id,
@@ -274,6 +275,7 @@ fn parse_mapping_change(input: &Value) -> Result<MappingChange> {
 
 mod posting;
 mod settings;
+mod settlement;
 
 use posting::{ReversePosting, SourcePost};
 use settings::{SaveMapping, SetSettings};
@@ -394,6 +396,22 @@ inventory::submit! { Contribution::new(DEFINITIONS, "finance/payroll.operations"
             handler: Handler::SafeWrite(&SourcePost::Claim),
             channels: Channels::Every,
             step_up: &[],
+        },
+        Operation {
+            key:"finance.payroll.claim.settlement_options",
+            title:"Find a staff claim payment",
+            summary:"Read the payment date, reference, available accounts and matching journals for a reimbursed claim.",
+            keywords:&["claim","settlement","reimbursement"],
+            capability:POST_POSTINGS,input:claim_post_input,output,
+            handler:Handler::Read(&settlement::Options),channels:Channels::Every,step_up:&[],
+        },
+        Operation {
+            key:"finance.payroll.claim.settle",
+            title:"Record a staff claim settlement",
+            summary:"Clear a reimbursed claim without sending money. Use entry_id alone to link a matching journal, or account_id with optional entry_date and reference to post a new one.",
+            keywords:&["claim","settlement","reimbursement"],
+            capability:POST_POSTINGS,input:settlement::input,output,
+            handler:Handler::SafeWrite(&settlement::Settle),channels:Channels::Every,step_up:&[],
         },
         Operation {
             key: "finance.payroll.posting.reverse",

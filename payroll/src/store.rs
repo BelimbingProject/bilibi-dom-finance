@@ -68,6 +68,7 @@ fn view(post: &Value, events: &[Value]) -> Result<Posting> {
     });
     Ok(Posting {
         id: decode(post["id"].clone())?,
+        claim_posting_id: decode(post["claim_posting_id"].clone())?,
         source_kind: decode(post["source_kind"].clone())?,
         source_id: decode(post["source_id"].clone())?,
         source_reference: decode(post["source_reference"].clone())?,
@@ -115,7 +116,7 @@ pub(crate) async fn postings(
     company: i64,
 ) -> Result<Vec<Posting>> {
     // The unpaged Postings page must keep older originals reachable for correction.
-    let ids = client.query("SELECT id FROM finance_payroll_posting_events WHERE tenant_id=$1 AND company_id=$2 AND event='posted' ORDER BY id DESC", &[&tenant, &company]).await?;
+    let ids = client.query("SELECT id FROM finance_payroll_posting_events WHERE tenant_id=$1 AND company_id=$2 AND event='posted' AND source_kind <> 'claim_link' ORDER BY id DESC", &[&tenant, &company]).await?;
     let mut result = Vec::new();
     for id in ids {
         result.push(posting(client, tenant, company, id.get(0)).await?);
@@ -148,6 +149,7 @@ pub(crate) async fn already_posted(
 /// Shape guarantees: a success has an entry; a failure cannot carry one.
 pub(crate) enum Outcome<'a> {
     Posted(&'a Entry, Money),
+    Settlement(&'a Entry, Money, i64),
     Reversed(&'a Entry, Money, &'a str),
     Failed { reverse: bool, reason: &'a str },
 }
@@ -163,8 +165,14 @@ pub(crate) async fn record(
     source: Source<'_>,
     outcome: Outcome<'_>,
 ) -> Result<i64> {
+    let original = match &outcome {
+        Outcome::Settlement(_, _, id) => Some(*id),
+        _ => None,
+    };
     let (event, entry, total, reason) = match outcome {
-        Outcome::Posted(entry, total) => ("posted", Some(entry), Some(total.amount()), None),
+        Outcome::Posted(entry, total) | Outcome::Settlement(entry, total, _) => {
+            ("posted", Some(entry), Some(total.amount()), None)
+        }
         Outcome::Reversed(entry, total, reason) => {
             ("reversed", Some(entry), Some(total.amount()), Some(reason))
         }
@@ -192,9 +200,9 @@ pub(crate) async fn record(
     let reason = reason.map(str::to_owned);
     let currency = currency.map(str::to_owned);
     Ok(tx.mutate(move |sql| Box::pin(async move {
-        let row = sql.query_one("INSERT INTO finance_payroll_posting_events AS e (tenant_id,company_id,source_kind,source_id,source_reference,event,entry_id,entry_number,entry_date,total,currency_code,reason,actor_user_id,actor_impersonator_id,occurred_at) \
-            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::text::date,$10,$11,$12,$13,$14,NULL) RETURNING to_jsonb(e)",
-            &[&tenant,&company,&kind,&id,&reference,&event,&entry_id,&entry_number,&entry_date,&total,&currency,&reason,&actor,&impersonator]).await?;
+        let row = sql.query_one("INSERT INTO finance_payroll_posting_events AS e (tenant_id,company_id,source_kind,source_id,source_reference,event,entry_id,entry_number,entry_date,total,currency_code,reason,actor_user_id,actor_impersonator_id,occurred_at,claim_posting_id) \
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::text::date,$10,$11,$12,$13,$14,NULL,$15) RETURNING to_jsonb(e)",
+            &[&tenant,&company,&kind,&id,&reference,&event,&entry_id,&entry_number,&entry_date,&total,&currency,&reason,&actor,&impersonator,&original]).await?;
         let value: Value = row.get(0);
         Ok((value["id"].as_i64().ok_or(Error::Internal)?, vec![change("posting_event", Value::Null, value)]))
     })).await?)

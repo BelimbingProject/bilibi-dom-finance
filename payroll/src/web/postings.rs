@@ -10,8 +10,9 @@ impl State {
         scope: &Scope,
     ) -> Result<Vec<Html>> {
         let mut parts = Vec::new();
+        let mut settled = std::collections::HashSet::new();
         if self.pages.payroll.people_available() {
-            parts.extend(self.source_parts(db, scope).await?);
+            parts.extend(self.source_parts(db, scope, &mut settled).await?);
         } else {
             parts.push(render(
                 EmptyState::missing(
@@ -38,10 +39,10 @@ impl State {
                     .unwrap_or(2);
                 let mut rows = Vec::new();
                 for posting in postings {
-                    let source = if posting.source_kind == "payroll_run" {
-                        "Payroll run"
-                    } else {
-                        "Claim"
+                    let source = match posting.source_kind.as_str() {
+                        "payroll_run" => "Payroll run",
+                        "claim_settlement" => "Settlement",
+                        _ => "Claim",
                     };
                     let mut row = row(
                         &format!("payroll-posting-{}", posting.id),
@@ -96,7 +97,7 @@ impl State {
                             }
                         },
                     );
-                    if can_post && posting.reversal.is_none() {
+                    if can_post && posting.reversal.is_none() && !settled.contains(&posting.id) {
                         row.actions = icon_action(
                             &format!("payroll-reverse-posting-{}", posting.id),
                             "reverse",
@@ -124,6 +125,9 @@ impl State {
             None,
             body,
         )?);
+        if let Some(draft) = &self.settlement {
+            parts.push(self.settlement_dialog(draft)?);
+        }
         if self.reversing.is_some() && can_post {
             let reason = self
                 .field(
@@ -143,7 +147,7 @@ impl State {
                     "Entry date",
                     &self.reversal,
                 )
-                .hint("Leave it empty for the company's today.")
+                .hint("Leave blank for today.")
                 .kind(InputKind::Date);
             // An irreversible write, confirmed as the shared confirmation
             // is (consequence first, Cancel beside the danger verb), with the
@@ -157,10 +161,20 @@ impl State {
         Ok(parts)
     }
 
-    async fn source_parts(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<Vec<Html>> {
+    async fn source_parts(
+        &mut self,
+        db: &bilibi_database::Db,
+        scope: &Scope,
+        settled: &mut std::collections::HashSet<i64>,
+    ) -> Result<Vec<Html>> {
         let payroll = self.pages.payroll.clone();
         let company = company(scope)?;
         let can_post = self.allowed(db, scope, POST_POSTINGS).await?;
+        let can_settle = can_post
+            && self.allowed(db, scope, bilibi_finance_ledger::VIEW).await?
+            && self
+                .allowed(db, scope, bilibi_finance_ledger::POST_ENTRIES)
+                .await?;
         let mut parts = Vec::new();
         for (index, claims) in [false, true].into_iter().enumerate() {
             let (kind, title, empty) = if claims {
@@ -221,7 +235,19 @@ impl State {
                             ),
                             ("failure", failure.unwrap_or("—").to_owned()),
                         ];
+                        let settlement = &source["settlement"];
                         if claims {
+                            cells.push((
+                                "paid",
+                                if source["reimbursed"] == true {
+                                    source["paid_on"]
+                                        .as_str()
+                                        .map(bilibi_finance_ledger::dates::display_text)
+                                        .unwrap_or_else(|| "Yes".into())
+                                } else {
+                                    "Not recorded".into()
+                                },
+                            ));
                             let amount = source["amount"]
                                 .as_str()
                                 .and_then(|v| v.parse::<Decimal>().ok())
@@ -245,7 +271,20 @@ impl State {
                         }
                         // In the books: the journal it posted (or that
                         // reversed it), linked; else whether it failed.
-                        let standing = if posted {
+                        let standing = if !settlement.is_null() {
+                            settled.insert(posting["id"].as_i64().ok_or(Error::Internal)?);
+                            let mut html = if settlement["verified"] == true {
+                                render(Badge::status(BadgeKind::Success, "Settled"))?
+                            } else {
+                                Html::text("Linked")
+                            };
+                            html.push(&Html::text(" "));
+                            html.push(&EntryLink::html(
+                                settlement["entry_id"].as_i64(),
+                                settlement["entry_number"].as_i64(),
+                            )?);
+                            html
+                        } else if posted {
                             let mut html = render(Badge::status(
                                 if reversed {
                                     BadgeKind::Warning
@@ -286,7 +325,22 @@ impl State {
                                     &format!("Post {what} {reference}"),
                                 )?
                             });
-                        } else if can_post && posted && !reversed {
+                        } else if can_settle
+                            && posted
+                            && !reversed
+                            && settlement.is_null()
+                            && source["reimbursed"] == true
+                        {
+                            row.actions.push(&render(Button {
+                                id: &format!("payroll-settle-{id}"),
+                                event: "settle",
+                                name: "id",
+                                value: &id.to_string(),
+                                button_type: "button",
+                                body: Html::text("Record settlement"),
+                                ..Button::default()
+                            })?);
+                        } else if can_post && posted && !reversed && settlement.is_null() {
                             row.actions.push(&icon_action(
                                 &format!("payroll-reverse-{kind}-{id}"),
                                 "reverse",
@@ -339,7 +393,7 @@ impl State {
 /// danger verb, which submits them.
 #[derive(Template)]
 #[template(
-    source = r#"{% import "dialog.html" as dialog %}{% import "components.html" as ui %}{% call dialog::modal(id="payroll-reversal-modal", title="Reverse this posting", cancel_event="cancel_reversal", width=bilibi_ui::ModalWidth::Compact, description="The reversal is a new journal with the sides swapped; the original stays in the books.", role="alertdialog") %}{{ alert|safe }}<form id="payroll-reversal-form" data-change data-event="change_reversal" data-submit-event="confirm_reversal" class="mt-4 space-y-3">{% for field in fields %}{{ field|safe }}{% endfor %}<div class="mt-3 flex flex-wrap justify-end gap-2">{% call ui::button(id="payroll-reversal-modal-cancel", button_type="button", event="cancel_reversal") %}Cancel{% endcall %}{% call ui::button(id="payroll-reversal-modal-confirm", button_type="submit", variant=bilibi_ui::ButtonVariant::Danger, working="Reversing…") %}Reverse posting{% endcall %}</div></form>{% endcall %}"#,
+    source = r#"{% import "dialog.html" as dialog %}{% import "components.html" as ui %}{% call dialog::modal(id="payroll-reversal-modal", title="Reverse this posting", cancel_event="cancel_reversal", width=bilibi_ui::ModalWidth::Compact, description="This creates a journal with the debits and credits swapped.", role="alertdialog") %}{{ alert|safe }}<form id="payroll-reversal-form" data-change data-event="change_reversal" data-submit-event="confirm_reversal" class="mt-4 space-y-3">{% for field in fields %}{{ field|safe }}{% endfor %}<div class="mt-3 flex flex-wrap justify-end gap-2">{% call ui::button(id="payroll-reversal-modal-cancel", button_type="button", event="cancel_reversal") %}Cancel{% endcall %}{% call ui::button(id="payroll-reversal-modal-confirm", button_type="submit", variant=bilibi_ui::ButtonVariant::Danger, working="Reversing…") %}Reverse posting{% endcall %}</div></form>{% endcall %}"#,
     ext = "html"
 )]
 struct ReversalDialog {
@@ -361,6 +415,18 @@ impl State {
     ) -> Result<()> {
         let payroll = self.pages.payroll.clone();
         match event {
+            "settle" => self.open_settlement(db, scope, company, value).await?,
+            "change_settlement" | "record_settlement" => {
+                self.edit_settlement(
+                    db,
+                    scope,
+                    credential,
+                    company,
+                    value,
+                    event == "record_settlement",
+                )
+                .await?
+            }
             "reverse" => {
                 self.reversing = params::positive_id(value["id"].as_str());
                 self.reversal.clear();
