@@ -6,7 +6,7 @@
 //!
 //! It also keeps the group's elimination book: the adjustment company's
 //! entries, their templates and the second-person approval that posts them.
-//! The intercompany check reads a month's elimination lines by company pair;
+//! The intercompany check reads a run of months of elimination lines by company pair;
 //! the consolidated reports are a later slice.
 //!
 //! Every call authorizes its capability for the scope's actor when it runs:

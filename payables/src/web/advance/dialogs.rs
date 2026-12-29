@@ -105,11 +105,21 @@ impl AdvancePage {
                     body.push(&render(summary)?);
                 }
                 if !alerts.is_empty() {
+                    let text = alerts.join(" ");
+                    let mut alert_body = Html::text(&text);
+                    if text.contains("Payables settings") {
+                        alert_body.push(&Html::text(" "));
+                        alert_body.push(&render(bilibi_ui::ActionLink {
+                            href: super::super::SETUP,
+                            body: Html::text("Payables settings"),
+                            ..bilibi_ui::ActionLink::default()
+                        })?);
+                    }
                     body.push(&render(Alert {
                         id: "payables-advance-alloc-base-error",
                         kind: StatusKind::Error,
                         class: "mb-3",
-                        body: Html::text(&alerts.join(" ")),
+                        body: alert_body,
                     })?);
                 }
                 if self.open_bills.is_empty() {

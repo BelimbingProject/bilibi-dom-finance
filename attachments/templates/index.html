@@ -7,7 +7,7 @@
 {%- import "feedback.html" as feedback -%}
 {%- import "dialog.html" as dialog -%}
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
-{% if flash.error.contains("/system/settings") %}{% call ui::button(id="attachments-storage-settings", href="/system/settings") %}File storage settings{% endcall %}{% endif %}
+{% if flash.error.contains("System settings") %}{% call ui::button(id="attachments-storage-settings", href="/system/settings") %}File storage settings{% endcall %}{% endif %}
 {% call ui::page(id="finance-attachments") %}
 {% call ui::header(title_actions=title_actions) %}Source documents{% endcall %}
 

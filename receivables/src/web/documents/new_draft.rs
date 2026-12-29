@@ -5,7 +5,10 @@
 //! dialog with that customer chosen, as if it had been picked there; nothing
 //! is saved until the person saves the draft through `draft.create`.
 use super::{Documents, InvoiceForm};
-use crate::{web::INVOICE_TARGET, ISSUE, MANAGE_DOCUMENTS};
+use crate::{
+    web::{CUSTOMERS, INVOICE_TARGET},
+    ISSUE, MANAGE_DOCUMENTS,
+};
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{Html, StatusKind};
@@ -218,25 +221,40 @@ impl Documents {
                         .iter()
                         .find(|c| c.id == id)
                         .and_then(|c| c.cash_discount_term_id)
-                        .filter(|tid| self.cash_discount_terms.iter().any(|t| t.id == *tid && t.active));
+                        .filter(|tid| {
+                            self.cash_discount_terms
+                                .iter()
+                                .any(|t| t.id == *tid && t.active)
+                        });
                     if let Some(form) = self.create.as_mut() {
                         form.customer = id.to_string();
-                        let customer_tax = self.customers.iter().find(|c| c.id == id).and_then(|c| c.default_tax_code_id);
-                        form.lines.suggest_tax(&self.tax_codes, customer_tax, form.company_tax);
+                        let customer_tax = self
+                            .customers
+                            .iter()
+                            .find(|c| c.id == id)
+                            .and_then(|c| c.default_tax_code_id);
+                        form.lines
+                            .suggest_tax(&self.tax_codes, customer_tax, form.company_tax);
                         if let Some(tid) = default_term {
                             form.cash_discount_term_id = tid.to_string();
                         }
                     }
                 }
             }
-            Some((_, false)) => self.flash.set(
-                StatusKind::Error,
-                format!("{name} is inactive, so it cannot be invoiced. Make it active on its customer page first."),
-            ),
-            None => self.flash.set(
-                StatusKind::Error,
-                format!("{name} is not a customer of this company yet. Add it as a customer first, then start its invoice."),
-            ),
+            Some((id, false)) => {
+                self.drop_notice = Some((
+                    format!("{name} is inactive, so it cannot be invoiced. Make it active on its customer page first."),
+                    format!("{CUSTOMERS}/{id}"),
+                    format!("Open {name}"),
+                ));
+            }
+            None => {
+                self.drop_notice = Some((
+                    format!("{name} is not a customer of this company yet. Add it as a customer first, then start its invoice."),
+                    CUSTOMERS.to_owned(),
+                    "Go to customers".to_owned(),
+                ));
+            }
         }
         Ok(())
     }

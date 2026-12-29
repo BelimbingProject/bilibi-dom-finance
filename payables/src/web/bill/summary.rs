@@ -149,17 +149,23 @@ impl Bill {
             id: "payables-bill-summary",
             items,
         })?);
-        if self
-            .flash
-            .as_ref()
-            .is_some_and(|(_, message)| message.contains("separation of duties"))
-        {
-            b.push(&render(Button {
-                id: "payables-approval-settings",
-                href: "/finance/ledger/books",
-                body: Html::text("Company books"),
-                ..Button::default()
-            })?);
+        if let Some((_, message)) = &self.flash {
+            if message.contains("separation of duties") {
+                b.push(&render(Button {
+                    id: "payables-approval-settings",
+                    href: "/finance/ledger/books",
+                    body: Html::text("Company books"),
+                    ..Button::default()
+                })?);
+            } else if message.contains("Payables settings") || message.contains("payables settings")
+            {
+                b.push(&render(Button {
+                    id: "payables-bill-go-settings",
+                    href: super::super::SETUP,
+                    body: Html::text("Payables settings"),
+                    ..Button::default()
+                })?);
+            }
         }
         render(Card {
             id: "payables-bill-summary-card",

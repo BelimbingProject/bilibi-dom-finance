@@ -3,6 +3,7 @@
 {% import "lists.html" as lists %}
 {% import "workspace.html" as workspace %}
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
+{{ flash_action }}
 {% call ui::page(id="einvoice-document", variant=bilibi_ui::PageVariant::Detail) %}
 {% if let Some(d) = document %}
   {% call workspace::announce(kind="finance/einvoice", record_id=d.document.id.to_string()) %}{% endcall %}

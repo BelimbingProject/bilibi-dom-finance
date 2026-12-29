@@ -145,11 +145,27 @@ impl Contras {
             messages.push(draft.notice.clone());
         }
         if !messages.is_empty() {
+            let text = messages.join(" ");
+            let mut alert_body = Html::text(&text);
+            if text.contains("Payables or Receivables settings") {
+                alert_body.push(&Html::text(" "));
+                alert_body.push(&render(bilibi_ui::ActionLink {
+                    href: "/finance/payables/setup",
+                    body: Html::text("Payables settings"),
+                    ..bilibi_ui::ActionLink::default()
+                })?);
+                alert_body.push(&Html::text(" · "));
+                alert_body.push(&render(bilibi_ui::ActionLink {
+                    href: "/finance/receivables/settings",
+                    body: Html::text("Receivables settings"),
+                    ..bilibi_ui::ActionLink::default()
+                })?);
+            }
             body.push(&render(Alert {
                 id: "ledger-contra-notice",
                 kind: StatusKind::Error,
                 class: "mb-3",
-                body: Html::text(&messages.join(" ")),
+                body: alert_body,
             })?);
         }
 

@@ -162,6 +162,7 @@ pub(super) struct Documents {
     /// The invoice an address asked to credit (`?credit=`), as an invoice's
     /// own "New credit note" sends it here.
     credit: Option<i64>,
+    drop_notice: Option<(String, String, String)>,
     flash: Flash,
     framed: bool,
 }
@@ -225,6 +226,7 @@ impl Documents {
             open_opening: query.get("opening").map(String::as_str) == Some("1"),
             credit_invoices: vec![],
             credit: params::positive_id(query.get("credit").map(String::as_str)),
+            drop_notice: None,
             flash: Flash::default(),
             framed,
         })
@@ -398,6 +400,17 @@ impl Documents {
                 .map(|c| Choice::new(&c.name, c.id.to_string())),
         );
         let mut content = self.readiness.render()?;
+        if let Some((message, href, label)) = &self.drop_notice {
+            let mut text = Html::text(message);
+            text.push(&Html::text(" "));
+            text.push(&f::link(href, label)?);
+            content.push(&render(bilibi_ui::Alert {
+                id: "receivables-invoices-drop-notice",
+                kind: StatusKind::Warning,
+                body: text,
+                ..bilibi_ui::Alert::default()
+            })?);
+        }
         content.push(&self.strips()?);
         content.push(&render(FilterToolbar {
             event: "filter",
@@ -644,6 +657,7 @@ impl Documents {
                 | "draft_change"
         ) {
             self.flash.clear();
+            self.drop_notice = None;
         }
         match kind {
             "invoice_delivery" => {

@@ -99,6 +99,7 @@ pub(super) struct Index {
     list: ListState,
     columns: ListColumns,
     dialog: Option<Dialog>,
+    pending_edit: Option<i64>,
     flash: Option<(StatusKind, String)>,
     redirect: Option<String>,
     workspace: bool,
@@ -126,6 +127,7 @@ impl Index {
             list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Invalid)?,
             columns: ListColumns::mount("bank-accounts", columns()).map_err(|_| Error::Internal)?,
             dialog: None,
+            pending_edit: params::positive_id(query.get("edit").map(String::as_str)),
             flash: None,
             redirect: None,
             workspace,
@@ -587,6 +589,32 @@ impl Index {
         Ok(())
     }
 
+    async fn open_edit(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        id: i64,
+    ) -> Result<()> {
+        match self.pages.bank_account(db, scope, id).await? {
+            Ok((a, locked, _)) => {
+                let id = |id: Option<i64>| id.map(|id| id.to_string()).unwrap_or_default();
+                self.dialog = Some(Dialog::Edit {
+                    name: a.name.clone(),
+                    currency: a.currency_code.clone(),
+                    currency_locked: locked,
+                    charges: id(a.charges_account_id),
+                    interest: id(a.interest_account_id),
+                    window: a.match_window_days.to_string(),
+                    reason: String::new(),
+                    errors: vec![],
+                    account: Box::new(a),
+                });
+            }
+            Err(e) => self.flash = Some((StatusKind::Error, e)),
+        }
+        Ok(())
+    }
+
     async fn event(
         &mut self,
         db: &mut bilibi_database::Db,
@@ -637,23 +665,7 @@ impl Index {
                 let Some(id) = record_id(value) else {
                     return Ok(());
                 };
-                match self.pages.bank_account(db, scope, id).await? {
-                    Ok((a, locked, _)) => {
-                        let id = |id: Option<i64>| id.map(|id| id.to_string()).unwrap_or_default();
-                        self.dialog = Some(Dialog::Edit {
-                            name: a.name.clone(),
-                            currency: a.currency_code.clone(),
-                            currency_locked: locked,
-                            charges: id(a.charges_account_id),
-                            interest: id(a.interest_account_id),
-                            window: a.match_window_days.to_string(),
-                            reason: String::new(),
-                            errors: vec![],
-                            account: Box::new(a),
-                        });
-                    }
-                    Err(e) => self.flash = Some((StatusKind::Error, e)),
-                }
+                self.open_edit(db, scope, id).await?;
             }
             "toggle_active" => {
                 let Some(id) = record_id(value) else {
@@ -705,9 +717,28 @@ impl LiveState<Scope, Error> for Index {
         Box::pin(async move {
             let mut notice = None;
             match request.input {
-                LiveInput::Refresh => {}
+                LiveInput::Refresh => {
+                    if let Some(id) = self.pending_edit.take() {
+                        if self
+                            .pages
+                            .allowed(request.db, request.scope, MANAGE_BANK_ACCOUNTS)
+                            .await?
+                        {
+                            self.open_edit(request.db, request.scope, id).await?;
+                        }
+                    }
+                }
                 LiveInput::Params(v) => {
-                    self.list = ListState::parse(v, SPEC.clone()).map_err(|_| Error::Invalid)?
+                    self.list = ListState::parse(v, SPEC.clone()).map_err(|_| Error::Invalid)?;
+                    if let Some(id) = params::positive_id(v.get("edit").map(String::as_str)) {
+                        if self
+                            .pages
+                            .allowed(request.db, request.scope, MANAGE_BANK_ACCOUNTS)
+                            .await?
+                        {
+                            self.open_edit(request.db, request.scope, id).await?;
+                        }
+                    }
                 }
                 LiveInput::Event(v) => {
                     if v["type"] == "clear-flash" {

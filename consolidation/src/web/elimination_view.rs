@@ -9,11 +9,21 @@ use super::{alert_html, render};
 use askama::Template;
 use bilibi_database::Error;
 use bilibi_ui::{
-    BackLink, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, Cell, Choice, Combobox,
-    ConfirmDialog, EmptyState, Field, FlexRow, FlexTable, Form, Header, Html, IconButton,
-    InputKind, ListColumns, Modal, TableEmpty, Toggle,
+    ActionLink, Alert, BackLink, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, Cell,
+    Choice, Combobox, ConfirmDialog, EmptyState, Field, FlexRow, FlexTable, Form, Header, Html,
+    IconButton, InputKind, ListColumns, Modal, StatusKind, TableEmpty, Toggle,
 };
 use serde_json::Value;
+
+#[derive(Template)]
+#[template(
+    source = r#"<div class="flex flex-wrap items-end gap-3">{{ period }}<form id="elimination-filter" data-event="filter" data-change class="ui-compact-controls min-w-0 flex-1 max-w-xs">{{ counterpart }}</form></div>"#,
+    ext = "html"
+)]
+struct EntryFilters {
+    period: Html,
+    counterpart: Html,
+}
 
 impl Screen {
     pub(super) fn page(&self) -> Result<Html, Error> {
@@ -224,34 +234,15 @@ impl Screen {
     }
 
     fn filter_form(&self) -> Result<Html, Error> {
-        let mut fields = render(
-            Field::in_form("filters", "period")
-                .kind(InputKind::Month)
-                .label("Month")
-                .value(&self.draft.filter_month)
-                .hint("Leave empty for every month."),
-        )?;
-        fields.push(&render(
-            Combobox::new("elimination-filter-counterpart", "filters[counterpart]")
-                .label("Counterpart company")
-                .aria_label("Counterpart company")
-                .value(&self.draft.filter_counterpart)
-                .options(self.company_choices()),
-        )?);
-        let actions = render(Button {
-            id: "elimination-filter-clear",
-            button_type: "button",
-            event: "clear_filter",
-            body: Html::text("Clear"),
-            ..Button::default()
-        })?;
-        render(Form {
-            id: "elimination-filter",
-            event: "filter",
-            change: true,
-            body: fields,
-            actions: render(Actions { buttons: actions })?,
-            ..Form::default()
+        render(EntryFilters {
+            period: render(self.months.filter.clone())?,
+            counterpart: render(
+                Combobox::new("elimination-filter-counterpart", "filters[counterpart]")
+                    .label("Counterpart company")
+                    .aria_label("Counterpart company")
+                    .value(&self.draft.filter_counterpart)
+                    .options(self.company_choices()),
+            )?,
         })
     }
 
@@ -435,7 +426,23 @@ impl Screen {
     }
 
     fn open_book_dialog(&self) -> Result<Html, Error> {
-        let mut body = alert_html("elimination-book-alert", &self.alert)?;
+        let mut body = if self.alert.contains("adjustment company") {
+            let mut text = Html::text(&self.alert);
+            text.push(&Html::text(" "));
+            text.push(&render(ActionLink {
+                href: "/finance/consolidation",
+                body: Html::text("Go to consolidation"),
+                ..ActionLink::default()
+            })?);
+            render(Alert {
+                id: "elimination-book-alert",
+                kind: StatusKind::Error,
+                body: text,
+                ..Alert::default()
+            })?
+        } else {
+            alert_html("elimination-book-alert", &self.alert)?
+        };
         body.push(&render(
             Field::in_form("book", "name")
                 .label("Book name")

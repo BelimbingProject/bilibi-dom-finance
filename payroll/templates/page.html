@@ -3,5 +3,6 @@
 {% import "feedback.html" as feedback %}
 {% call ui::page(id=id) %}
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
+{% if flash.error.contains("chart of accounts") %}{% call ui::button(id="payroll-go-chart", href="/finance/ledger/accounts") %}Go to chart of accounts{% endcall %}{% endif %}
 {% for part in parts %}{{ part }}{% endfor %}
 {% endcall %}

@@ -295,6 +295,12 @@ impl View {
                 "No consolidation group yet",
                 "Create a group of companies in Consolidation, then come back to report it as one.",
             )
+            .action(render(Button {
+                id: "consolidated-go-groups",
+                href: "/finance/consolidation",
+                body: Html::text("Go to consolidation"),
+                ..Button::default()
+            })?)
         };
         Ok(Some(render(state.id("consolidated-no-group"))?))
     }

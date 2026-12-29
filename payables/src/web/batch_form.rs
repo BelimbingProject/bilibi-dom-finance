@@ -40,6 +40,7 @@ pub(super) struct BatchForm {
     notice: Option<(StatusKind, String)>,
     last_marked_already_paid: Option<(i64, i64)>,
     unavailable: Option<String>,
+    book_not_open_company: Option<i64>,
 }
 
 pub(super) enum Outcome {
@@ -132,6 +133,7 @@ impl BatchForm {
         pick_default_account: bool,
     ) -> Result<()> {
         self.unavailable = None;
+        self.book_not_open_company = None;
         if !pages.allowed(db, scope, POST_PAYMENTS).await? {
             self.unavailable = Some(bilibi_ui::forbidden("create payment batches"));
             return Ok(());
@@ -140,10 +142,19 @@ impl BatchForm {
             self.unavailable = Some("Choose a company to create payment batches for.".into());
             return Ok(());
         };
-        let Ok(book) = pages.ledger.get_book(db, scope, company).await else {
-            self.unavailable =
-                Some("This company's books are not open yet, or you cannot read them.".into());
-            return Ok(());
+        let book = match pages.ledger.get_book(db, scope, company).await {
+            Ok(book) => book,
+            Err(bilibi_finance_ledger::LedgerError::BookNotOpen) => {
+                self.book_not_open_company = Some(company);
+                self.unavailable =
+                    Some("Open this company's book before creating payment batches.".into());
+                return Ok(());
+            }
+            Err(_) => {
+                self.unavailable =
+                    Some("This company's books are not open yet, or you cannot read them.".into());
+                return Ok(());
+            }
         };
         self.units = Some(book.minor_units);
         self.currency = book.currency_code.clone();
@@ -590,16 +601,27 @@ impl BatchForm {
                 class: "",
                 body: Html::text(reason),
             })?;
-            let cancel = render(Button {
+            let mut buttons = render(Button {
                 id: "new-batch-close",
                 button_type: "button",
                 event: "close_batch_form",
                 body: Html::text("Close"),
                 ..Button::default()
             })?;
+            if let Some(company_id) = self.book_not_open_company {
+                let href =
+                    format!("/finance/ledger/books/{company_id}?next=/finance/payables/payments");
+                buttons.push(&render(Button {
+                    id: "new-batch-open-book",
+                    href: &href,
+                    variant: ButtonVariant::Primary,
+                    body: Html::text("Open the book"),
+                    ..Button::default()
+                })?);
+            }
             let body = render(UnavailableBody {
                 alert,
-                actions: f::actions(cancel)?,
+                actions: f::actions(buttons)?,
             })?;
             return render(Modal {
                 id: "new-batch-modal",

@@ -435,6 +435,26 @@ impl Acquire {
             }
             fields.push(field);
         }
+        let extra = if self.revision().is_some() && self.sources.is_empty() {
+            render(bilibi_ui::Cluster {
+                parts: vec![
+                    render(Button {
+                        id: "asset-go-bills",
+                        href: "/finance/payables/bills",
+                        body: Html::text("Bills"),
+                        ..Button::default()
+                    })?,
+                    render(Button {
+                        id: "asset-go-journals",
+                        href: "/finance/ledger/journals",
+                        body: Html::text("Manual journals"),
+                        ..Button::default()
+                    })?,
+                ],
+            })?
+        } else {
+            Html::EMPTY
+        };
         Dialog {
             id: "asset-modal",
             title: "New fixed asset",
@@ -446,7 +466,7 @@ impl Acquire {
             working: "Registering…",
             alert: &self.alert,
             fields,
-            extra: Html::EMPTY,
+            extra,
             can_submit: !self.sources.is_empty(),
         }
         .render()
