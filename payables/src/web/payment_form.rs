@@ -612,7 +612,7 @@ impl PaymentForm {
             field("date", "date", "Payment date", &d.date)
                 .kind(InputKind::Date)
                 .required(),
-            field("party", "party", "Supplier", &d.party)
+            field("party", "party", "Supplier and amount owed", &d.party)
                 .kind(InputKind::Select)
                 .prompt("Choose a supplier")
                 .options(
@@ -621,7 +621,7 @@ impl PaymentForm {
                         .map(|p| {
                             Choice::new(
                                 format!(
-                                    "{} · {} {} owed",
+                                    "{} · {} {}",
                                     p.party_name,
                                     p.total.display(units),
                                     self.currency
