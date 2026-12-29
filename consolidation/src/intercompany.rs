@@ -89,18 +89,21 @@ fn pair_row(
 }
 
 impl Consolidation {
-    /// The intercompany check of a group for one month (`YYYY-MM` or any date
-    /// in it): every company pair on the group's elimination accounts, the
-    /// two sides each recorded against the other, and their difference.
+    /// The intercompany check of a group for a run of months (`YYYY-MM`, or
+    /// any date in a month): every company pair on the group's elimination
+    /// accounts, the two sides each recorded against the other, and their
+    /// difference. `from` and `to` are inclusive; one month passes the same
+    /// date for both.
     pub async fn intercompany_check(
         &self,
         db: &Db,
         scope: &Scope,
         group_id: i64,
-        period: Date,
+        from: Date,
+        to: Date,
     ) -> Result<IntercompanyCheck> {
         let client = db.get().await.map_err(Error::from)?;
-        self.intercompany_check_on(&**client, scope, group_id, period)
+        self.intercompany_check_on(&**client, scope, group_id, from, to)
             .await
     }
 
@@ -109,7 +112,8 @@ impl Consolidation {
         client: &(impl GenericClient + Sync),
         scope: &Scope,
         group_id: i64,
-        period: Date,
+        from: Date,
+        to: Date,
     ) -> Result<IntercompanyCheck> {
         authorize(client, scope, VIEW).await?;
         let tenant = scope.tenant();
@@ -121,11 +125,18 @@ impl Consolidation {
             .ok_or_else(|| invalid("group_id", "Open the group's adjustment book first."))?;
         let units =
             MinorUnits::new(book.minor_units).ok_or(ConsolidationError::Failed(Error::Internal))?;
-        let period = month_start(period);
+        let from = month_start(from);
+        let to = month_start(to);
+        if from > to {
+            return Err(invalid(
+                "to",
+                "Choose an end month on or after the start month.",
+            ));
+        }
         let filter = EntryFilter {
             group_id,
-            from: Some(period),
-            to: Some(period),
+            from: Some(from),
+            to: Some(to),
             ..EntryFilter::default()
         };
         let entries = store::entries(client, tenant, &filter).await?;
@@ -251,7 +262,7 @@ impl Consolidation {
         let matched_count = pairs.iter().filter(|pair| pair.matched).count();
         let difference_count = pairs.len() - matched_count;
 
-        let unassigned = store::unassigned_lines(client, tenant, book.id, period)
+        let unassigned = store::unassigned_lines(client, tenant, book.id, from, to)
             .await?
             .into_iter()
             .map(|line| IntercompanyUnassigned {
@@ -276,8 +287,10 @@ impl Consolidation {
             book_id: book.id,
             currency_code: book.currency_code,
             minor_units: book.minor_units,
-            period: crate::elimination_types::period_key(period),
-            period_text: dates::month(period),
+            from: crate::elimination_types::period_key(from),
+            to: crate::elimination_types::period_key(to),
+            period: crate::elimination_types::period_key(from),
+            period_text: dates::months(from, to),
             pairs,
             unassigned,
             matched_count,

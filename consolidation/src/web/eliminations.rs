@@ -68,7 +68,6 @@ pub(super) struct Draft {
     pub description: String,
     pub entry_lines: Vec<EntryLineDraft>,
     pub reject_reason: String,
-    pub filter_month: String,
     pub filter_counterpart: String,
 }
 
@@ -100,22 +99,25 @@ pub(super) struct Screen {
     pub alert: String,
     pub field_errors: HashMap<String, String>,
     pub currency_choices: Vec<bilibi_ui::Choice>,
+    /// The shared period filter, read as a pair of months.
+    pub(super) months: super::period::MonthFilter,
     /// A prepare dialog a link from another page asks for, applied after load.
     pending_prepare: Option<(i64, Option<String>)>,
 }
 
 impl Screen {
-    pub(super) fn new(pages: Pages, group_id: i64) -> Self {
+    pub(super) fn new(pages: Pages, group_id: i64, query: &HashMap<String, String>) -> Self {
+        let filter_counterpart = query.get("counterpart").cloned().unwrap_or_default();
         Self {
             pages,
             group_id,
+            months: super::period::MonthFilter::new(super::period::ELIMINATIONS, query),
             book: None,
             templates: Vec::new(),
             members: Vec::new(),
             entries: Vec::new(),
             people: People::default(),
             dialog: None,
-            draft: Draft::default(),
             can_manage: false,
             can_approve: false,
             statuses: CommitStates::default(),
@@ -124,6 +126,10 @@ impl Screen {
             field_errors: HashMap::new(),
             currency_choices: Vec::new(),
             pending_prepare: None,
+            draft: Draft {
+                filter_counterpart,
+                ..Draft::default()
+            },
         }
     }
 
@@ -223,10 +229,8 @@ impl Screen {
             }
         }
         for (key, value) in fields(payload, "filters") {
-            match key.as_str() {
-                "period" => self.draft.filter_month = value,
-                "counterpart" => self.draft.filter_counterpart = value,
-                _ => {}
+            if key == "counterpart" {
+                self.draft.filter_counterpart = value;
             }
         }
     }
@@ -258,11 +262,8 @@ impl Screen {
             .cloned()
             .unwrap_or_default();
         self.entries = if self.book.is_some() {
-            let mut input = json!({"group_id": self.group_id});
-            if !self.draft.filter_month.is_empty() {
-                input["from"] = json!(self.draft.filter_month);
-                input["to"] = json!(self.draft.filter_month);
-            }
+            let (from, to) = self.months.months();
+            let mut input = json!({"group_id": self.group_id, "from": from, "to": to});
             if let Ok(counterpart) = self.draft.filter_counterpart.parse::<i64>() {
                 if counterpart > 0 {
                     input["counterpart_company_id"] = json!(counterpart);
@@ -399,7 +400,7 @@ impl Screen {
             "submit_entry" => self.submit_entry(db, scope, credential).await,
             "repeat_dialog" => {
                 self.dialog = Some(EliminationDialog::Repeat);
-                self.draft.period = self.draft.filter_month.clone();
+                self.draft.period = self.months.months().0;
             }
             "repeat_month" => self.repeat_month(db, scope, credential).await,
             "ask_post" => {
@@ -437,10 +438,6 @@ impl Screen {
             }
             "reject_entry" => self.reject_entry(db, scope, credential).await,
             "filter" => {}
-            "clear_filter" => {
-                self.draft.filter_month.clear();
-                self.draft.filter_counterpart.clear();
-            }
             "cancel_dialog" => {
                 self.dialog = None;
                 self.alert.clear();
@@ -692,7 +689,7 @@ impl Screen {
         };
         self.draft.period = period
             .filter(|period| !period.is_empty())
-            .unwrap_or_else(|| self.draft.filter_month.clone());
+            .unwrap_or_else(|| self.months.months().0);
         self.draft.description = text(&template, "name");
         self.draft.entry_lines = template["lines"]
             .as_array()
@@ -753,13 +750,18 @@ impl LiveState<Scope, Error> for Screen {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             let scope = request.scope;
-            let mut notice = None;
-            if let LiveInput::Event(payload) = request.input {
-                self.on_event(request.db, scope, request.credential, payload)
-                    .await?;
-                if !self.alert.is_empty() {
-                    notice = Some((bilibi_ui::StatusKind::Error, self.alert.clone()));
+            self.months.sync(request.db, scope).await?;
+            let mut acted = false;
+            match request.input {
+                LiveInput::Params(query) => self.months.on_params(query),
+                LiveInput::Event(payload) => {
+                    if !self.months.consume(payload)? {
+                        self.on_event(request.db, scope, request.credential, payload)
+                            .await?;
+                        acted = true;
+                    }
                 }
+                LiveInput::Refresh => {}
             }
             if let Err(error) = self.load(request.db, scope).await {
                 self.note_inline("page".into(), error);
@@ -785,9 +787,22 @@ impl LiveState<Scope, Error> for Screen {
                 body: self.page()?,
                 ..bilibi_ui::Page::default()
             })?);
+            let mut query = self.months.address();
+            if !self.draft.filter_counterpart.is_empty() {
+                query.insert("counterpart".into(), self.draft.filter_counterpart.clone());
+            }
+            if let Some(EliminationDialog::Prepare { template_id }) = self.dialog {
+                query.insert("prepare".into(), template_id.to_string());
+                if !self.draft.period.is_empty() {
+                    query.insert("month".into(), self.draft.period.clone());
+                }
+            }
+            let notice = (acted && !self.alert.is_empty())
+                .then(|| (bilibi_ui::StatusKind::Error, self.alert.clone()));
             Ok(LiveBody {
                 html: html.to_string(),
                 notice,
+                query,
                 ..LiveBody::default()
             })
         })
@@ -812,11 +827,8 @@ impl Page<Scope, Error> for Pages {
                     .and_then(|id| id.parse::<i64>().ok())
                     .filter(|id| *id > 0)
                     .ok_or(Error::NotFound)?;
-                let mut state = super::intercompany::Screen::new(
-                    self.clone(),
-                    group_id,
-                    request.query.get("period").cloned(),
-                );
+                let mut state =
+                    super::intercompany::Screen::new(self.clone(), group_id, request.query);
                 state
                     .update(LiveRequest {
                         db: request.db,
@@ -833,7 +845,7 @@ impl Page<Scope, Error> for Pages {
                     .and_then(|id| id.parse::<i64>().ok())
                     .filter(|id| *id > 0)
                     .ok_or(Error::NotFound)?;
-                let mut state = Screen::new(self.clone(), group_id);
+                let mut state = Screen::new(self.clone(), group_id, request.query);
                 state
                     .update(LiveRequest {
                         db: request.db,
@@ -877,7 +889,7 @@ impl Page<Scope, Error> for Pages {
                 return Ok(Some(Box::new(super::intercompany::Screen::new(
                     self.clone(),
                     group_id,
-                    request.query.get("period").cloned(),
+                    request.query,
                 )) as Box<dyn LiveState<Scope, Error>>));
             }
             if request.operation == "eliminations" {
@@ -887,14 +899,21 @@ impl Page<Scope, Error> for Pages {
                     .and_then(|id| id.parse::<i64>().ok())
                     .filter(|id| *id > 0)
                     .ok_or(Error::NotFound)?;
-                let mut state = Screen::new(self.clone(), group_id);
+                let mut state = Screen::new(self.clone(), group_id, request.query);
                 if let Some(template) = request
                     .query
                     .get("prepare")
                     .and_then(|id| id.parse::<i64>().ok())
                     .filter(|id| *id > 0)
                 {
-                    state.prepare_from_link(template, request.query.get("period").cloned());
+                    let month = request.query.get("month").cloned().or_else(|| {
+                        request
+                            .query
+                            .get("period")
+                            .filter(|value| crate::elimination_types::parse_period(value).is_some())
+                            .cloned()
+                    });
+                    state.prepare_from_link(template, month);
                 }
                 return Ok(Some(Box::new(state) as Box<dyn LiveState<Scope, Error>>));
             }

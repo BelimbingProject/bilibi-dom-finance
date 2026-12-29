@@ -21,6 +21,7 @@ use std::sync::Arc;
 mod elimination_view;
 mod eliminations;
 mod intercompany;
+mod period;
 mod view;
 
 pub(crate) use intercompany::Downloads;

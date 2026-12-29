@@ -860,14 +860,16 @@ pub(crate) struct UnassignedLine {
     pub counterpart_company_name: Option<String>,
 }
 
-/// The month's lines no pair could be built from, bounded by the book.
+/// Lines in the month pair that no pair could be built from, bounded by the book.
 pub(crate) async fn unassigned_lines(
     client: &(impl GenericClient + Sync),
     tenant: i64,
     book_id: i64,
-    period: jiff::civil::Date,
+    from: jiff::civil::Date,
+    to: jiff::civil::Date,
 ) -> Result<Vec<UnassignedLine>> {
-    let from = period.to_string();
+    let from = from.to_string();
+    let to = to.to_string();
     Ok(client
         .query(
             "SELECT e.id, to_char(e.period, 'YYYY-MM'), e.description, \
@@ -884,9 +886,10 @@ pub(crate) async fn unassigned_lines(
                ON m.tenant_id = l.tenant_id AND m.id = l.counterpart_member_id \
              LEFT JOIN companies c ON c.tenant_id = m.tenant_id AND c.id = m.company_id \
              WHERE e.tenant_id = $1 AND b.id = $2 AND e.status <> 'discarded' \
-               AND e.period = $3::text::date AND m.id IS NULL \
+               AND e.period >= $3::text::date AND e.period <= $4::text::date \
+               AND m.id IS NULL \
              ORDER BY e.id, l.position",
-            &[&tenant, &book_id, &from],
+            &[&tenant, &book_id, &from, &to],
         )
         .await?
         .into_iter()

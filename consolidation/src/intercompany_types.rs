@@ -96,7 +96,12 @@ pub struct IntercompanyCheck {
     pub book_id: i64,
     pub currency_code: String,
     pub minor_units: i64,
-    /// The month, `YYYY-MM`.
+    /// First month of the check, `YYYY-MM`.
+    pub from: String,
+    /// Last month of the check, `YYYY-MM`.
+    pub to: String,
+    /// The first month again, `YYYY-MM`, so a one-month check keeps the name
+    /// a prepare link already uses.
     pub period: String,
     pub period_text: String,
     pub pairs: Vec<IntercompanyPair>,

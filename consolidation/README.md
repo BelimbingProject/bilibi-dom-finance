@@ -62,7 +62,7 @@ These account codes are examples. Match them to the group's chart before prepari
 
 ## The intercompany check
 
-`/finance/consolidation/{group}/intercompany` reads one month of a group's elimination entries and lists every company pair on them, so the two sides can be compared before an elimination posts. Each row names the template, the companies on each side and one of two checks:
+`/finance/consolidation/{group}/intercompany` reads a run of months of a group's elimination entries and lists every company pair on them, so the two sides can be compared before an elimination posts. Each row names the template, the companies on each side and one of two checks:
 
 | Check | First side | Second side | Difference |
 | --- | --- | --- | --- |
@@ -77,13 +77,13 @@ An elimination line is contra to its account's natural side, so a normal elimina
 
 Counterpart companies come only from the counterpart stored on each elimination line. A line whose counterpart company is not readable is listed in an **Unassigned lines** bucket, never guessed from the entry's description. Because every elimination line must name a counterpart, the bucket is normally empty. Lines on accounts whose role is not one of the four pair kinds are counted in the summary.
 
-The page keeps the month in a filter, works with a mouse or touch, and offers **Download CSV** of the same pair table and unassigned lines. The read API is `finance.consolidation.intercompany.check` (`{group_id, period}`), which returns `{check}` with `pairs`, `unassigned`, the matched and difference counts and the other-lines total.
+The page narrows that run with the shared period filter (`bilibi_datetime::PeriodFilter`, `apps/base/datetime/README.md`). The selected days widen to whole months, from the month of the first day through the month of the last day, and the address keeps `period`, `from` and `to`. A bookmark that still names one month as `period=YYYY-MM` reads that month. With no dates, the filter starts on the last 30 days, widened to the months those days touch. The same address is the CSV download. The read API is `finance.consolidation.intercompany.check`: `group_id` plus `from` and `to` (`YYYY-MM`), or a single `period` when the check is one month. It returns `{check}` with `from`, `to`, `period` (the first month), `period_text`, `pairs`, `unassigned`, the matched and difference counts and the other-lines total.
 
 ## Pages
 
 `/finance/consolidation` (menu Finance, Bookkeeping) is one page for the tenant's groups. It needs `finance.consolidation.view`; the controls that change anything need `finance.consolidation.manage`. Each group is a card with its members as read-first facts: method, share and adjustment flag are edited in place, while **Add member** and **New group** open one dialog each and removal asks for confirmation. With no group yet it shows an empty state with the way to create one.
 
-`/finance/consolidation/{group}/eliminations` is the group's elimination page, reached from its card. It shows the adjustment book, the templates and the entries, with a month and counterpart filter. Opening the book, editing a template, preparing an entry, repeating a month and confirming a post, discard or reversal each open one dialog. With no book it says how to open one, and with no entry it says what to do next. [The intercompany check](#the-intercompany-check) has its own page. None of these pages needs a current company.
+`/finance/consolidation/{group}/eliminations` is the group's elimination page, reached from its card. It shows the adjustment book, the templates and the entries. The entries use the same shared period filter as the intercompany check, widened to whole months, beside the counterpart company. A link that names one month as `period=YYYY-MM` (Prepare from the intercompany check) opens that month. Opening the book, editing a template, preparing an entry, repeating a month and confirming a post, discard or reversal each open one dialog; the month of one entry stays a single month field. With no book it says how to open one, and with no entry it says what to do next. [The intercompany check](#the-intercompany-check) has its own page. None of these pages needs a current company.
 
 ## Public API
 
@@ -106,7 +106,7 @@ The page keeps the month in a filter, works with a mouse or touch, and offers **
 | `reverse_entry(db, scope, entry_id)` | Prepares the reversing entry of a posted one. |
 | `reject_entry(db, scope, entry_id, reason)` | Discards a prepared entry with a reason, freeing its month. |
 | `list_entries(db, scope, &EntryFilter)` | Entries by group, month range, counterpart company and status, with lines and totals. |
-| `intercompany_check(db, scope, group_id, period)` | One month's [intercompany check](#the-intercompany-check). |
+| `intercompany_check(db, scope, group_id, from, to)` | The [intercompany check](#the-intercompany-check) from the month of `from` through the month of `to`. |
 
 The shared contracts are `finance.consolidation.group.list`, `.get` and `.create`, `finance.consolidation.member.add`, `.update` and `.remove`, `finance.consolidation.elimination.book.get` and `.open`, `finance.consolidation.template.update`, and `finance.consolidation.elimination.prepare`, `.repeat`, `.post`, `.reverse`, `.reject` and `.list`, and `finance.consolidation.intercompany.check`. Every operation serves every door. A write is a `SafeWrite` that previews its facts, and the write handler sets `requires_work_company` false because the record belongs to the tenant, not a workplace.
 

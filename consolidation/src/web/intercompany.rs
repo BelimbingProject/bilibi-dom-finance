@@ -1,10 +1,11 @@
-//! The Intercompany check page of one consolidation group: for a month, each
-//! company pair's two sides on the elimination accounts, their difference,
-//! and the lines no pair could be built from. It reads through the shared
-//! operation contract and offers a CSV download of the same table.
+//! The Intercompany check page of one consolidation group: for a run of
+//! months, each company pair's two sides on the elimination accounts, their
+//! difference, and the lines no pair could be built from. It reads through
+//! the shared operation contract and offers a CSV download of the same table.
 use super::{render, Pages};
 use crate::{ConsolidationError, MANAGE};
-use bilibi_database::{Db, Error};
+use askama::Template;
+use bilibi_database::Error;
 use bilibi_module_registry::contributions::{
     Access, CompanyScope, Download, Method, Route, DOWNLOADS, ROUTES,
 };
@@ -13,11 +14,17 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{
     download::{DownloadFuture, DownloadRequest, FileBody},
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    ActionLink, Button, Card, Cell, EmptyState, Field, FlexRow, FlexTable, Form, Header, Html,
-    InputKind, ListColumns, PageVariant, TableEmpty,
+    params, ActionLink, Card, Cell, EmptyState, FlexRow, FlexTable, Header, Html, ListColumns,
+    PageVariant, TableEmpty,
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
+
+#[derive(Template)]
+#[template(source = r#"<div class="mt-4">{{ filter|safe }}</div>"#, ext = "html")]
+struct PeriodRow {
+    filter: Html,
+}
 
 const CHECK: &str = "finance.consolidation.intercompany.check";
 
@@ -47,13 +54,12 @@ impl bilibi_ui::download::Download<Scope, Error> for Downloads {
                 .and_then(|id| id.parse::<i64>().ok())
                 .filter(|id| *id > 0)
                 .ok_or(Error::NotFound)?;
-            let period = match request
-                .query
-                .get("period")
-                .filter(|period| crate::elimination_types::parse_period(period).is_some())
-            {
-                Some(period) => period.clone(),
-                None => current_period(request.db, request.scope).await?,
+            let (from, to) =
+                super::period::months_from_query(request.db, request.scope, request.query).await?;
+            let file_month = if from == to {
+                from.clone()
+            } else {
+                format!("{from}-to-{to}")
             };
             let result = self
                 .contracts
@@ -61,7 +67,7 @@ impl bilibi_ui::download::Download<Scope, Error> for Downloads {
                     request.db,
                     request.scope,
                     CHECK,
-                    &json!({"group_id": group_id, "period": period}),
+                    &json!({"group_id": group_id, "from": from, "to": to}),
                 )
                 .await
                 .map_err(|error| match error {
@@ -77,17 +83,10 @@ impl bilibi_ui::download::Download<Scope, Error> for Downloads {
             Ok(FileBody::attachment(
                 csv(check).into_bytes(),
                 "text/csv",
-                &format!("intercompany-{period}.csv"),
+                &format!("intercompany-{file_month}.csv"),
             ))
         })
     }
-}
-
-/// This month where the person's company is.
-async fn current_period(db: &Db, scope: &Scope) -> Result<String, Error> {
-    let client = db.get().await?;
-    let today = bilibi_datetime::company_today(&**client, scope, scope.current_company()).await?;
-    Ok(format!("{:04}-{:02}", today.year(), today.month()))
 }
 
 fn text_of(value: &Value, key: &str) -> String {
@@ -176,38 +175,41 @@ fn csv(check: &Value) -> String {
 pub(crate) struct Screen {
     pages: Pages,
     group_id: i64,
-    /// `YYYY-MM`; empty until the first load picks this month.
-    period: String,
+    months: super::period::MonthFilter,
     check: Option<Value>,
     can_manage: bool,
     alert: String,
 }
 
 impl Screen {
-    pub(crate) fn new(pages: Pages, group_id: i64, period: Option<String>) -> Self {
+    pub(crate) fn new(
+        pages: Pages,
+        group_id: i64,
+        query: &std::collections::HashMap<String, String>,
+    ) -> Self {
         Self {
             pages,
             group_id,
-            period: period
-                .filter(|period| crate::elimination_types::parse_period(period).is_some())
-                .unwrap_or_default(),
+            months: super::period::MonthFilter::new(super::period::INTERCOMPANY, query),
             check: None,
             can_manage: false,
             alert: String::new(),
         }
     }
 
-    async fn load(&mut self, db: &mut Db, scope: &Scope) -> Result<(), ConsolidationError> {
-        if self.period.is_empty() {
-            self.period = current_period(db, scope).await?;
-        }
+    async fn load(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+    ) -> Result<(), ConsolidationError> {
+        let (from, to) = self.months.months();
         self.check = match self
             .pages
             .read(
                 db,
                 scope,
                 CHECK,
-                json!({"group_id": self.group_id, "period": self.period}),
+                json!({"group_id": self.group_id, "from": from, "to": to}),
             )
             .await
         {
@@ -224,26 +226,9 @@ impl Screen {
         Ok(())
     }
 
-    fn on_event(&mut self, payload: &Value) {
-        self.alert.clear();
-        match payload.get("type").and_then(Value::as_str) {
-            Some("filter") => {
-                if let Some(period) = payload
-                    .get("filters[period]")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|period| !period.is_empty())
-                {
-                    if crate::elimination_types::parse_period(period).is_some() {
-                        self.period = period.to_owned();
-                    } else {
-                        self.alert = "Choose the month, like 2026-11.".into();
-                    }
-                }
-            }
-            Some("clear_filter") => self.period.clear(),
-            _ => {}
-        }
+    fn month_label(&self) -> String {
+        let (from, to) = self.months.months();
+        bilibi_finance_ledger::dates::months_text(&format!("{from}-01"), &format!("{to}-01"))
     }
 
     fn page(&self) -> Result<Html, Error> {
@@ -253,7 +238,7 @@ impl Screen {
             .unwrap_or_else(|| "Consolidation group".into());
         let month = check
             .map(|check| text_of(check, "period_text"))
-            .unwrap_or_else(|| self.period.clone());
+            .unwrap_or_else(|| self.month_label());
         let subtitle = format!("Company pairs and their differences · {group} · {month}");
         let mut back = Html::EMPTY;
         back.push(&render(bilibi_ui::BackLink {
@@ -266,9 +251,9 @@ impl Screen {
         if check.is_some() {
             actions.push(&render(ActionLink {
                 id: "intercompany-export",
-                href: &format!(
-                    "/finance/consolidation/{}/intercompany.csv?period={}",
-                    self.group_id, self.period
+                href: &params::address(
+                    &format!("/finance/consolidation/{}/intercompany.csv", self.group_id),
+                    &self.months.address(),
                 ),
                 body: Html::text("Download CSV"),
                 ..ActionLink::default()
@@ -313,26 +298,8 @@ impl Screen {
     }
 
     fn filter_form(&self) -> Result<Html, Error> {
-        let fields = render(
-            Field::in_form("filters", "period")
-                .kind(InputKind::Month)
-                .label("Month")
-                .value(&self.period),
-        )?;
-        let actions = render(Button {
-            id: "intercompany-filter-clear",
-            button_type: "button",
-            event: "clear_filter",
-            body: Html::text("This month"),
-            ..Button::default()
-        })?;
-        render(Form {
-            id: "intercompany-filter",
-            class: "mt-4",
-            event: "filter",
-            change: true,
-            body: fields,
-            actions,
+        render(PeriodRow {
+            filter: render(self.months.filter.clone())?,
         })
     }
 
@@ -392,7 +359,7 @@ impl Screen {
         table.framed = false;
         table.actions = true;
         table.empty = Some(TableEmpty::Content(Html::text(
-            "No company pair on the elimination accounts this month.",
+            "No company pair on the elimination accounts for these months.",
         )));
         render(Card {
             id: "intercompany-pairs-card",
@@ -471,7 +438,8 @@ impl Screen {
                 ),
                 href: &format!(
                     "/finance/consolidation/{}/eliminations?prepare={template}&period={}",
-                    self.group_id, self.period
+                    self.group_id,
+                    self.months.months().0
                 ),
                 body: Html::text("Prepare"),
                 ..ActionLink::default()
@@ -549,10 +517,16 @@ impl LiveState<Scope, Error> for Screen {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             let scope = request.scope;
+            self.months.sync(request.db, scope).await?;
             let mut acted = false;
-            if let LiveInput::Event(payload) = request.input {
-                self.on_event(payload);
-                acted = true;
+            match request.input {
+                LiveInput::Params(query) => self.months.on_params(query),
+                LiveInput::Event(payload) => {
+                    if !self.months.consume(payload)? {
+                        acted = true;
+                    }
+                }
+                LiveInput::Refresh => {}
             }
             if let Err(error) = self.load(request.db, scope).await {
                 self.alert = match error {
@@ -571,6 +545,7 @@ impl LiveState<Scope, Error> for Screen {
                 })?
                 .to_string(),
                 notice,
+                query: self.months.address(),
                 ..LiveBody::default()
             })
         })
