@@ -1,4 +1,4 @@
-//! Disposable walkthrough proof for `finance/consolidation`: the SBG-shaped
+//! Disposable walkthrough proof for `finance/consolidation`: a sample
 //! group (nine full members, one adjustment company and one equity-accounted
 //! associate) set up on the walkthrough fixture companies by a first-time
 //! Finance person who has a role but no company desk, then its adjustment
@@ -289,16 +289,16 @@ async fn main() -> Outcome<()> {
     let token = session_token(&member);
 
     println!("== 1. A first-time Finance person creates the group with no desk");
-    let group_input = json!({"name": "SBG Group", "parent_label": "SBG CONSO"});
+    let group_input = json!({"name": "Orchard Group", "parent_label": "Orchard Holdings"});
     let preview =
         preview_write_operation(db, services, &member, CREATE_GROUP, &group_input).await?;
     assert_eq!(preview["valid"], true, "group preview: {preview}");
     let committed =
         commit_write_operation(db, services, &member, CREATE_GROUP, &group_input).await?;
     let group = record(&committed)["id"].as_i64().expect("group id");
-    assert_eq!(record(&committed)["parent_label"], "SBG CONSO");
+    assert_eq!(record(&committed)["parent_label"], "Orchard Holdings");
 
-    println!("== 2. The SBG-shaped tree: 9 full members, SBCA-style adjustment, LISB associate");
+    println!("== 2. Group tree: 9 full members, an adjustment company and an associate");
     for company in 1..=9 {
         add(db, services, &member, group, company, "full", "100", false).await?;
     }
@@ -315,8 +315,8 @@ async fn main() -> Outcome<()> {
         .read(db, &member, GET_GROUP, &json!({"group_id": group}))
         .await?;
     let read = &read["result"]["group"];
-    assert_eq!(read["name"], "SBG Group");
-    assert_eq!(read["parent_label"], "SBG CONSO");
+    assert_eq!(read["name"], "Orchard Group");
+    assert_eq!(read["parent_label"], "Orchard Holdings");
     assert_eq!(read["adjustment_company_id"], 10);
     let members = read["members"].as_array().expect("members");
     assert_eq!(members.len(), 11);
@@ -334,11 +334,11 @@ async fn main() -> Outcome<()> {
             .count(),
         1
     );
-    let lisb = members
+    let associate_member = members
         .iter()
         .find(|member| member["company_id"] == 11)
         .expect("associate member");
-    assert_eq!(lisb["method"], "equity");
+    assert_eq!(associate_member["method"], "equity");
     let adjustment_name = members
         .iter()
         .find(|member| member["company_id"] == 10)
@@ -444,7 +444,7 @@ async fn main() -> Outcome<()> {
         services,
         &member,
         BOOK_OPEN,
-        &json!({"group_id": group, "name": "SBG Consolidation Adjustment",
+        &json!({"group_id": group, "name": "Orchard Consolidation Adjustment",
             "currency_code": "MYR", "minor_units": 2}),
     )
     .await?;
@@ -793,7 +793,7 @@ async fn main() -> Outcome<()> {
         })
         .await?;
     assert!(html.html.contains("Eliminations"), "{}", html.html);
-    assert!(html.html.contains("SBG Consolidation Adjustment"));
+    assert!(html.html.contains("Orchard Consolidation Adjustment"));
     assert!(html.html.contains("Templates"));
     assert!(
         html.html.contains("Intercompany accounting fee"),
@@ -952,8 +952,8 @@ async fn main() -> Outcome<()> {
             "period": "2026-12",
             "description": "Mismatched intercompany pair",
             "lines": [
-                {"template_line_id": due_line("15203000"), "counterpart_member_id": member_id(&book, 1), "amount": "120"},
-                {"template_line_id": due_line("15301500"), "counterpart_member_id": member_id(&book, 2), "amount": "100"},
+                {"template_line_id": due_line("1131"), "counterpart_member_id": member_id(&book, 1), "amount": "120"},
+                {"template_line_id": due_line("2111"), "counterpart_member_id": member_id(&book, 2), "amount": "100"},
                 {"template_line_id": due_line("1000"), "counterpart_member_id": member_id(&book, 2), "amount": "20"},
             ],
         }),
@@ -1407,7 +1407,7 @@ async fn main() -> Outcome<()> {
             input: LiveInput::Refresh,
         })
         .await?;
-    assert!(html.html.contains("SBG Group"), "{}", html.html);
+    assert!(html.html.contains("Orchard Group"), "{}", html.html);
     assert!(html.html.contains("Group total"), "{}", html.html);
     assert!(html.html.contains("Consolidated"), "{}", html.html);
     assert!(

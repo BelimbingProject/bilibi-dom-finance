@@ -1,5 +1,5 @@
 //! Disposable walkthrough proof for the report ratio block in
-//! `finance/reports`: SBG's starting ratio set, dated share counts, calculated
+//! `finance/reports`: starter ratios, dated share counts, calculated
 //! columns, a zero divisor and the settings page, read as a first-time Finance
 //! person.
 use bilibi_database::{Error, MutationBoundary};
@@ -140,20 +140,20 @@ async fn main() -> Outcome<()> {
     let token = session_token(&person);
     let ledger = services.get::<Ledger>(LEDGER)?;
 
-    println!("== 1. A company whose chart carries the accounts SBG's ratios name");
+    println!("== 1. A chart that matches the starter ratios");
     let mut accounts = HashMap::new();
     for (code, name, kind) in [
-        ("15101000", "Inventory", AccountType::Asset),
-        ("15201000", "Trade receivables", AccountType::Asset),
-        ("15501000", "Cash at bank", AccountType::Asset),
-        ("20101000", "Share capital", AccountType::Equity),
-        ("30101000", "Trade payables", AccountType::Liability),
-        ("30301000", "Borrowings", AccountType::Liability),
-        ("35101000", "Long-term loans", AccountType::Liability),
-        ("40101000", "Sales", AccountType::Income),
-        ("40501000", "Cost of sales", AccountType::Expense),
-        ("60101000", "Administrative expenses", AccountType::Expense),
-        ("76101000", "Depreciation", AccountType::Expense),
+        ("1160", "Inventory", AccountType::Asset),
+        ("1130", "Trade receivables", AccountType::Asset),
+        ("1120", "Cash at bank", AccountType::Asset),
+        ("3110", "Share capital", AccountType::Equity),
+        ("2110", "Trade payables", AccountType::Liability),
+        ("2191", "Borrowings", AccountType::Liability),
+        ("2211", "Long-term loans", AccountType::Liability),
+        ("4100", "Sales", AccountType::Income),
+        ("5100", "Cost of sales", AccountType::Expense),
+        ("6320", "Administrative expenses", AccountType::Expense),
+        ("6390", "Depreciation", AccountType::Expense),
     ] {
         let account = ledger
             .create_account(db, &person, COMPANY, &NewAccount::new(code, name, kind))
@@ -181,84 +181,48 @@ async fn main() -> Outcome<()> {
 
     println!("== 2. Two months of postings with known figures");
     for (day, description, debit, credit, amount) in [
-        (
-            date(2026, 1, 1),
-            "Opening capital",
-            "15501000",
-            "20101000",
-            100_000,
-        ),
-        (
-            date(2026, 1, 5),
-            "Inventory",
-            "15101000",
-            "15501000",
-            50_000,
-        ),
-        (
-            date(2026, 1, 10),
-            "Sale January",
-            "15201000",
-            "40101000",
-            40_000,
-        ),
+        (date(2026, 1, 1), "Opening capital", "1120", "3110", 100_000),
+        (date(2026, 1, 5), "Inventory", "1160", "1120", 50_000),
+        (date(2026, 1, 10), "Sale January", "1130", "4100", 40_000),
         (
             date(2026, 1, 12),
             "Cost of sales January",
-            "40501000",
-            "15101000",
+            "5100",
+            "1160",
             25_000,
         ),
-        (
-            date(2026, 1, 15),
-            "Expenses January",
-            "60101000",
-            "15501000",
-            5_000,
-        ),
+        (date(2026, 1, 15), "Expenses January", "6320", "1120", 5_000),
         (
             date(2026, 1, 20),
             "Depreciation January",
-            "76101000",
-            "30101000",
+            "6390",
+            "2110",
             2_000,
         ),
-        (
-            date(2026, 1, 25),
-            "Borrowing",
-            "15501000",
-            "30301000",
-            10_000,
-        ),
-        (
-            date(2026, 2, 10),
-            "Sale February",
-            "15201000",
-            "40101000",
-            20_000,
-        ),
+        (date(2026, 1, 25), "Borrowing", "1120", "2191", 10_000),
+        (date(2026, 2, 10), "Sale February", "1130", "4100", 20_000),
         (
             date(2026, 2, 12),
             "Cost of sales February",
-            "40501000",
-            "15101000",
+            "5100",
+            "1160",
             10_000,
         ),
         (
             date(2026, 2, 15),
             "Expenses February",
-            "60101000",
-            "15501000",
+            "6320",
+            "1120",
             3_000,
         ),
         (
             date(2026, 2, 20),
             "Depreciation February",
-            "76101000",
-            "30101000",
+            "6390",
+            "2110",
             1_000,
         ),
-        (date(2026, 2, 25), "Receipt", "15501000", "15201000", 15_000),
+        (date(2026, 2, 25), "Receipt", "1120", "1130", 15_000),
     ] {
         let amount = money(amount)?;
         post(
@@ -275,7 +239,7 @@ async fn main() -> Outcome<()> {
         .await?;
     }
 
-    println!("== 3. SBG's starting set and two dated share counts");
+    println!("== 3. Starter ratios and two dated share counts");
     let starting = read_op(
         db,
         services,
@@ -435,7 +399,7 @@ async fn main() -> Outcome<()> {
         "report": "profit_and_loss",
         "format": "ratio",
         "numerator": "net_income",
-        "denominator": "60101000..79997000"
+        "denominator": "6100..6999"
     }));
     commit_write_operation(
         db,
@@ -476,7 +440,7 @@ async fn main() -> Outcome<()> {
     assert!(refused.is_ok(), "{refused:?}");
     // The setting's own validator refuses a malformed formula.
     let bad = json!([{"name":"Broken","report":"profit_and_loss","format":"percent",
-        "numerator":"40101000..40301000 +","denominator":"40101000..40301000"}]);
+        "numerator":"4100..4399 +","denominator":"4100..4399"}]);
     let answer = commit_write_operation(
         db,
         services,
@@ -487,12 +451,12 @@ async fn main() -> Outcome<()> {
     .await;
     assert!(answer.is_err(), "a trailing sign must be refused");
     for formula in [
-        "40101000..40301000 -40501000..59991000",
-        "40101000..40301000- 40501000..59991000",
-        "40101000..40301000-40501000..59991000",
+        "4100..4399 -5100..5999",
+        "4100..4399- 5100..5999",
+        "4100..4399-5100..5999",
     ] {
         let bad = json!([{"name":"Broken","report":"profit_and_loss","format":"percent",
-            "numerator":formula,"denominator":"40101000..40301000"}]);
+            "numerator":formula,"denominator":"4100..4399"}]);
         let answer = commit_write_operation(
             db,
             services,
@@ -506,7 +470,7 @@ async fn main() -> Outcome<()> {
 
     for (term, numerator) in [
         ("net_incme", "net_incme"),
-        ("90000000..99999999", "net_income + 90000000..99999999"),
+        ("9000..9999", "net_income + 9000..9999"),
     ] {
         let bad = json!([{"name":"Broken","report":"profit_and_loss","format":"ratio",
             "numerator":numerator,"denominator":"shares"}]);
@@ -556,7 +520,7 @@ async fn main() -> Outcome<()> {
     let mut stored = edited.clone();
     stored.push(
         json!({"name":"Elsewhere","report":"profit_and_loss","format":"ratio",
-        "numerator":"net_income + 99999999","denominator":"40101000"}),
+        "numerator":"net_income + 9999","denominator":"4100"}),
     );
     {
         let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
@@ -599,7 +563,7 @@ async fn main() -> Outcome<()> {
             .as_array()
             .into_iter()
             .flatten()
-            .any(|row| row["name"] == "Elsewhere" && row["reasons"][0] == "no account 99999999"),
+            .any(|row| row["name"] == "Elsewhere" && row["reasons"][0] == "no account 9999"),
         "{statement}"
     );
     commit_write_operation(
@@ -641,7 +605,7 @@ async fn main() -> Outcome<()> {
         "Shares outstanding",
         "Save ratios",
         "Save share counts",
-        "Add SBG&#x27;s starting ratios",
+        "Add starter ratios",
     ] {
         assert!(
             html.html.contains(expected),

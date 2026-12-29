@@ -6,7 +6,7 @@ Keep the groups of companies that Finance reports as one, each member company's 
 
 Open **Consolidation** under Bookkeeping. Create a group with a name and the parent label its reporting tree starts from, then add the member companies. A group is the tenant's record, so every company of the tenant can be a member, and a person with a role but no company desk can still keep it.
 
-Flag one fully consolidated member as the group's **adjustment company** (the `SBCA` shape at SBG), open its adjustment book from the group, and keep the elimination templates and entries there. The group card links to **Eliminations** and the **Intercompany check**.
+Flag one fully consolidated member as the group's **adjustment company**, open its adjustment book from the group, and keep the elimination templates and entries there. The group card links to **Eliminations** and the **Intercompany check**.
 
 ## Keep in mind
 
@@ -20,7 +20,7 @@ Module ID: `finance/consolidation`, crate `bilibi-finance-consolidation`. The mo
 
 | Part | Meaning |
 | --- | --- |
-| Group | The reporting unit: `name` is the group's own name, `parent_label` is the top of its reporting tree (for example `SBG CONSO`). |
+| Group | The reporting unit: `name` is the group's own name, `parent_label` is the top of its reporting tree (for example `Orchard Holdings`). |
 | Member | A company of the tenant consolidated into the group. |
 | Method | `full` adds all of the company's figures; `equity` brings an associate in through share of results. |
 | Share | A percentage stored to four decimal places: exactly 100 for `full`, above 0 and at most 100 for `equity`. |
@@ -36,21 +36,21 @@ An entry has lines. Each line carries an account code, a side (debit or credit),
 
 ### Templates
 
-A template is one elimination category with its account lines. Every group edits its own copy: the name, whether it is active, and each line's account code, side and intercompany-check role. Lines can be added and removed, so a group fixes its own account list. A line's role says what the intercompany check compares it as: a company's income or expense, its receivable or payable, or not a pair account (equity, investment, tax). The nine prefilled templates carry SBG's roles; an edited or added line is set in the template editor.
+A template is one elimination category with its account lines. Every group edits its own copy: the name, whether it is active, and each line's account code, side and intercompany-check role. Lines can be added and removed, so a group fixes its own account list. A line's role says what the intercompany check compares it as: a company's income or expense, its receivable or payable, or not a pair account (equity, investment, tax). Each starter line has a role. Set the role of a new or edited line in the template editor.
 
 | Category | Account pairs |
 | --- | --- |
-| Intercompany rental | Debit 63301000, 63401000; credit 57102001, 73202001, 73102510 |
-| Intercompany land rental | Debit 63501000; credit 10121000 |
-| Intercompany accounting fee | Debit 63101000; credit 73803500 |
-| Intercompany dividend | Debit 65101000, 30501000; credit 95101000, 15801000 |
-| Investment in subsidiary against share capital | Debit 20101000; credit 10201000 |
-| Non-controlling interest | Debit 92101000; credit 25101000 |
-| Associate (equity method) | Debit 90001000; credit 10201010 |
-| Intercompany amount due from/(to) | Credit 15203000, 15204000, 15205000, 15202500; debit 15301500, 15302000, 15302100, 15302010 |
-| Intercompany sales and cost of sales/purchases | Debit 40102000; credit 40801000, 40802000, 51101010 |
+| Intercompany rental | Debit 4530, 4531; credit 5410, 6210, 6211 |
+| Intercompany land rental | Debit 4532; credit 1260 |
+| Intercompany accounting fee | Debit 4210; credit 6310 |
+| Intercompany dividend | Debit 4540, 2135; credit 3300, 1180 |
+| Investment in subsidiary against share capital | Debit 3100; credit 1270 |
+| Non-controlling interest | Debit 3400; credit 3410 |
+| Associate (equity method) | Debit 4550; credit 1271 |
+| Intercompany amount due from/(to) | Credit 1131, 1132, 1133, 1134; debit 2111, 2112, 2113, 2114 |
+| Intercompany sales and cost of sales/purchases | Debit 4110; credit 5110, 5120, 5130 |
 
-The codes are SBG's main-account numbers from the AX investigation, as a starting point; they are data, and a group changes them to its own chart. The categories come from what the SBG adjustment company posts and from the six standard elimination rules AX abandoned in 2020. AX wrote the counterpart only in the line text and had no approval; Bilibi stores it as a field and asks a second person.
+These account codes are examples. Match them to the group's chart before preparing entries. Each line records the counterpart separately, and a second person approves the entry.
 
 ### A month's entries
 
@@ -116,7 +116,7 @@ The shared contracts are `finance.consolidation.group.list`, `.get` and `.create
 
 ## Proof
 
-`fixtures/walkthrough`'s `consolidation` binary sets up the SBG-shaped group on the walkthrough fixture companies: nine full members, one adjustment company and one equity-accounted associate. It then opens the adjustment book with nine templates, prepares and repeats a month, refuses a duplicate month, refuses a preparer posting their own entry, has a second person post it and prepare its reversal, posts the reversal as another person, repeats a template line on several lines with a changed side, adds and removes template lines, discards a prepared entry and prepares its month again, and reads entries back by month and counterpart through the contracts and the mounted page. It also runs the intercompany check over a matched pair, a differing pair, a multi-company group row and a template with a one-sided check, then reads the check's page and CSV. It also opens a book with figures in each member company and proves the group's consolidated profit and loss and balance sheet: the group total is the members' sum, the associate is not added, a fiscal layout compares the group with its prior year, a member column equals that member's entries, and the Consolidated page renders. The group part acts as a first-time Finance person with a role and no company desk; the report part reads as a company viewer with a desk in each member. In the mounted Platform:
+`fixtures/walkthrough`'s `consolidation` binary sets up a sample group on the walkthrough fixture companies: nine full members, one adjustment company and one equity-accounted associate. It then opens the adjustment book with nine templates, prepares and repeats a month, refuses a duplicate month, refuses a preparer posting their own entry, has a second person post it and prepare its reversal, posts the reversal as another person, repeats a template line on several lines with a changed side, adds and removes template lines, discards a prepared entry and prepares its month again, and reads entries back by month and counterpart through the contracts and the mounted page. It also runs the intercompany check over a matched pair, a differing pair, a multi-company group row and a template with a one-sided check, then reads the check's page and CSV. It also opens a book with figures in each member company and proves the group's consolidated profit and loss and balance sheet: the group total is the members' sum, the associate is not added, a fiscal layout compares the group with its prior year, a member column equals that member's entries, and the Consolidated page renders. The group part acts as a first-time Finance person with a role and no company desk; the report part reads as a company viewer with a desk in each member. In the mounted Platform:
 
 ```sh
 DATABASE_URL=postgres://…/disposable cargo run -p bilibi-finance-walkthrough-fixture --bin consolidation

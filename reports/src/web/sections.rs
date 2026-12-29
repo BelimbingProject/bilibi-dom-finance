@@ -119,8 +119,7 @@ impl State {
         let mut content = render(Header {
             title: Html::text("Report sections"),
             title_actions: bilibi_ui::Html::EMPTY,
-            subtitle:
-                "Choose headings, accounts, cash flow classifications and ratios for your reports.",
+            subtitle: "",
             actions: render(BackLink {
                 href: PATH,
                 id: "report-sections-back",

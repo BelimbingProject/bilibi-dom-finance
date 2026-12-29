@@ -295,10 +295,7 @@ impl View {
         content.push(&render(Alert {
             kind: StatusKind::Info,
             class: "mb-4",
-            body: Html::text(&format!(
-                "A ratio sits under the profit and loss or the balance sheet and is shown in every column of a comparative layout. {}",
-                ratios::formula_hint()
-            )),
+            body: Html::text(ratios::formula_hint()),
             ..Alert::default()
         })?);
         for error in self.errors.values().flatten() {
@@ -312,7 +309,7 @@ impl View {
         if self.rows.is_empty() {
             let mut empty = EmptyState::missing(
                 "No ratio rows yet",
-                "Add a ratio, or start from SBG's set and change it to your chart.",
+                "Match the starter ratios to your account codes before saving.",
             )
             .id("report-ratios-empty");
             empty.class = "py-6".into();
@@ -368,8 +365,8 @@ impl View {
                     ),
             )?);
             for (field, label, placeholder) in [
-                ("numerator", "Numerator", "40101000..40301000"),
-                ("denominator", "Denominator", "40101000..40301000"),
+                ("numerator", "Numerator", "4100..4399"),
+                ("denominator", "Denominator", "4100..4399"),
             ] {
                 body.push(&render(
                     Field::in_form("ratios", &format!("{field}_{index}"))
@@ -407,7 +404,7 @@ impl View {
                 id: "report-ratio-starting",
                 event: "ratio_starting",
                 button_type: "button",
-                body: Html::text("Add SBG's starting ratios"),
+                body: Html::text("Add starter ratios"),
                 ..Button::default()
             })?);
         }
@@ -437,9 +434,7 @@ impl View {
         content.push(&render(Alert {
             kind: StatusKind::Info,
             class: "mb-4",
-            body: Html::text(
-                "EPS divides net income by the shares in effect at each column's end. Keep one row per date the count changed.",
-            ),
+            body: Html::text("For EPS, enter the share count for each date it changed."),
             ..Alert::default()
         })?);
         let mut share_fields = Html::EMPTY;

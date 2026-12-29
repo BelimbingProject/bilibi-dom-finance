@@ -4,8 +4,8 @@
 //! fiscal comparative columns of a layout over the group total.
 //!
 //! Every member keeps its own company and book, so this module reads each
-//! member's figures through the ledger facade and adds them by account code
-//! (the chart SBG's companies share). It is not a second statement engine:
+//! member's figures through the ledger facade and adds them by account code.
+//! Members share a chart of accounts. As for a single company,
 //! the same `layout::sections` arrange the accounts and the same
 //! `statement::profit_and_loss` / `statement::balance_sheet` add the columns.
 //! A full member is consolidated at its share, which the database keeps at
