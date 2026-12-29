@@ -4,7 +4,7 @@ use super::{
     Bill,
 };
 use crate::Document;
-use bilibi_database::Result;
+use bilibi_database::{Error, Result};
 use bilibi_finance_ledger::MinorUnits;
 use bilibi_ui::{BadgeKind, Card, Cell, FlexRow, FlexTable, Html, SectionHeading};
 
@@ -20,8 +20,9 @@ impl Bill {
         }
         let mut rows = Vec::new();
         for p in &self.payments {
-            let pid = p["id"].as_i64().unwrap_or(0);
-            let pnum = p["payment_number"].as_i64().unwrap_or(pid);
+            let pid = p["id"].as_i64().ok_or(Error::Invalid)?;
+            let request_id = p["request_id"].as_i64().ok_or(Error::Invalid)?;
+            let pnum = p["payment_number"].as_i64().ok_or(Error::Invalid)?;
             let pdate = p["payment_date"].as_str().unwrap_or("");
             let reversed = !p["reversed_by_payment_id"].is_null();
             let allocated = p["allocations"]
@@ -55,7 +56,7 @@ impl Bill {
                 row.slot(
                     "document",
                     render(bilibi_ui::ActionLink {
-                        href: &format!("{PAYMENTS}/{pid}"),
+                        href: &format!("{PAYMENTS}/{request_id}"),
                         body: Html::text(&format!("PAY #{pnum}")),
                         ..bilibi_ui::ActionLink::default()
                     })?,

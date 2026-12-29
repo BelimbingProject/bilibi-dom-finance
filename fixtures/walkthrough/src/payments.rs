@@ -14,6 +14,7 @@ use bilibi_finance_payables::{
 };
 use bilibi_module_registry::Services;
 use bilibi_tenancy::{Authentication, Scope};
+use bilibi_ui::page::{PageRequest, PageService};
 use jiff::civil::{date, Date};
 use std::fmt::Debug;
 type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
@@ -345,6 +346,7 @@ pub async fn run(
         Err(AttachmentError::DocumentFinal)
     ));
     assert_eq!(paid.payment_number, 1);
+    assert_eq!(paid.request_id, r.id);
     assert_eq!(paid.posted_by_user_id, reviewer.user());
     assert!(
         !p.payment_awaits_someone_else(db, &manager, COMPANY, r.id)
@@ -421,6 +423,28 @@ pub async fn run(
         .await?;
     assert!(reversal.allocations.is_empty());
     assert_eq!(reversal.reverses_payment_id, Some(paid.id));
+    assert_eq!(reversal.request_id, r.id);
+    let page = services
+        .get::<PageService<Scope, Error>>("finance/payables.pages")?
+        .0
+        .render(PageRequest {
+            db,
+            operation: "payment",
+            scope: Some(&manager),
+            path: &[("id".into(), format!("posted-{}", reversal.id))].into(),
+            query: &Default::default(),
+            body: &[],
+            framed: false,
+        })
+        .await?;
+    assert!(page
+        .html
+        .contains(&format!("Payment #{}", paid.payment_number)));
+    assert!(page
+        .html
+        .contains(&format!("journals/entry-{}", reversal.entry_id)));
+    assert!(page.html.contains(">Reversed</span>"));
+    assert!(!page.html.contains(">paid</span>"));
     assert_eq!(
         p.get_payment(db, &manager, COMPANY, paid.id)
             .await?
