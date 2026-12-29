@@ -2,10 +2,6 @@ use super::rows::*;
 use super::types::*;
 use super::*;
 
-/// How many times finalising reads the figures again when a mapping or one
-/// of the return's adjustments was recorded between the reading and the lock.
-const FINALISE_ATTEMPTS: usize = 3;
-
 impl Sst {
     pub async fn finalise_return(
         &self,
@@ -14,70 +10,26 @@ impl Sst {
         company: i64,
         id: i64,
     ) -> Result<TaxReturn> {
-        let tenant = s.tenant();
-        for _ in 0..FINALISE_ATTEMPTS {
-            // Read the figures through the sibling facades' pooled reads
-            // before taking the company lock, so no second connection is
-            // held while it is; then check, under the lock, that nothing the
-            // reading depends on was recorded in between.
-            let (loaded, figures) = {
-                let c = db.get().await.map_err(Error::from)?;
-                authorize(&**c, s, company, FINALISE_RETURNS).await?;
-                let loaded = load(&**c, s, company, id).await?;
-                loaded.open()?;
-                if !loaded.period_ended(crate::today(&**c, tenant, company).await?) {
-                    return Err(SstError::PeriodNotEnded);
-                }
-                let registration =
-                    registrations::get(&**c, tenant, company, loaded.tax_return.registration_id)
-                        .await?
-                        .ok_or(Error::Invalid)?;
-                let standing = loaded.standing(i64::MAX);
-                let figures = self
-                    .compute(
-                        db,
-                        s,
-                        company,
-                        &loaded.period(),
-                        &registration,
-                        &standing,
-                        Pins::default(),
-                    )
-                    .await?;
-                (loaded, figures)
-            };
-            if !figures.unmapped.is_empty() {
-                return Err(SstError::UnmappedTaxCodes(figures.unmapped));
-            }
-            if !figures.rate_mismatches.is_empty() {
-                return Err(SstError::RateMismatch(figures.rate_mismatches));
-            }
-            let c = db.get_mut().await.map_err(Error::from)?;
-            let mut tx = self
-                .write(
-                    c,
-                    s,
-                    company,
-                    FINALISE_RETURNS,
-                    "finance.sst.finalise-return",
-                )
-                .await?;
-            let now = load(tx.sql(), s, company, id).await?;
-            now.open()?;
-            let ids = |l: &Loaded| l.adjustments.iter().map(|a| a.id).collect::<Vec<_>>();
-            if ids(&now) != ids(&loaded)
-                || mappings::last_number(tx.sql(), tenant, company).await?
-                    != figures.through_mapping_number
-            {
-                continue;
-            }
-            let tax_return = self
-                .finalise_return_on(&mut tx, s, company, id, &figures)
-                .await?;
-            tx.commit().await?;
-            return Ok(tax_return);
-        }
-        Err(SstError::Failed(Error::Conflict))
+        let c = db.get_mut().await.map_err(Error::from)?;
+        let mut tx = self
+            .write(
+                c,
+                s,
+                company,
+                FINALISE_RETURNS,
+                "finance.sst.finalise-return",
+            )
+            .await?;
+        // Take the entry, mapping and adjustment pins under the same company
+        // lock that protects the snapshot, just as the reviewed operation does.
+        let (_, figures) = self
+            .prepare_finalise_return_on(tx.sql(), s, company, id, true)
+            .await?;
+        let tax_return = self
+            .finalise_return_on(&mut tx, s, company, id, &figures)
+            .await?;
+        tx.commit().await?;
+        Ok(tax_return)
     }
 
     /// Finalises an open return (`finance.sst.returns.sst-finalise`): refuses
