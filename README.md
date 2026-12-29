@@ -91,7 +91,7 @@ Optional Bilibi repositories are named `bilibi-<role>-<id>`: `dom-` for a Domain
 
 ## CI
 
-CI is Bilibi's reference Domain workflow (`docs/domain-ci/ci.yml`): it checks out Bilibi at the revision in [`.github/bilibi-revision`](.github/bilibi-revision), mounts this repository, and runs `scripts/domain-ci.sh` over the composed workspace (discovery, committed CSS, Cargo.lock pinning, fmt, clippy with `-D warnings`, the locked release build, migrate, seed-production and a boot that loads `/`). Bump that revision to build against a newer Platform.
+CI is Bilibi's reference Domain workflow (`docs/domain-ci/ci.yml`), which calls the shared `domain.yml`: it checks out Bilibi at the revision in [`.github/bilibi-revision`](.github/bilibi-revision), mounts this repository, and runs `scripts/domain-ci.sh` over the composed workspace (discovery, committed CSS, Cargo.lock pinning, fmt, clippy with `-D warnings`, the locked release build, migrate, seed-production and a boot that loads `/`). Bump that revision to build against a newer Platform.
 
 ## License
 
