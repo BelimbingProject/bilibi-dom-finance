@@ -100,14 +100,6 @@ jobs:
         working-directory: .
         run: mv container "bilibi/apps/$CONTAINER_ROLE/$CONTAINER_ID"
 
-      - name: Mount People for the claim settlement browser proof
-        uses: actions/checkout@v7
-        with:
-          repository: BelimbingProject/bilibi-dom-people
-          ref: 7fbfbc143e0a88fa5d6c990d3179a6c83c803c63
-          path: bilibi/apps/domains/people
-          persist-credentials: false
-
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2.9.2
         with:
@@ -124,11 +116,17 @@ jobs:
           cargo metadata --format-version 1 >/dev/null
           python3 scripts/discover-modules.py --pin
 
-      - name: Build the mounted app for the claim settlement browser proof
-        run: cargo build --locked -p bilibi-web
+      - name: Build the app and every walkthrough
+        run: cargo build --locked -p bilibi-web -p bilibi-finance-walkthrough-fixture --bins
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: claim-clearing-web
-          path: bilibi/target/debug/bilibi-web
-          retention-days: 1
+      - name: Prepare e-invoice PDF tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y poppler-utils zbar-tools
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          echo "WALKTHROUGH_CHROMIUM=$(command -v google-chrome)" >> "$GITHUB_ENV"
+
+      - name: Run the walkthroughs
+        env:
+          WALKTHROUGH_SLOW: ${{ github.event_name != 'pull_request' && '1' || '' }}
+        run: apps/$CONTAINER_ROLE/$CONTAINER_ID/scripts/run-walkthroughs.sh
