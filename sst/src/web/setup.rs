@@ -8,7 +8,7 @@
 use super::{
     clear_flash, columns, company, denied, dialog_actions, flash, format as f,
     mapping::{self, ItemChoice},
-    nav_button, render, table, table_with, Pages, INDEX,
+    nav_button, render, table_with, Pages, INDEX,
 };
 use crate::{Mapping, Registration, TaxCodeMapping, MANAGE_SETTINGS};
 use askama::Template;
