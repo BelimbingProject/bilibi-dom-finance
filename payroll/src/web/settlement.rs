@@ -135,7 +135,7 @@ impl State {
                 id: "payroll-settlement-form",
                 event: "change_settlement",
                 change: true,
-                class: "mt-4",
+                class: "",
                 body,
                 actions: render(Actions {
                     label: if link {

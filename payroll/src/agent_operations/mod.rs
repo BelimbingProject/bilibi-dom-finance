@@ -408,7 +408,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, "finance/payroll.operations"
         Operation {
             key:"finance.payroll.claim.settle",
             title:"Record a staff claim settlement",
-            summary:"Clear a reimbursed claim without sending money. Use entry_id alone to link a matching journal, or account_id with optional entry_date and reference to post a new one.",
+            summary:"Clear a reimbursed claim by linking a matching journal or posting to the account used for payment.",
             keywords:&["claim","settlement","reimbursement"],
             capability:POST_POSTINGS,input:settlement::input,output,
             handler:Handler::SafeWrite(&settlement::Settle),channels:Channels::Every,step_up:&[],
