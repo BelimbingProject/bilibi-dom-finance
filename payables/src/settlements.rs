@@ -27,25 +27,6 @@ fn money_from_json(value: &Value, units: MinorUnits) -> Result<Money> {
     Ok(Money::parse(text.trim(), units).map_err(|_| Error::Internal)?)
 }
 
-async fn functional_residual_at(
-    c: &dyn OperationClient,
-    tenant: i64,
-    company: i64,
-    document: i64,
-    day: Date,
-    units: MinorUnits,
-) -> Result<Money> {
-    let row = c
-        .query_opt(
-            "SELECT finance_payables_functional_residual($1,$2,$3,$4::text::date,9223372036854775807,9223372036854775807)",
-            &[&tenant, &company, &document, &day.to_string()],
-        )
-        .await?
-        .ok_or(Error::Internal)?;
-    let amount: Decimal = row.get(0);
-    Ok(Money::new(amount, units).map_err(|_| Error::Internal)?)
-}
-
 pub(super) struct PreparedSettlement {
     pub review: Value,
     data: Value,
@@ -83,19 +64,14 @@ pub(crate) async fn lowest(
     company: i64,
     document: i64,
     since: Date,
-) -> Result<Money> {
-    let row = c.query_opt("SELECT min(finance_payables_residual($1,$2,$3,balance_day,9223372036854775807,9223372036854775807)) FROM (SELECT $4::text::date AS balance_day UNION SELECT effective_date FROM finance_payables_settlements WHERE tenant_id=$1 AND company_id=$2 AND (credit_document_id=$3 OR target_document_id=$3) AND effective_date>$4::text::date UNION SELECT document_date FROM finance_payables_documents WHERE tenant_id=$1 AND company_id=$2 AND corrects_document_id=$3 AND status='posted' AND document_date>$4::text::date
+) -> Result<(Money, Money)> {
+    let row = c.query_opt("SELECT min(finance_payables_residual($1,$2,$3,balance_day,9223372036854775807,9223372036854775807)), min(finance_payables_functional_residual($1,$2,$3,balance_day,9223372036854775807,9223372036854775807)) FROM (SELECT $4::text::date AS balance_day UNION SELECT effective_date FROM finance_payables_settlements WHERE tenant_id=$1 AND company_id=$2 AND (credit_document_id=$3 OR target_document_id=$3) AND effective_date>$4::text::date UNION SELECT document_date FROM finance_payables_documents WHERE tenant_id=$1 AND company_id=$2 AND corrects_document_id=$3 AND status='posted' AND document_date>$4::text::date
  UNION SELECT p.payment_date FROM finance_payables_payments p JOIN finance_payables_payment_allocations a ON a.payment_id=COALESCE(p.reverses_payment_id,p.id) AND a.tenant_id=$1 AND a.company_id=$2 WHERE p.tenant_id=$1 AND p.company_id=$2 AND a.document_id=$3 AND p.payment_date>$4::text::date
  UNION SELECT cs.contra_date FROM finance_payables_contra_settlements cs WHERE cs.tenant_id=$1 AND cs.company_id=$2 AND cs.document_id=$3 AND cs.contra_date>$4::text::date
  UNION SELECT cr.reversal_date FROM finance_payables_contra_reversals cr JOIN finance_payables_contra_settlements cs ON cs.id=cr.contra_settlement_id AND cs.tenant_id=$1 AND cs.company_id=$2 WHERE cr.tenant_id=$1 AND cr.company_id=$2 AND cs.document_id=$3 AND cr.reversal_date>$4::text::date
  UNION SELECT pa.allocation_date FROM finance_payables_prepayment_allocations pa JOIN finance_payables_prepayment_allocation_lines pal ON pal.allocation_id=pa.id AND pal.tenant_id=$1 AND pal.company_id=$2 WHERE pa.tenant_id=$1 AND pa.company_id=$2 AND pal.document_id=$3 AND pa.allocation_date>$4::text::date
  UNION SELECT par.reversal_date FROM finance_payables_prepayment_allocation_reversals par JOIN finance_payables_prepayment_allocation_lines pal ON pal.allocation_id=par.allocation_id AND pal.tenant_id=$1 AND pal.company_id=$2 WHERE par.tenant_id=$1 AND par.company_id=$2 AND pal.document_id=$3 AND par.reversal_date>$4::text::date) dates", &[&tenant,&company,&document,&since.to_string()]).await?.ok_or(Error::Internal)?;
-    let amount: rust_decimal::Decimal = row.get(0);
-    Ok(Money::parse(
-        &amount.to_string(),
-        bilibi_finance_ledger::MinorUnits::new(4).ok_or(Error::Internal)?,
-    )
-    .map_err(|_| Error::Internal)?)
+    Ok((store::money(row.get(0))?, store::money(row.get(1))?))
 }
 
 pub(crate) async fn report_pins(
@@ -291,7 +267,7 @@ impl Payables {
         if !amount.is_positive() {
             return Err(invalid("amount", "must be positive"));
         }
-        let available = lowest(c, s.tenant(), company, credit, day).await?;
+        let (available, credit_book) = lowest(c, s.tenant(), company, credit, day).await?;
         if original.is_none() && available < amount {
             return Err(invalid(
                 "amount",
@@ -326,22 +302,11 @@ impl Payables {
             money_from_json(&event["functional_credit_amount"], book.minor_units)?
         } else if !is_foreign {
             amount
-        } else if amount == available {
-            let rem = functional_residual_at(c, s.tenant(), company, credit, day, book.minor_units)
-                .await?;
-            if rem.is_positive() {
-                rem
-            } else {
-                crate::currency::convert_to_functional(
-                    amount.amount(),
-                    credit_rate,
-                    book.minor_units,
-                    "amount",
-                )?
-            }
         } else {
-            crate::currency::convert_to_functional(
-                amount.amount(),
+            crate::currency::cleared_functional(
+                amount,
+                available,
+                credit_book,
                 credit_rate,
                 book.minor_units,
                 "amount",
@@ -426,7 +391,8 @@ impl Payables {
                     .ok_or(Error::Internal)?,
                 impersonator_id: target_facts["created_by_impersonator_id"].as_i64(),
             });
-            let target_capacity = lowest(c, s.tenant(), company, target, day).await?;
+            let (target_capacity, target_book) =
+                lowest(c, s.tenant(), company, target, day).await?;
             available_target = json!(target_capacity);
             if original.is_none() && target_capacity < amount {
                 return Err(invalid(
@@ -439,23 +405,11 @@ impl Payables {
                 existing
             } else if !is_foreign {
                 amount
-            } else if amount == target_capacity {
-                let rem =
-                    functional_residual_at(c, s.tenant(), company, target, day, book.minor_units)
-                        .await?;
-                if rem.is_positive() {
-                    rem
-                } else {
-                    crate::currency::convert_to_functional(
-                        amount.amount(),
-                        target_rate,
-                        book.minor_units,
-                        "amount",
-                    )?
-                }
             } else {
-                crate::currency::convert_to_functional(
-                    amount.amount(),
+                crate::currency::cleared_functional(
+                    amount,
+                    target_capacity,
+                    target_book,
                     target_rate,
                     book.minor_units,
                     "amount",

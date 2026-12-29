@@ -158,7 +158,7 @@ pub(crate) struct PlannedAllocation {
     /// Exact functional carrying value relieved from AP control (equals
     /// `converted_booking + ap_rounding_adjustment`).
     pub functional_booking_amount: Money,
-    /// Residual AP rounding adjustment on final settlement (usually 0).
+    /// Residual AP rounding adjustment on settlement (usually 0).
     pub ap_rounding_adjustment: Money,
     /// Share of the payment's functional cash outflow.
     pub functional_settlement_amount: Money,
@@ -252,15 +252,15 @@ pub(crate) fn plan_payment(
             ));
         }
 
-        // On full settlement of the bill's remaining transaction balance,
-        // relieve the exact remaining functional carrying value so AP control
-        // clears to exact 0.00 in both currencies.
-        let (functional_booking_amount, ap_rounding_adjustment) =
-            if *alloc_txn == *txn_remaining && func_remaining.is_positive() {
-                (*func_remaining, *func_remaining - converted_booking)
-            } else {
-                (converted_booking, Money::ZERO)
-            };
+        let functional_booking_amount = currency::cleared_functional(
+            *alloc_txn,
+            *txn_remaining,
+            *func_remaining,
+            bill.exchange_rate,
+            book_units,
+            "amount",
+        )?;
+        let ap_rounding_adjustment = functional_booking_amount - converted_booking;
 
         let functional_settlement_amount = if idx == last_idx {
             let rem = total_functional - settled_so_far;
