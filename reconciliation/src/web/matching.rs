@@ -968,7 +968,7 @@ impl Matching {
         let back = format!("/finance/reconciliation/accounts/{}", l.account.id);
         let header = render(Header {
             title: Html::text(&format!("{}: matching", l.account.name)),
-            subtitle: "Match each bank line to what is in the books.",
+            subtitle: "",
             title_actions: fx::currency_badge(&l.account.currency_code, foreign)?,
             actions: render(BackLink {
                 href: &back,

@@ -170,13 +170,13 @@ pub(super) async fn book(
         Err(LedgerError::BookNotOpen) => Ok(BookCheck::NotOpen),
         Err(LedgerError::Unauthorized | LedgerError::CompanyNotFound) => {
             Ok(BookCheck::Stop(Stop::Said {
-                title: "You cannot read this company's books",
-                why: "A bill is recorded in the company's books, and your access does not let you read them. Ask an administrator to check your access; the Finance role gives it.",
+                title: "You cannot read the books of this company",
+                why: "Ask an administrator for the Finance role, which lets you read those books.",
             }))
         }
         Err(_) => Ok(BookCheck::Stop(Stop::Said {
-            title: "The company's setup could not be checked",
-            why: "Something went wrong while reading the company's books. Close this and try again. If it keeps happening, tell an administrator.",
+            title: "The book setup could not be checked",
+            why: "Close this and try again, and tell an administrator if it keeps happening.",
         })),
     }
 }

@@ -356,7 +356,7 @@ impl Book {
                     .label("Currency code")
                     .value(&self.currency)
                     .required()
-                    .hint("Enter three letters, like MYR. It cannot be changed later.")
+                    .hint("Three letters, like MYR. You cannot change the code later.")
                     .errors(errors("currency_code"))
                     .attr("maxlength", "3")
                     .attr("data-debounce", "300"),

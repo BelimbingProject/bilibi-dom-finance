@@ -621,7 +621,7 @@ impl Screen {
         let units = self.units();
         let mut body = render(Header {
             title: Html::text("Budgets"),
-            subtitle: "Annual plan shown as a report column.",
+            subtitle: "",
             actions: if self.can_manage {
                 let mut actions = render(Button {
                     id: "budget-new-line",

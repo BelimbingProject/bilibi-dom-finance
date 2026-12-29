@@ -122,7 +122,7 @@ impl State {
             parts.push(unavailable(
                 "consolidation",
                 "Consolidation unavailable",
-                "This company's documents cannot be read with your current access.",
+                "Documents of this company cannot be read with your current access.",
             )?);
             return Ok(parts);
         };

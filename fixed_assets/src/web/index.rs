@@ -958,7 +958,7 @@ impl LiveState<Scope, Error> for Index {
                         if opening.completed {
                             self.opening = None;
                             self.purchases = None;
-                            self.flash = Some((StatusKind::Success, "The opening register was reconciled. Open an asset below to read its source evidence.".into()));
+                            self.flash = Some((StatusKind::Success, "The opening register was reconciled. Open an asset below to read the source evidence.".into()));
                             notice = self.flash.clone();
                             self.list.search.clear();
                             self.list.apply_filters(&HashMap::from([
