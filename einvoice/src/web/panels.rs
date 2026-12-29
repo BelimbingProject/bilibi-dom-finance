@@ -22,6 +22,7 @@ pub(super) struct Actions<'a> {
     pub(super) submit: bool,
     pub(super) refresh: bool,
     pub(super) cancel: bool,
+    pub(super) linked_note: Option<super::linked_note::Target>,
     pub(super) pdf_href: Option<String>,
     pub(super) panels: &'a [MountedPanel],
 }
@@ -80,6 +81,23 @@ impl Actions<'_> {
             )?;
         }
         html.push(&header_panels(self.panels, HEADER_ACTION_SLOT)?);
+        if let Some(target) = &self.linked_note {
+            html.push(&render(match target.href() {
+                Some(href) => Button {
+                    id: "einvoice-document-linked-note",
+                    href,
+                    body: Html::text(target.label()),
+                    ..Button::default()
+                },
+                None => Button {
+                    id: "einvoice-document-linked-note",
+                    event: "open_linked_note",
+                    button_type: "button",
+                    body: Html::text(target.label()),
+                    ..Button::default()
+                },
+            })?);
+        }
         if self.submit {
             html.push(&render(Button {
                 id: "einvoice-document-submit",
