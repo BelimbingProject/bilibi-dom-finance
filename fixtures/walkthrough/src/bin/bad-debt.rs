@@ -233,7 +233,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Decimal::from(28)
     );
     println!("Four invoices 432; collected 54; aged receivables/control 378. Day after 12 months: unpaid service tax 28 (not relief eligibility).");
-    let input = json!({"document_id":invoices[1].id,"entry_date":"2026-10-01","amount":"54","offset_account_id":expense.id,"reason":"No reasonable expectation of recovery after documented collection efforts","evidence":"Collection assessment BD-2026-01; source documents on invoice"});
+    let input = json!({"document_id":invoices[1].id,"entry_date":"2026-08-01","amount":"54","offset_account_id":expense.id,"reason":"No reasonable expectation of recovery after documented collection efforts","evidence":"Collection assessment BD-2026-01; source documents on invoice"});
     assert!(matches!(
         ar.submit_write_off(db, &viewer, 1, &input).await,
         Err(ReceivableError::Unauthorized)
@@ -386,7 +386,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .sum::<Decimal>(),
         Decimal::from(28)
     );
-    println!("Direct write-off 54 approved independently; aged receivables/control 324; original revenue/tax and 12-month schedule unchanged.");
+    println!("PASS: writing off the remaining 54 before the cutoff reduces ageing to 324 and leaves unpaid tax at 28.");
     let reversal = json!({"write_off_id":proposed.id,"reversal_date":"2026-10-15","reason":"Customer resumed payment; restore balance before recovery receipt"});
     ar.reverse_write_off(db, &checker, 1, &reversal).await?;
     let mut recovery = payment.clone();

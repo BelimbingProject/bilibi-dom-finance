@@ -626,19 +626,53 @@ impl Receivables {
                     ((r.get(0), r.get(1)), parts)
                 })
                 .collect();
-            let due=client.query("SELECT id,((issue_date+make_interval(months=>$6::integer))::date)::text FROM finance_receivables_documents WHERE tenant_id=$1 AND company_id=$2 AND kind='invoice' AND status='issued' AND ledger_entry_number<=$5 AND ((issue_date+make_interval(months=>$6::integer))::date+1) BETWEEN $3::text::date AND $4::text::date",&[&scope.tenant(),&company,&options.from.to_string(),&options.to.to_string(),&pin,&options.unpaid_months]).await.map_err(Error::from)?;
-            let mut days: BTreeMap<String, BTreeSet<i64>> = BTreeMap::new();
+            // A write-off clears the commercial balance but is neither a receipt
+            // nor a tax credit. Restore it only for the unpaid schedule, at the
+            // same date and entry pin used by balances below.
+            let due = client
+                .query(
+                    "WITH invoices AS (
+                     SELECT id, (issue_date + make_interval(months => $6::integer))::date AS cutoff
+                     FROM finance_receivables_documents
+                     WHERE tenant_id=$1 AND company_id=$2 AND kind='invoice'
+                       AND status='issued' AND ledger_entry_number<=$5
+                  )
+                  SELECT i.id, i.cutoff::text, COALESCE((
+                     SELECT sum(CASE e.event WHEN 'approved' THEN w.amount ELSE -w.amount END)
+                     FROM finance_receivables_write_offs w
+                     JOIN finance_receivables_write_off_events e
+                       ON e.tenant_id=$1 AND e.company_id=$2 AND e.write_off_id=w.id
+                     WHERE w.tenant_id=$1 AND w.company_id=$2 AND w.document_id=i.id
+                       AND e.event IN ('approved','reversed')
+                       AND e.effective_date<=i.cutoff AND e.ledger_entry_number<=$5
+                  ), 0)
+                  FROM invoices i WHERE i.cutoff+1 BETWEEN $3::text::date AND $4::text::date",
+                    &[
+                        &scope.tenant(),
+                        &company,
+                        &options.from.to_string(),
+                        &options.to.to_string(),
+                        &pin,
+                        &options.unpaid_months,
+                    ],
+                )
+                .await
+                .map_err(Error::from)?;
+            let mut days: BTreeMap<String, BTreeMap<i64, Decimal>> = BTreeMap::new();
             for r in due {
-                days.entry(r.get(1)).or_default().insert(r.get(0));
+                days.entry(r.get(1)).or_default().insert(r.get(0), r.get(2));
             }
-            for (day, ids) in days {
+            for (day, write_offs) in days {
                 // Source-backed opening credits carry no newly taxable receipt or
                 // inferred tax share. Their settlement stream changes aging only;
                 // retain the native receipt/note basis for current-period tax.
                 for d in balances(client, scope, company, &day, pin, None, 0).await? {
                     let id: i64 = d.get("id");
-                    let amount: Decimal = d.get("outstanding");
-                    if !ids.contains(&id) || amount <= Decimal::ZERO {
+                    let Some(&written_off) = write_offs.get(&id) else {
+                        continue;
+                    };
+                    let amount = d.get::<_, Decimal>("outstanding") + written_off;
+                    if amount <= Decimal::ZERO {
                         continue;
                     }
                     let before = received
