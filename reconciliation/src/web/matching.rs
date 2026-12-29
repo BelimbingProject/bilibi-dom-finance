@@ -271,7 +271,7 @@ fn find_box(
         )],
     );
     toolbar.event = event;
-    toolbar.class = "px-5 pt-3";
+    toolbar.class = "px-5";
     render(toolbar)
 }
 
