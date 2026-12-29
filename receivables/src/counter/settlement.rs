@@ -318,31 +318,7 @@ impl Receivables {
             )
             .await?;
         verify(&credit, undo)?;
-        if !same_credit_lines(&credit, invoice)
-            || credit.tax_lines.len() != invoice.tax_lines.len()
-            || credit
-                .tax_lines
-                .iter()
-                .zip(&invoice.tax_lines)
-                .any(|(c, i)| {
-                    c.tax_code_id != i.tax_code_id
-                        || c.tax_code != i.tax_code
-                        || c.tax_rate != i.tax_rate
-                        || c.tariff_code != i.tariff_code
-                        || c.account_id != i.account_id
-                        || c.taxable_amount != i.taxable_amount
-                        || c.tax_amount != i.tax_amount
-                })
-            || credit.exchange_rate != invoice.exchange_rate
-            || credit.credited_document_id != Some(invoice.id)
-            || credit.customer_id != invoice.customer_id
-            || credit.kind != "credit_note"
-        {
-            return Err(invalid(
-                "credit",
-                "Check which invoice the sales return credits.",
-            ));
-        }
+        verify_credit(&credit, invoice)?;
         if credit.status == "issued" {
             return Ok(credit);
         }
@@ -355,6 +331,35 @@ impl Receivables {
         )
         .await
     }
+}
+
+pub(crate) fn verify_credit(credit: &Document, invoice: &Document) -> Result<()> {
+    if !same_credit_lines(credit, invoice)
+        || credit.tax_lines.len() != invoice.tax_lines.len()
+        || credit
+            .tax_lines
+            .iter()
+            .zip(&invoice.tax_lines)
+            .any(|(c, i)| {
+                c.tax_code_id != i.tax_code_id
+                    || c.tax_code != i.tax_code
+                    || c.tax_rate != i.tax_rate
+                    || c.tariff_code != i.tariff_code
+                    || c.account_id != i.account_id
+                    || c.taxable_amount != i.taxable_amount
+                    || c.tax_amount != i.tax_amount
+            })
+        || credit.exchange_rate != invoice.exchange_rate
+        || credit.credited_document_id != Some(invoice.id)
+        || credit.customer_id != invoice.customer_id
+        || credit.kind != "credit_note"
+    {
+        return Err(invalid(
+            "credit",
+            "Check which invoice the sales return credits.",
+        ));
+    }
+    Ok(())
 }
 
 fn same_credit_lines(credit: &Document, invoice: &Document) -> bool {

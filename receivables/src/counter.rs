@@ -3,6 +3,7 @@
 mod attention;
 mod settlement;
 pub(super) use attention::CounterTodos;
+pub(super) use settlement::verify_credit;
 
 use crate::{
     orders::{InvoiceOrders, PRINCIPAL},
@@ -65,6 +66,43 @@ inventory::submit! {Contribution::new(HANDLERS,WORKER,provenance!(),&HandlerBind
 
 fn positive(row: &Value, key: &str) -> bilibi_database::Result<i64> {
     row[key].as_i64().filter(|n| *n > 0).ok_or(Error::Invalid)
+}
+
+// Only the return named by Undo can settle the original posting. The
+// delivery may have issued it before the counter worker saved invoice_id.
+pub(super) async fn undo_return(
+    client: &dyn OperationClient,
+    tenant: i64,
+    company: i64,
+    order: i64,
+    returned: i64,
+    invoice: i64,
+) -> Result<bool> {
+    let Some(row) = client
+        .query_opt(
+            "SELECT (c.invoice_id IS NULL OR c.invoice_id=$5) AND EXISTS (
+            SELECT 1 FROM finance_receivables_sale_invoices i
+            WHERE i.tenant_id=$1 AND i.company_id=$2 AND i.order_id=$3
+              AND i.document_id=$5 AND i.matches_order AND (NOT i.partial OR EXISTS (
+                SELECT 1 FROM finance_receivables_sales_deliveries d
+                WHERE d.tenant_id=$1 AND d.company_id=$2 AND d.order_id=$3
+                  AND d.delivery_id=c.delivery_id AND d.document_id=$5)))
+         FROM finance_receivables_counter_sales c
+         WHERE c.tenant_id=$1 AND c.company_id=$2 AND c.order_id=$3
+           AND c.undone->'return_id'=to_jsonb($4::bigint)",
+            &[&tenant, &company, &order, &returned, &invoice],
+        )
+        .await?
+    else {
+        return Ok(false);
+    };
+    if !row.get::<_, bool>(0) {
+        return Err(crate::invalid(
+            "credited_document_id",
+            "Choose the invoice for this counter sale.",
+        ));
+    }
+    Ok(true)
 }
 
 pub(super) async fn has_document_link(
