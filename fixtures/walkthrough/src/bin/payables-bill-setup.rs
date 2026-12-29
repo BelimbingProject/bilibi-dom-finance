@@ -4,7 +4,9 @@
 //! payables-bill-setup` on a disposable database walks the company from nothing
 //! to ready and asserts what the dialog says at each step, for a person who
 //! can fix it, one who can read the books but not fix them, and one who cannot
-//! read them at all.
+//! read them at all. When `BILIBI_ATTACHMENTS_DEMO_ROOT` is set (as in
+//! `scripts/run-walkthroughs.sh`), it also exercises filling a new bill from a
+//! PDF (`payables-bill-setup/fill.rs`).
 #[path = "payables-bill-setup/fill.rs"]
 mod fill;
 use bilibi_authz::grants::{Direct, Grants};
