@@ -90,14 +90,30 @@ impl Trial {
             body.push(&no_company("ledger-trial-no-company")?);
         } else {
             match self.pages.book(db, scope).await? {
-                Err(refused) => body.push(&unavailable("ledger-trial-refused", "the trial balance", &refused)?),
-                Ok(state) if state.book.is_none() => body.push(&render(
-                    EmptyState::missing(
-                        "The book is not open yet",
-                        "The trial balance appears once the company's book is open and entries are posted.",
-                    )
-                    .id("ledger-trial-no-book"),
+                Err(refused) => body.push(&unavailable(
+                    "ledger-trial-refused",
+                    "the trial balance",
+                    &refused,
                 )?),
+                Ok(state) if state.book.is_none() => {
+                    let company = Pages::company(scope).unwrap_or(0);
+                    let href = format!(
+                        "/finance/ledger/books/{company}?next=/finance/ledger/trial-balance"
+                    );
+                    body.push(&render(
+                        EmptyState::missing(
+                            "The book is not open yet",
+                            "The trial balance appears once the company's book is open and entries are posted.",
+                        )
+                        .id("ledger-trial-no-book")
+                        .action(render(Button {
+                            id: "ledger-trial-open-book",
+                            href: &href,
+                            body: Html::text("Open the book"),
+                            ..Button::default()
+                        })?),
+                    )?)
+                }
                 Ok(_) => {
                     self.load_choices(db, scope).await?;
                     let as_of = match &self.as_of {
@@ -121,7 +137,10 @@ impl Trial {
                                 self.pin = Some(trial.through_entry_number);
                                 self.as_of = Some(trial.as_of.clone());
                                 query.insert("as_of".to_owned(), trial.as_of.clone());
-                                query.insert("pin".to_owned(), trial.through_entry_number.to_string());
+                                query.insert(
+                                    "pin".to_owned(),
+                                    trial.through_entry_number.to_string(),
+                                );
                                 self.dims.write_query(&mut query);
                                 shown = trial.rows.len();
                                 title_actions = Self::status_badge(&trial)?;
@@ -130,18 +149,30 @@ impl Trial {
                             }
                             None => {
                                 body.push(&self.as_of_control(&as_of)?);
-                                body.push(&unavailable("ledger-trial-refused", "the trial balance", &Read::Failed)?);
+                                body.push(&unavailable(
+                                    "ledger-trial-refused",
+                                    "the trial balance",
+                                    &Read::Failed,
+                                )?);
                             }
                         },
                         Read::Refused(text) => {
                             // A date the ledger will not read (a mistyped day).
                             self.pin = None;
                             body.push(&self.as_of_control(&as_of)?);
-                            body.push(&unavailable("ledger-trial-refused", "the trial balance", &Read::Refused(text))?);
+                            body.push(&unavailable(
+                                "ledger-trial-refused",
+                                "the trial balance",
+                                &Read::Refused(text),
+                            )?);
                         }
                         other => {
                             body.push(&self.as_of_control(&as_of)?);
-                            body.push(&unavailable("ledger-trial-refused", "the trial balance", &other)?);
+                            body.push(&unavailable(
+                                "ledger-trial-refused",
+                                "the trial balance",
+                                &other,
+                            )?);
                         }
                     }
                 }
@@ -445,9 +476,26 @@ impl Trial {
         table.framed = false;
         table.zoom = columns.zoom;
         table.suggestions = columns.flex_suggestions();
-        table.empty = Some(TableEmpty::Content(Html::text(
-            "Nothing is posted on or before this date.",
-        )));
+        let mut where_next = render(Button {
+            id: "ledger-trial-opening-balances",
+            href: "/finance/ledger/opening-balances",
+            body: Html::text("Opening balances"),
+            ..Button::default()
+        })?;
+        where_next.push(&render(Button {
+            id: "ledger-trial-journals",
+            href: "/finance/ledger/journals",
+            body: Html::text("Journals"),
+            ..Button::default()
+        })?);
+        table.empty = Some(TableEmpty::Content(render(
+            EmptyState::missing(
+                "Nothing is posted on or before this date.",
+                "Post opening balances, or record a journal.",
+            )
+            .id("ledger-trial-empty")
+            .action(where_next),
+        )?));
         body.push(&render(Card {
             id: "ledger-trial-card",
             inner_class: "p-0",

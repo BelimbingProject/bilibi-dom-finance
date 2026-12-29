@@ -5,7 +5,7 @@
 //! says why not.
 use super::{
     capability_for, dialog_actions, error_text, event_type, no_company, render, shell, unavailable,
-    view, Company, Failure, Flash, Pages, Read, Refusal, Review,
+    view, Company, Failure, Flash, Pages, Refusal, Review,
 };
 use crate::MANAGE_PERIODS;
 use bilibi_database::{Error, Result};
@@ -508,32 +508,37 @@ impl Years {
             }
             Ok(_) => {}
         }
-        let value = match self
-            .pages
-            .read_in(
-                db,
-                scope,
-                company.id,
-                "finance.ledger.fiscal_year.list",
-                json!({"page_size": 100}),
-            )
-            .await?
-        {
-            Read::Found(value) => value,
-            other => {
+        let years = match self.pages.years_in(db, scope, company.id).await? {
+            Ok(years) => years,
+            Err(other) => {
                 out.push(&unavailable(&id("refused"), "fiscal years", &other)?);
                 return Ok((out, 0, true));
             }
         };
-        let years: Vec<view::Year> = view::parse(value["records"].clone()).unwrap_or_default();
         if years.is_empty() {
-            out.push(&render(
-                EmptyState::missing(
-                    "No fiscal year yet",
-                    "A company posts only into a period of an open fiscal year. Open the first one.",
-                )
-                .id(id("empty")),
-            )?);
+            let mut empty = EmptyState::missing(
+                "No fiscal year yet",
+                if allowed.open {
+                    "A company posts only into a period of an open fiscal year. Open the first one."
+                } else {
+                    "A company posts only into a period of an open fiscal year. Someone who can manage periods has to open the first year."
+                },
+            )
+            .id(id("empty"));
+            if allowed.open {
+                let button = id("open-first");
+                let company_id = company.id.to_string();
+                empty = empty.action(render(Button {
+                    id: &button,
+                    button_type: "button",
+                    event: "open_dialog",
+                    name: "company",
+                    value: &company_id,
+                    body: Html::text("Open fiscal year"),
+                    ..Button::default()
+                })?);
+            }
+            out.push(&render(empty)?);
         } else if let Some(notice) = self.pages.year_notice_in(db, scope, company.id).await {
             out.push(&notice.render(&id("next-year"), heading.then_some(company.name.as_str()))?);
         }
@@ -1326,15 +1331,24 @@ impl Years {
         Ok(())
     }
 
-    /// Start the dialog on the company the page lists, else the session's
-    /// current company, else the first the person may work in.
-    async fn open_dialog(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
+    /// Start the dialog on the requested company when given, else the company
+    /// the page lists, else the session's current company, else the first the
+    /// person may work in.
+    async fn open_dialog(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        requested: Option<i64>,
+    ) -> Result<()> {
         let companies = self.pages.companies(db, scope).await?;
-        let company = match self.pick {
-            Pick::One(id) if companies.iter().any(|c| c.id == id) => Some(id),
-            _ => Pages::company(scope)
-                .filter(|id| companies.iter().any(|c| c.id == *id))
-                .or_else(|| companies.first().map(|c| c.id)),
+        let company = match requested {
+            Some(id) => companies.iter().any(|c| c.id == id).then_some(id),
+            None => match self.pick {
+                Pick::One(id) if companies.iter().any(|c| c.id == id) => Some(id),
+                _ => Pages::company(scope)
+                    .filter(|id| companies.iter().any(|c| c.id == *id))
+                    .or_else(|| companies.first().map(|c| c.id)),
+            },
         };
         let Some(company) = company else {
             return Ok(());
@@ -1571,7 +1585,14 @@ impl LiveState<Scope, Error> for Years {
                 match event_type(value)? {
                     "open_dialog" => {
                         if self.pages.allowed(r.db, r.scope, MANAGE_PERIODS).await? {
-                            self.open_dialog(r.db, r.scope).await?;
+                            match value["company"].as_str().filter(|s| !s.is_empty()) {
+                                None => self.open_dialog(r.db, r.scope, None).await?,
+                                Some(text) => {
+                                    if let Some(id) = params::positive_id(Some(text)) {
+                                        self.open_dialog(r.db, r.scope, Some(id)).await?;
+                                    }
+                                }
+                            }
                         }
                     }
                     "close_dialog" => self.opening = None,

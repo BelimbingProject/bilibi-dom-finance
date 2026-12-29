@@ -8,7 +8,8 @@ use bilibi_ui::Html;
 
 impl Documents {
     /// A row's next step, local icons and menu: what its record page offers
-    /// for its state. Record receipt is the named next step on an unpaid
+    /// for its state. Issue is the named next step on a draft (opening the
+    /// record page) and Record receipt is the named next step on an unpaid
     /// invoice; Write off is rare and serious, so it waits in the menu.
     pub(super) fn row_actions(&self, d: &DocumentPageRow) -> Result<Html> {
         let here = format!("{INVOICES}/{}", d.id);
@@ -44,6 +45,10 @@ impl Documents {
                 "Print",
                 format!("{here}/pdf"),
             ));
+        }
+        if d.status == "draft" && self.can_issue {
+            // Issue confirms on the invoice page. The row only opens that page.
+            items.push(RecordAction::next("Issue", here.clone()));
         }
         if d.status == "draft" && self.can_add {
             items.push(RecordAction::here(

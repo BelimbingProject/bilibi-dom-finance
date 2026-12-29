@@ -16,7 +16,7 @@ use super::{
     fx, render, Flash, Pages, INVOICES, RECEIPTS,
 };
 use crate::{
-    records::DocumentPageRow, Document, Series, TaxCode, MANAGE_CUSTOMERS, MANAGE_DOCUMENTS,
+    records::DocumentPageRow, Document, Series, TaxCode, ISSUE, MANAGE_CUSTOMERS, MANAGE_DOCUMENTS,
     POST_PAYMENTS, VIEW,
 };
 use bilibi_database::{Error, Result};
@@ -318,6 +318,7 @@ impl Documents {
             .pages
             .allowed(db, scope, crate::SUBMIT_WRITE_OFFS)
             .await?;
+        self.can_issue = self.pages.allowed(db, scope, ISSUE).await?;
         self.can_open = self.pages.allowed(db, scope, VIEW).await?;
         if std::mem::take(&mut self.open_opening) && self.can_open {
             self.create = None;
@@ -557,6 +558,7 @@ impl Documents {
         table.actions = self.can_add
             || self.can_receive
             || self.can_write_off
+            || self.can_issue
             || self.documents.iter().any(|d| d.fiscal.start.is_some());
         table.framed = false;
         table.zoom = self.columns.zoom;
