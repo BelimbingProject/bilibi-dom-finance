@@ -551,7 +551,7 @@ impl Write {
                     let book = book.as_ref().ok_or(LedgerError::BookNotOpen)?;
                     let (new, policy) = match &current {
                         Some(journal) if matches!(self, Self::Approve) => (
-                            journals::entry(journal),
+                            journals::entry_for_approval(client, tenant, company, journal).await?,
                             line_currency::CurrencyPolicy::AllowWithdrawn,
                         ),
                         _ => (
