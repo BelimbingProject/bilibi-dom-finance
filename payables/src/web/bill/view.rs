@@ -61,10 +61,17 @@ impl Bill {
             ..BackLink::default()
         })?;
         let Some(d) = &self.document else {
-            let mut missing = EmptyState::missing(
-                "Document not found",
-                "There is no such document for this company, or it cannot be read with your current access.",
-            );
+            let mut missing = if self.read_failed {
+                EmptyState::missing(
+                    "Document and payment history unavailable",
+                    "Reload the page to try again.",
+                )
+            } else {
+                EmptyState::missing(
+                    "Document not found",
+                    "There is no such document for this company, or it cannot be read with your current access.",
+                )
+            };
             missing.id = "payables-bill-missing".into();
             missing.action = back;
             return Missing {

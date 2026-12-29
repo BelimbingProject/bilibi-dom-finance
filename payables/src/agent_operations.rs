@@ -10,7 +10,9 @@ use bilibi_module_registry::{Contribution, Provenance, RegistryError};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, future::Future, pin::Pin, sync::OnceLock};
 
+mod document;
 mod schemas;
+pub(crate) use document::BillPayment;
 use schemas::{
     aging, bank_account_schema, bill_create_schema, boolean, company, dated_document, day,
     document_id, document_page_schema, document_schema, document_summary_schema, identifier,
@@ -1300,10 +1302,6 @@ impl ReadHandler for Read {
         Box::pin(async move {
             let result:Result<Value>=async {
                 let company=company(s, v)?;
-                let pinned_document = matches!(self, Self::Document)
-                    && (!v["as_of"].is_null()
-                        || ["through_entry_number", "through_opening_batch_id", "through_settlement_number"]
-                            .iter().any(|key| !v[key].is_null()));
                 authorize_on(c,s,company,VIEW).await?;
                 let tenant=s.tenant();
                 let limit=v["page_size"].as_i64().unwrap_or(100);
@@ -1349,20 +1347,7 @@ impl ReadHandler for Read {
                             .await?
                     ),
                     Self::DocumentSummary=>json!(owner()?.summarize_documents_on(c,s,company,v.get("as_of").filter(|d|!d.is_null()).map(|_|date(v,"as_of")).transpose()?).await?),
-                    Self::Document=>{
-                        let mut result = if pinned_document {
-                            let owner = owner()?;
-                            let document = id(v,"document_id")?;
-                            let (document, pins) = owner.document_at_on(c.transaction().ok_or(bilibi_database::Error::Internal)?, s, company, document, v).await?;
-                            let mut record=document_value(document);
-                            record["balance_pins"]=pins;
-                            record
-                        } else {
-                            document_value(store::document_record(c,tenant,company,id(v,"document_id")?).await?.ok_or(PayablesError::DocumentNotFound)?)
-                        };
-                        result["prepayment_allocations"] = crate::prepayments::operations::applied(c,s,company,id(v,"document_id")?,&result["balance_pins"]).await?;
-                        result
-                    },
+                    Self::Document=>document::get(c,s,company,v).await?,
                     Self::Request=>json!(payments::request(c,tenant,company,id(v,"request_id")?).await?),
                     Self::Payment=>json!(payments::payment(c,tenant,company,id(v,"payment_id")?).await?),
                     Self::Taxes|Self::Documents|Self::Requests|Self::Payments=>{

@@ -252,7 +252,7 @@ async fn main() -> Outcome<()> {
             }
             println!("bill {} ({number})", d.id);
         }
-        let bill = p
+        let posted_bills = p
             .page_documents(
                 db,
                 &manager,
@@ -263,8 +263,10 @@ async fn main() -> Outcome<()> {
                 },
             )
             .await?
-            .documents
-            .remove(0);
+            .documents;
+        let bill = &posted_bills[0];
+        let other = &posted_bills[1];
+        let unpaid = &posted_bills[2];
         // The first payment belongs to the second request. Using a payment
         // ID as a request ID would open the rejection instead.
         let mut payment = bilibi_finance_walkthrough_fixture::payments::request(
@@ -274,6 +276,12 @@ async fn main() -> Outcome<()> {
             Money::parse("25", units)?,
             date(2026, 10, 20),
         );
+        payment
+            .allocations
+            .push(bilibi_finance_payables::AllocationInput {
+                document_id: other.id,
+                amount: Money::parse("11", units)?,
+            });
         payment.reference = Some("North Paper transfer".into());
         let rejected = p.submit_payment(db, &manager, COMPANY, &payment).await?;
         p.reject_payment(db, &admin, COMPANY, rejected.id, "Wrong date")
@@ -283,6 +291,13 @@ async fn main() -> Outcome<()> {
         let paid = p.approve_payment(db, &admin, COMPANY, request.id).await?;
         assert_ne!(paid.id, request.id);
         assert_ne!(paid.payment_number, request.request_number);
+        // A second payment on just the first bill is later reversed.
+        payment.allocations.truncate(1);
+        payment.allocations[0].amount = Money::parse("7", units)?;
+        let second = p.submit_payment(db, &manager, COMPANY, &payment).await?;
+        let reversed = p.approve_payment(db, &admin, COMPANY, second.id).await?;
+        p.reverse_payment(db, &manager, COMPANY, reversed.id, date(2026, 10, 22), None)
+            .await?;
         let pages = services.get::<PageService<Scope, Error>>("finance/payables.pages")?;
         let ledger = services.get::<PageService<Scope, Error>>("finance/ledger.pages")?;
         let path = |id: String| HashMap::from([("id".into(), id)]);
@@ -301,6 +316,44 @@ async fn main() -> Outcome<()> {
             "href=\"/finance/payables/payments/{}\"",
             request.id
         )));
+        let first_row = format!("payables-bill-payment-{}", paid.id);
+        let next_row = format!("payables-bill-payment-{}", reversed.id);
+        let (_, history) = bill_html.split_once(&first_row).ok_or(Error::NotFound)?;
+        let (first, next) = history.split_once(&next_row).ok_or(Error::NotFound)?;
+        assert!(first.contains("25.00") && first.contains("Posted"));
+        assert!(next.contains("7.00") && next.contains("Reversed"));
+        let other_html = page_html(
+            db,
+            &pages,
+            "bill",
+            &manager,
+            &path(other.id.to_string()),
+            &query,
+        )
+        .await?;
+        assert!(other_html.contains(&first_row) && other_html.contains("11.00"));
+        assert!(!other_html.contains(&next_row));
+        let empty = page_html(
+            db,
+            &pages,
+            "bill",
+            &manager,
+            &path(unpaid.id.to_string()),
+            &query,
+        )
+        .await?;
+        assert!(empty.contains("No payments yet."));
+        let past = page_html(
+            db,
+            &pages,
+            "bill",
+            &manager,
+            &path(bill.id.to_string()),
+            &HashMap::from([("as_of".into(), "2026-10-20".into())]),
+        )
+        .await?;
+        assert!(past.contains("payables-bill-lines-table"));
+        assert!(!past.contains("payables-bill-payment-"));
         let journal = page_html(
             db,
             &ledger,

@@ -51,7 +51,8 @@ pub(super) struct Bill {
     lines: ListColumns,
     matches: ListColumns,
     settlements_cols: ListColumns,
-    payments: Vec<Value>,
+    payments: Vec<crate::agent_operations::BillPayment>,
+    read_failed: bool,
     applied: Vec<crate::prepayments::operations::Applied>,
     advances: super::advances::Available,
     can_contra: bool,
@@ -117,6 +118,7 @@ impl Bill {
                 &["amount"],
             )?,
             payments: Vec::new(),
+            read_failed: false,
             applied: vec![],
             advances: Default::default(),
             can_contra: false,
@@ -131,6 +133,7 @@ impl Bill {
     ) -> Result<()> {
         let historical = !self.balance_input["as_of"].is_null();
         self.document = None;
+        self.read_failed = false;
         self.payments.clear();
         self.can_contra = false;
         self.contra_party = None;
@@ -148,10 +151,21 @@ impl Bill {
                 .await
             {
                 Ok(answer) => answer,
-                Err(_) if !historical => return Ok(()),
+                Err(error) if !historical => {
+                    self.read_failed = matches!(error, bilibi_agent_api::Error::Backend(_));
+                    return Ok(());
+                }
                 Err(_) => return Err(Error::Invalid),
             };
             let mut result = answer["result"].take();
+            if !historical && result["status"] == "posted" && result["document_type"] == "bill" {
+                let Ok(payments) = serde_json::from_value(result["payment_allocations"].take())
+                else {
+                    self.read_failed = true;
+                    return Ok(());
+                };
+                self.payments = payments;
+            }
             self.applied = serde_json::from_value(result["prepayment_allocations"].take())
                 .map_err(|_| Error::Internal)?;
             self.balance_pins = result["balance_pins"].take();
@@ -186,36 +200,6 @@ impl Bill {
             }
             if !historical && d.status == "posted" && d.document_type == "bill" {
                 if let Some(comp) = company(scope) {
-                    let mut pay_input =
-                        json!({"company_id": comp, "party_key": d.party.key, "page_size": 100});
-                    loop {
-                        let Ok(resp) = self
-                            .pages
-                            .contracts
-                            .read(db, scope, "finance.payables.payment.list", &pay_input)
-                            .await
-                        else {
-                            break;
-                        };
-                        self.payments.extend(
-                            resp["result"]["records"]
-                                .as_array()
-                                .into_iter()
-                                .flatten()
-                                .filter(|p| {
-                                    p["allocations"]
-                                        .as_array()
-                                        .into_iter()
-                                        .flatten()
-                                        .any(|a| a["document_id"].as_i64() == Some(d.id))
-                                })
-                                .cloned(),
-                        );
-                        let Some(next) = resp["result"]["next_after_id"].as_i64() else {
-                            break;
-                        };
-                        pay_input["after_id"] = json!(next);
-                    }
                     if d.outstanding.is_some_and(|m| m.is_positive()) {
                         if let Some(vid) = d.vendor_id {
                             self.advances = super::advances::Available::load(
