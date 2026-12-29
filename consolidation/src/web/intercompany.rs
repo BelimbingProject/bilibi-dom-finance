@@ -518,23 +518,21 @@ impl LiveState<Scope, Error> for Screen {
         Box::pin(async move {
             let scope = request.scope;
             self.months.sync(request.db, scope).await?;
-            let mut acted = false;
             match request.input {
                 LiveInput::Params(query) => self.months.on_params(query),
                 LiveInput::Event(payload) => {
-                    if !self.months.consume(payload)? {
-                        acted = true;
-                    }
+                    self.months.consume(payload)?;
                 }
                 LiveInput::Refresh => {}
             }
+            self.alert.clear();
             if let Err(error) = self.load(request.db, scope).await {
                 self.alert = match error {
                     ConsolidationError::Unauthorized => bilibi_ui::forbidden("do that"),
                     _ => "Nothing was changed. Reload the page and try again.".into(),
                 };
             }
-            let notice = (acted && !self.alert.is_empty())
+            let notice = (!self.alert.is_empty())
                 .then(|| (bilibi_ui::StatusKind::Error, self.alert.clone()));
             Ok(LiveBody {
                 html: render(bilibi_ui::Page {

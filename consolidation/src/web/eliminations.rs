@@ -107,8 +107,7 @@ pub(super) struct Screen {
 
 impl Screen {
     pub(super) fn new(pages: Pages, group_id: i64, query: &HashMap<String, String>) -> Self {
-        let filter_counterpart = query.get("counterpart").cloned().unwrap_or_default();
-        Self {
+        let mut screen = Self {
             pages,
             group_id,
             months: super::period::MonthFilter::new(super::period::ELIMINATIONS, query),
@@ -126,14 +125,32 @@ impl Screen {
             field_errors: HashMap::new(),
             currency_choices: Vec::new(),
             pending_prepare: None,
-            draft: Draft {
-                filter_counterpart,
-                ..Draft::default()
-            },
+            draft: Draft::default(),
+        };
+        screen.apply_query_fields(query);
+        screen
+    }
+
+    fn apply_query_fields(&mut self, query: &HashMap<String, String>) {
+        self.draft.filter_counterpart = query.get("counterpart").cloned().unwrap_or_default();
+        if matches!(self.dialog, Some(EliminationDialog::Prepare { .. })) {
+            self.dialog = None;
+        }
+        self.pending_prepare = None;
+        if let Some((template, month)) = prepare_target(query) {
+            self.prepare_from_link(template, month);
         }
     }
 
-    pub(super) fn prepare_from_link(&mut self, template_id: i64, period: Option<String>) {
+    fn on_params(&mut self, query: &HashMap<String, String>) {
+        self.months.on_params(query);
+        self.success.clear();
+        self.alert.clear();
+        self.field_errors.clear();
+        self.apply_query_fields(query);
+    }
+
+    fn prepare_from_link(&mut self, template_id: i64, period: Option<String>) {
         self.pending_prepare = Some((template_id, period));
     }
 
@@ -753,9 +770,12 @@ impl LiveState<Scope, Error> for Screen {
             self.months.sync(request.db, scope).await?;
             let mut acted = false;
             match request.input {
-                LiveInput::Params(query) => self.months.on_params(query),
+                LiveInput::Params(query) => self.on_params(query),
                 LiveInput::Event(payload) => {
-                    if !self.months.consume(payload)? {
+                    if self.months.consume(payload)? {
+                        self.success.clear();
+                        self.alert.clear();
+                    } else {
                         self.on_event(request.db, scope, request.credential, payload)
                             .await?;
                         acted = true;
@@ -899,29 +919,34 @@ impl Page<Scope, Error> for Pages {
                     .and_then(|id| id.parse::<i64>().ok())
                     .filter(|id| *id > 0)
                     .ok_or(Error::NotFound)?;
-                let mut state = Screen::new(self.clone(), group_id, request.query);
-                if let Some(template) = request
-                    .query
-                    .get("prepare")
-                    .and_then(|id| id.parse::<i64>().ok())
-                    .filter(|id| *id > 0)
-                {
-                    let month = request.query.get("month").cloned().or_else(|| {
-                        request
-                            .query
-                            .get("period")
-                            .filter(|value| crate::elimination_types::parse_period(value).is_some())
-                            .cloned()
-                    });
-                    state.prepare_from_link(template, month);
-                }
-                return Ok(Some(Box::new(state) as Box<dyn LiveState<Scope, Error>>));
+                return Ok(Some(
+                    Box::new(Screen::new(self.clone(), group_id, request.query))
+                        as Box<dyn LiveState<Scope, Error>>,
+                ));
             }
             Ok(Some(
                 Box::new(GroupScreen::new(self.clone())) as Box<dyn LiveState<Scope, Error>>
             ))
         })
     }
+}
+
+fn prepare_target(query: &HashMap<String, String>) -> Option<(i64, Option<String>)> {
+    let template = query
+        .get("prepare")
+        .and_then(|id| id.parse::<i64>().ok())
+        .filter(|id| *id > 0)?;
+    let month = query
+        .get("month")
+        .filter(|value| !value.is_empty())
+        .cloned()
+        .or_else(|| {
+            query
+                .get("period")
+                .filter(|value| crate::elimination_types::parse_period(value).is_some())
+                .cloned()
+        });
+    Some((template, month))
 }
 
 /// The fields of one posted form namespace (`form[key]` → `(key, value)`).
