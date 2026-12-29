@@ -19,8 +19,8 @@ use bilibi_finance_ledger::{EntryLink, MinorUnits};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::*, params, BackLink, BuiltinColumn, Button, ButtonVariant, Cell, EmptyState, Field,
-    FlashMap, FlexRow, FlexTable, Header, Html, IconButton, IconKind, Instant, ListColumns,
-    RowMode, StatusKind, TableEmpty,
+    FilterToolbar, FlashMap, FlexRow, FlexTable, Header, Html, IconButton, IconKind, Instant,
+    ListColumns, RowMode, StatusKind, TableEmpty, ToolbarControl,
 };
 use rust_decimal::Decimal;
 use std::collections::{BTreeMap, BTreeSet};
@@ -92,6 +92,9 @@ pub(super) struct Matching {
     matches_columns: ListColumns,
     selected_lines: BTreeSet<i64>,
     selected_entries: BTreeSet<i64>,
+    /// Search of the lines and entries already loaded. Both sides stay on screen.
+    line_find: String,
+    entry_find: String,
     note: String,
     /// The match the unmatch dialog is open for: its id and number.
     unmatching: Option<(i64, i64)>,
@@ -230,6 +233,42 @@ fn suggested_entries(loaded: &Loaded, line: i64) -> Result<Vec<SuggestedEntry>> 
         .collect()
 }
 
+/// Whether a loaded line or entry matches the search already on the page.
+fn find_hit(query: &str, description: &str, reference: Option<&str>, amount: Decimal) -> bool {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return true;
+    }
+    let plain = amount.normalize().to_string().to_lowercase();
+    let digits = query.replace([',', ' '], "");
+    description.to_lowercase().contains(&query)
+        || reference.unwrap_or("").to_lowercase().contains(&query)
+        || plain.contains(&query)
+        || (!digits.is_empty() && plain.contains(&digits))
+}
+
+fn find_box(
+    id: &'static str,
+    input: &'static str,
+    event: &'static str,
+    label: &'static str,
+    value: &str,
+) -> Result<Html> {
+    let mut toolbar = FilterToolbar::new(
+        id,
+        vec![ToolbarControl::search(
+            input,
+            "search",
+            label,
+            value,
+            "Description, reference or amount",
+        )],
+    );
+    toolbar.event = event;
+    toolbar.class = "px-5 pt-3";
+    render(toolbar)
+}
+
 fn described(text: &str, reference: Option<&str>, mode: RowMode) -> Result<Html> {
     render(Described {
         text,
@@ -304,6 +343,8 @@ impl Matching {
             )?,
             selected_lines: BTreeSet::new(),
             selected_entries: BTreeSet::new(),
+            line_find: String::new(),
+            entry_find: String::new(),
             note: String::new(),
             unmatching: None,
             reason: String::new(),
@@ -541,9 +582,50 @@ impl Matching {
                         .map_err(bilibi_database::Error::refused)?,
                 );
             }
+            "find_lines" | "find_entries" => {
+                let values = params::form_values_checked(v, "filters", params::FIELD_LIMIT)
+                    .map_err(bilibi_database::Error::refused)?;
+                let query = values.get("search").cloned().unwrap_or_default();
+                if event_type(v)? == "find_lines" {
+                    self.line_find = query;
+                } else {
+                    self.entry_find = query;
+                }
+            }
             "select" => {
-                self.selected_lines = ids(v, "lines[]");
-                self.selected_entries = ids(v, "entries[]");
+                let posted_lines = ids(v, "lines[]");
+                let posted_entries = ids(v, "entries[]");
+                if let Some(loaded) = &self.loaded {
+                    let line_find = self.line_find.clone();
+                    let entry_find = self.entry_find.clone();
+                    self.selected_lines.retain(|id| {
+                        loaded.lines.iter().any(|item| {
+                            item.line.id == *id
+                                && !find_hit(
+                                    &line_find,
+                                    &item.line.description,
+                                    item.line.reference.as_deref(),
+                                    item.line.amount.amount(),
+                                )
+                        })
+                    });
+                    self.selected_entries.retain(|id| {
+                        loaded.entries.iter().any(|entry| {
+                            entry.entry_id == *id
+                                && !find_hit(
+                                    &entry_find,
+                                    &entry.description,
+                                    entry.reference.as_deref(),
+                                    entry.amount.amount(),
+                                )
+                        })
+                    });
+                } else {
+                    self.selected_lines.clear();
+                    self.selected_entries.clear();
+                }
+                self.selected_lines.extend(posted_lines);
+                self.selected_entries.extend(posted_entries);
                 self.note = text(v, "note");
             }
             "match" => {
@@ -728,6 +810,14 @@ impl Matching {
         let mut rows = vec![];
         for item in &l.lines {
             let line = &item.line;
+            if !find_hit(
+                &self.line_find,
+                &line.description,
+                line.reference.as_deref(),
+                line.amount.amount(),
+            ) {
+                continue;
+            }
             let date = line.line_date.to_string();
             let select = if l.can_match {
                 render(Select {
@@ -775,43 +865,70 @@ impl Matching {
             row.dom_id = Some(format!("line-{}", line.id));
             rows.push(row);
         }
+        let lines_empty = if !self.line_find.trim().is_empty() {
+            EmptyState::missing(
+                "No statement lines match",
+                "Change the search. Every unmatched line is still loaded.",
+            )
+        } else if l.has_statements {
+            EmptyState::missing(
+                "Every statement line is matched",
+                "Import the next statement to continue.",
+            )
+        } else {
+            let empty = EmptyState::missing(
+                "No statement lines yet",
+                "Import a statement for this bank account, then match its lines here.",
+            );
+            if l.can_import {
+                let href = format!(
+                    "/finance/reconciliation/accounts/{}?do=import",
+                    l.account.id
+                );
+                empty.action(render(Button {
+                    id: "matching-import-statement",
+                    href: &href,
+                    variant: ButtonVariant::Primary,
+                    body: Html::text("Import statement"),
+                    ..Button::default()
+                })?)
+            } else {
+                empty
+            }
+        };
         let lines = Self::table(
             &self.lines_columns,
             "lines_grid",
             rows,
             false,
-            if l.has_statements {
-                EmptyState::missing(
-                    "Every statement line is matched",
-                    "Import the next statement to continue.",
-                )
-            } else {
-                let empty = EmptyState::missing(
-                    "No statement lines yet",
-                    "Import a statement for this bank account, then match its lines here.",
-                );
-                if l.can_import {
-                    let href = format!(
-                        "/finance/reconciliation/accounts/{}?do=import",
-                        l.account.id
-                    );
-                    empty.action(render(Button {
-                        id: "matching-import-statement",
-                        href: &href,
-                        variant: ButtonVariant::Primary,
-                        body: Html::text("Import statement"),
-                        ..Button::default()
-                    })?)
-                } else {
-                    empty
-                }
-            },
+            lines_empty,
             &["description", "date", "amount", "suggested", "select"],
         )?;
+        let lines = if l.lines.is_empty() {
+            lines
+        } else {
+            let mut html = find_box(
+                "matching-lines-find",
+                "matching-lines-search",
+                "find_lines",
+                "Search statement lines",
+                &self.line_find,
+            )?;
+            html.push(&lines);
+            html
+        };
 
         let mode = self.entries_columns.mode();
         let mut rows = vec![];
         for entry in &l.entries {
+            if !find_hit(
+                &self.entry_find,
+                &entry.description,
+                entry.reference.as_deref(),
+                entry.amount.amount(),
+            ) {
+                continue;
+            }
             let date = entry.entry_date.to_string();
             let select = if l.can_match {
                 render(Select {
@@ -856,17 +973,38 @@ impl Matching {
             row.dom_id = Some(format!("entry-{}", entry.entry_id));
             rows.push(row);
         }
+        let entries_empty = if !self.entry_find.trim().is_empty() {
+            EmptyState::missing(
+                "No entries match",
+                "Change the search. Every unmatched entry is still loaded.",
+            )
+        } else {
+            EmptyState::missing(
+                "Every entry on this account is matched",
+                "Entries posted to the bank account appear here until a statement line matches them.",
+            )
+        };
         let entries = Self::table(
             &self.entries_columns,
             "entries_grid",
             rows,
             false,
-            EmptyState::missing(
-                "Every entry on this account is matched",
-                "Entries posted to the bank account appear here until a statement line matches them.",
-            ),
+            entries_empty,
             &["description", "entry", "date", "amount", "select"],
         )?;
+        let entries = if l.entries.is_empty() {
+            entries
+        } else {
+            let mut html = find_box(
+                "matching-entries-find",
+                "matching-entries-search",
+                "find_entries",
+                "Search ledger entries",
+                &self.entry_find,
+            )?;
+            html.push(&entries);
+            html
+        };
 
         let mut rows = vec![];
         for m in &l.matches {

@@ -35,6 +35,7 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
 fn columns() -> Vec<BuiltinColumn> {
     [
         ("name", "Name"),
+        ("unmatched", "Unmatched"),
         ("currency", "Currency"),
         ("ledger", "Ledger account"),
         ("charges", "Bank charges to"),
@@ -66,6 +67,31 @@ enum Dialog {
         reason: String,
         errors: Vec<FieldError>,
     },
+}
+
+fn unmatched_count(id: i64, count: i64) -> Result<Html> {
+    if count == 0 {
+        return Ok(Html::text("0"));
+    }
+    let href = format!("{ACCOUNT}/{id}/matching");
+    let text = count.to_string();
+    let link = format!("bank-account-{id}-unmatched");
+    render(CountLink {
+        id: &link,
+        href: &href,
+        text: &text,
+    })
+}
+
+#[derive(Template)]
+#[template(
+    source = r#"<a id="{{ id }}" href="{{ href }}" class="tabular-nums text-link hover:underline">{{ text }}</a>"#,
+    ext = "html"
+)]
+struct CountLink<'a> {
+    id: &'a str,
+    href: &'a str,
+    text: &'a str,
 }
 
 pub(super) struct Index {
@@ -125,7 +151,13 @@ impl Index {
         }
     }
 
-    fn row(&self, a: &BankAccount, chart: Option<&[Account]>, manage: bool) -> Result<FlexRow> {
+    fn row(
+        &self,
+        a: &BankAccount,
+        chart: Option<&[Account]>,
+        manage: bool,
+        unmatched: i64,
+    ) -> Result<FlexRow> {
         let key = a.id.to_string();
         let href = format!("{ACCOUNT}/{}", a.id);
         let link = render(bilibi_ui::RecordLink {
@@ -164,6 +196,8 @@ impl Index {
         let mut row = FlexRow::new(key.clone())
             .cell("name", Cell::text(&a.name))
             .slot("name", link)
+            .cell("unmatched", Cell::text(unmatched.to_string()))
+            .slot("unmatched", unmatched_count(a.id, unmatched)?)
             .cell("currency", Cell::text(&a.currency_code))
             .slot(
                 "currency",
@@ -270,9 +304,28 @@ impl Index {
                 return view.render().map_err(|_| Error::Internal);
             }
         };
+        let unmatched = self
+            .pages
+            .reconciliation
+            .unmatched_statement_counts(db, scope, company)
+            .await
+            .map(|counts| {
+                counts
+                    .into_iter()
+                    .map(|count| (count.bank_account_id, count.count))
+                    .collect::<HashMap<_, _>>()
+            })
+            .unwrap_or_default();
         let rows = accounts
             .iter()
-            .map(|a| self.row(a, chart.as_deref(), manage))
+            .map(|a| {
+                self.row(
+                    a,
+                    chart.as_deref(),
+                    manage,
+                    unmatched.get(&a.id).copied().unwrap_or(0),
+                )
+            })
             .collect::<Result<Vec<_>>>()?;
         let mut empty = EmptyState::missing(
             "No bank accounts yet",

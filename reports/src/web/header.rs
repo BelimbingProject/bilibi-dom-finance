@@ -157,7 +157,12 @@ pub(super) fn live_warning() -> Result<Html> {
     })
 }
 
-pub(super) fn refusal(error: &ReportsError, activity: bool, comparative: bool) -> Result<Html> {
+pub(super) fn refusal(
+    error: &ReportsError,
+    activity: bool,
+    comparative: bool,
+    open_book: Option<&str>,
+) -> Result<Html> {
     let reasons = match error {
         ReportsError::Ledger(LedgerError::Invalid(fields)) if comparative => fields
             .iter()
@@ -168,13 +173,24 @@ pub(super) fn refusal(error: &ReportsError, activity: bool, comparative: bool) -
     };
     let state = match error {
         ReportsError::Unauthorized => EmptyState::forbidden("view the ledger"),
+        ReportsError::BookNotOpen => {
+            let state = EmptyState::missing(
+                "The ledger is not open",
+                "Reports read the company's book, which has not been opened yet.",
+            );
+            match open_book {
+                Some(href) => state.action(render(Button {
+                    id: "report-open-book",
+                    href,
+                    body: Html::text("Open the book"),
+                    ..Button::default()
+                })?),
+                None => state,
+            }
+        }
         _ if activity => EmptyState::missing(
             "Account not found",
             "This company's chart has no such account, or the link's options are not valid.",
-        ),
-        ReportsError::BookNotOpen => EmptyState::missing(
-            "The ledger is not open",
-            "Reports read the company's book, which has not been opened yet.",
         ),
         _ if !reasons.is_empty() => {
             EmptyState::missing("These figures cannot be shown", &reasons)

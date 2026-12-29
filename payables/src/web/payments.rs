@@ -14,7 +14,9 @@ use crate::{
 };
 use askama::Template;
 use bilibi_database::{Error, Result};
-use bilibi_finance_ledger::{dates, Account, AccountName, MinorUnits, Money};
+use bilibi_finance_ledger::{
+    dates, Account, AccountName, MinorUnits, Money, RecordAction, RecordActions,
+};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
@@ -74,6 +76,10 @@ pub(super) struct Payments {
     request_columns: ListColumns,
     batch_columns: ListColumns,
     requests: Vec<PaymentRequest>,
+    /// Submitted requests this person prepared, while someone else must approve.
+    waiting: HashSet<i64>,
+    /// Submitted requests the ledger would let this person approve.
+    approvable: HashSet<i64>,
     payments: HashMap<i64, Payment>,
     batch_links: BTreeMap<i64, PaymentBatchLink>,
     batches: Vec<PaymentBatchSummary>,
@@ -147,6 +153,8 @@ impl Payments {
             batch_columns: ListColumns::mount("payables-payment-batches-table", batch_columns)
                 .map_err(|_| Error::Internal)?,
             requests: Vec::new(),
+            waiting: HashSet::new(),
+            approvable: HashSet::new(),
             payments: HashMap::new(),
             batch_links: BTreeMap::new(),
             batches: Vec::new(),
@@ -235,6 +243,8 @@ impl Payments {
         self.can_submit = self.pages.allowed(db, scope, SUBMIT_PAYMENTS).await?;
         self.can_batch = self.pages.allowed(db, scope, POST_PAYMENTS).await?;
         self.requests.clear();
+        self.waiting.clear();
+        self.approvable.clear();
         self.payments.clear();
         self.batch_links.clear();
         self.batches.clear();
@@ -325,6 +335,25 @@ impl Payments {
         self.total = page.total.max(0) as u64;
         self.list.page = page.page.max(1) as u64;
         self.requests = page.requests;
+        for request in &self.requests {
+            if request.status != "submitted" {
+                continue;
+            }
+            match self
+                .pages
+                .payables
+                .payment_awaits_someone_else(db, scope, company, request.id)
+                .await
+            {
+                Ok(true) => {
+                    self.waiting.insert(request.id);
+                }
+                Ok(false) => {
+                    self.approvable.insert(request.id);
+                }
+                Err(_) => {}
+            }
+        }
         let request_ids: Vec<i64> = self.requests.iter().map(|r| r.id).collect();
         self.batch_links = self
             .pages
@@ -580,6 +609,9 @@ impl Payments {
                 None => Html::text("—"),
             };
             let mut status = f::request_status(&r.status)?;
+            if self.waiting.contains(&r.id) {
+                status.push(&Html::text(" · Waiting for someone else"));
+            }
             if r.needs_paid_review {
                 status.push(&Html::text(" · Needs bank check"));
             } else if r.bank_review_resolved {
@@ -618,9 +650,21 @@ impl Payments {
                     },
                 )
                 .slot("batch", batch_slot);
+            if r.status == "submitted" && self.can_batch && self.approvable.contains(&r.id) {
+                // The payment page still approves. The row only opens it.
+                row.actions = RecordActions::row(
+                    &format!("payables-payment-{}-actions", r.id),
+                    &format!("Request #{} to {}", r.request_number, r.party_name),
+                    vec![RecordAction::next(
+                        "Approve and pay",
+                        format!("{PAYMENTS}/{}", r.id),
+                    )],
+                )?;
+            }
             rows.push(row);
         }
 
+        let show_actions = rows.iter().any(|row| !row.actions.is_empty());
         let mut table = FlexTable::new(
             "payables-payments-table",
             self.request_columns.flex_columns(),
@@ -628,6 +672,7 @@ impl Payments {
         )
         .phone_columns(&["party", "number", "amount", "status"]);
         table.event = "payments_grid";
+        table.actions = show_actions;
         table.caption = "Payments";
         table.framed = false;
         table.zoom = self.request_columns.zoom;

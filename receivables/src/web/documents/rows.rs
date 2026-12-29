@@ -45,6 +45,10 @@ impl Documents {
                 format!("{here}/pdf"),
             ));
         }
+        if d.status == "draft" && self.can_issue {
+            // Issue confirms on the invoice page. The row only opens that page.
+            items.push(RecordAction::next("Issue", here.clone()));
+        }
         if d.status == "draft" && self.can_add {
             items.push(RecordAction::here(
                 "trash",

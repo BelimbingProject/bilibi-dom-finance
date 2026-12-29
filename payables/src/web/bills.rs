@@ -44,8 +44,16 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
                 "status".into(),
                 Filter::one_of(
                     &[
-                        "", "draft", "approved", "held", "unpaid", "overdue", "paid", "posted",
+                        "",
+                        "draft",
+                        "approved",
+                        "held",
+                        "unpaid",
+                        "overdue",
+                        "paid",
+                        "posted",
                         "voided",
+                        "not_posted",
                     ],
                     "",
                 ),
@@ -306,6 +314,7 @@ impl Bills {
                         ("Paid", "paid"),
                         ("Posted", "posted"),
                         ("Voided", "voided"),
+                        ("Not posted yet", "not_posted"),
                     ]
                     .map(|(l, v)| Choice::new(l, v))
                     .to_vec(),
@@ -496,9 +505,8 @@ struct View {
 }
 
 impl Bills {
-    /// Awaiting payment, overdue and what is not posted yet above the list;
-    /// the first two link to the list narrowed to them. Nothing while there
-    /// are no bills.
+    /// Awaiting payment, overdue and what is not posted yet above the list.
+    /// Each opens the list narrowed to it. Nothing while there are no bills.
     fn strips(&self) -> Result<Html> {
         let Some(s) = self.summary.as_ref().filter(|s| {
             s.not_posted.count > 0 || s.awaiting_payment.count > 0 || s.overdue.count > 0
@@ -534,7 +542,7 @@ impl Bills {
                     title: "Not posted yet",
                     detail: count(&s.not_posted),
                     amount: amount(&s.not_posted),
-                    href: String::new(),
+                    href: format!("{INDEX}?status=not_posted"),
                 },
             ],
         )
@@ -545,6 +553,10 @@ impl Bills {
     fn row_actions(&self, d: &DocumentPageRow) -> Result<Html> {
         let here = format!("{INDEX}/{}", d.id);
         let mut items = Vec::new();
+        if d.status == "draft" && self.can_approve {
+            // Approve posts from the bill page. The row only opens that page.
+            items.push(RecordAction::next("Approve", here.clone()));
+        }
         if d.document_type == "bill"
             && d.status == "posted"
             && self.can_pay

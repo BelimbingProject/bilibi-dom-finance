@@ -108,6 +108,8 @@ struct State {
     /// The company an account-entries drill shows when it is not the session's
     /// current company: named, and its entries do not open.
     cross_company: Option<String>,
+    /// The company whose book this page reads, for the open-book link.
+    book_company: Option<i64>,
     flash: Option<(StatusKind, String)>,
 }
 
@@ -189,6 +191,7 @@ impl State {
             comparatives: None,
             consolidated: None,
             cross_company: None,
+            book_company: Some(company),
             flash: None,
         };
         state.canonicalize();
@@ -283,6 +286,7 @@ impl State {
         self.displayed_fingerprint = None;
         let mut loaded_fingerprint = None;
         let company = company(scope)?;
+        self.book_company = Some(company);
         let through = self.pinned();
         let reports = self.pages.reports.clone();
         if !self.activity && self.view() == "comparatives" {
@@ -302,6 +306,9 @@ impl State {
         } else {
             None
         };
+        if let Some(target) = activity_company {
+            self.book_company = Some(target);
+        }
         self.cross_company = match activity_company {
             Some(target) if Some(target) != scope.current_company().map(|c| c.get()) => Some(
                 self.pages
@@ -640,7 +647,23 @@ impl State {
             if !explained {
                 let comparative =
                     !self.activity && matches!(self.view(), "comparatives" | "consolidated");
-                after.push(header::refusal(error, self.activity, comparative)?);
+                let next = if self.activity {
+                    match self.account_id {
+                        Some(id) => format!("/finance/reports/accounts/{id}"),
+                        None => "/finance/reports".to_owned(),
+                    }
+                } else {
+                    "/finance/reports".to_owned()
+                };
+                let open_book = self
+                    .book_company
+                    .map(|id| format!("/finance/ledger/books/{id}?next={next}"));
+                after.push(header::refusal(
+                    error,
+                    self.activity,
+                    comparative,
+                    open_book.as_deref(),
+                )?);
             }
         }
         if let Some(Ok(report)) = &self.loaded {

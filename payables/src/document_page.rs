@@ -87,7 +87,7 @@ pub(crate) fn query_from_json(v: &serde_json::Value) -> Result<DocumentPageQuery
 pub(crate) fn page_schema_props() -> serde_json::Value {
     serde_json::json!({
         "source":{"type":"string","enum":["ordinary","opening"]},
-        "status":{"type":"string","enum":["draft","approved","held","posted","unpaid","overdue","paid","voided"],"description":"unpaid: posted bills still owed, overdue ones included. overdue: unpaid and due before as_of. paid: posted bills with nothing owed."},
+        "status":{"type":"string","enum":["draft","approved","held","posted","unpaid","overdue","paid","voided","not_posted"],"description":"unpaid: posted bills still owed, overdue ones included. overdue: unpaid and due before as_of. paid: posted bills with nothing owed. not_posted: draft, approved or held bills."},
         "as_of":{"type":"string","format":"date","description":"The day overdue is counted against: today where the company is. Defaults to that day."},
         "document_type":{"type":"string","enum":["bill","debit_note","opening_credit"]},
         "search":{"type":"string","maxLength":255},
@@ -123,8 +123,10 @@ impl Payables {
             .as_deref()
             .is_some_and(|k| !matches!(k, "bill" | "debit_note" | "opening_credit"))
             || q.status.as_deref().is_some_and(|k| {
-                !matches!(k, "draft" | "approved" | "held" | "posted" | "voided")
-                    && !MONEY.contains(&k)
+                !matches!(
+                    k,
+                    "draft" | "approved" | "held" | "posted" | "voided" | "not_posted"
+                ) && !MONEY.contains(&k)
             })
             || q.source
                 .as_deref()
@@ -147,7 +149,7 @@ impl Payables {
         let day = as_of.to_string();
         // Bilimbi page_documents: literal substring search in the party's
         // snapshot and own number, then clamp before reading the last page.
-        let filter = format!(" FROM finance_payables_documents d WHERE d.tenant_id=$1 AND d.company_id=$2 AND ($3::text IS NULL OR d.document_type=$3) AND ($4::text IS NULL OR ($4 IN ('unpaid','overdue','paid') AND d.document_type='bill' AND d.status='posted' AND NOT {REPLACED} AND CASE $4 WHEN 'paid' THEN {OWED}<=0 WHEN 'overdue' THEN {OWED}>0 AND d.due_date<$7::text::date ELSE {OWED}>0 END) OR ($4 NOT IN ('unpaid','overdue','paid') AND d.status=$4)) AND (strpos(lower(d.party_code),lower($5))>0 OR strpos(lower(d.party_name),lower($5))>0 OR strpos(lower(COALESCE(d.party_document_number,'')),lower($5))>0) AND ($6::text IS NULL OR EXISTS (SELECT 1 FROM finance_payables_opening_items i WHERE i.tenant_id=$1 AND i.company_id=$2 AND i.document_id=d.id)=($6='opening'))");
+        let filter = format!(" FROM finance_payables_documents d WHERE d.tenant_id=$1 AND d.company_id=$2 AND ($3::text IS NULL OR d.document_type=$3) AND ($4::text IS NULL OR ($4='not_posted' AND d.document_type='bill' AND d.status IN ('draft','approved','held')) OR ($4 IN ('unpaid','overdue','paid') AND d.document_type='bill' AND d.status='posted' AND NOT {REPLACED} AND CASE $4 WHEN 'paid' THEN {OWED}<=0 WHEN 'overdue' THEN {OWED}>0 AND d.due_date<$7::text::date ELSE {OWED}>0 END) OR ($4 NOT IN ('unpaid','overdue','paid','not_posted') AND d.status=$4)) AND (strpos(lower(d.party_code),lower($5))>0 OR strpos(lower(d.party_name),lower($5))>0 OR strpos(lower(COALESCE(d.party_document_number,'')),lower($5))>0) AND ($6::text IS NULL OR EXISTS (SELECT 1 FROM finance_payables_opening_items i WHERE i.tenant_id=$1 AND i.company_id=$2 AND i.document_id=d.id)=($6='opening'))");
         let total: i64 = c
             .query_opt(
                 &format!("SELECT count(*){filter}"),
