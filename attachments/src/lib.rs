@@ -121,6 +121,7 @@ inventory::submit! {
             Service { id: SERVICE, factory: |services| {
                 let catalog = Catalog::discover(&bilibi_module_registry::discover()?)?;
                 let attachments = Arc::new(Attachments {
+                    ledger: services.get(bilibi_finance_ledger::SERVICE)?,
                     mutations: services.get("base/database.mutations")?,
                     artifacts: services.get("base/artifacts.store")?,
                     queue: services.get("base/queue.store")?,
@@ -590,6 +591,7 @@ impl Sources {
 
 /// The facade, resolved from the registry as [`SERVICE`].
 pub struct Attachments {
+    pub(crate) ledger: Arc<bilibi_finance_ledger::Ledger>,
     pub(crate) mutations: Arc<MutationBoundary>,
     pub(crate) artifacts: Arc<Artifacts>,
     pub(crate) queue: Arc<Queue>,

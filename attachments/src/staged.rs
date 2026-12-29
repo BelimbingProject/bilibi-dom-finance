@@ -250,7 +250,9 @@ impl Attachments {
             }
             check_caps(&**client, scope.tenant(), scope.user(), byte_size).await?;
             let years = self.retention_years(&**client, scope, company_id).await?;
-            let year_end = retention::financial_year_end(document_date);
+            let year_end = self
+                .financial_year_end(&**client, scope, company_id, document_date)
+                .await?;
             (years, retention::until(year_end, years))
         };
 
@@ -566,7 +568,9 @@ impl Attachments {
             .retention_years(tx.sql(), scope, company_id)
             .await?
             .max(db_years);
-        let year_end = retention::financial_year_end(document.date);
+        let year_end = self
+            .financial_year_end(tx.sql(), scope, company_id, document.date)
+            .await?;
         let until = retention::until(year_end, years).max(db_until);
         let reason = format!(
             "{}: kept {years} years after the financial year ending {year_end}",

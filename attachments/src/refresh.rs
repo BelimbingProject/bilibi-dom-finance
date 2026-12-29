@@ -183,7 +183,11 @@ impl Attachments {
         )
         .await?;
         let years = self.retention_years(tx.sql(), scope, company_id).await?;
-        let until = retention::until(retention::financial_year_end(document.date), years);
+        let until = retention::until(
+            self.financial_year_end(tx.sql(), scope, company_id, document.date)
+                .await?,
+            years,
+        );
         if !attachments.iter().any(|a| until > a.retain_until) {
             return Ok(Refresh::None);
         }
