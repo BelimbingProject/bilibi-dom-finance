@@ -104,16 +104,25 @@ async fn note_capacity(
     bill: Option<i64>,
     as_of: Date,
     amount: Money,
-) -> Result<serde_json::Value> {
+    foreign: Option<(Decimal, MinorUnits)>,
+) -> Result<(serde_json::Value, Option<Money>)> {
     let Some(bill) = bill else {
-        return Ok(serde_json::Value::Null);
+        return Ok((serde_json::Value::Null, None));
     };
     crate::opening::settlement_date(c, tenant, company, bill, as_of, "document_date").await?;
-    let lowest = balances::lowest(c, tenant, company, bill, as_of).await?;
+    let (lowest, carrying) = crate::settlements::lowest(c, tenant, company, bill, as_of).await?;
     if amount > lowest {
         return Err(PayablesError::ExceedsOutstanding);
     }
-    Ok(json!({"bill_id":bill,"as_of":as_of.to_string(),"lowest_outstanding":lowest}))
+    let relieved = foreign
+        .map(|(rate, units)| {
+            currency::cleared_functional(amount, lowest, carrying, rate, units, "total")
+        })
+        .transpose()?;
+    Ok((
+        json!({"bill_id":bill,"as_of":as_of.to_string(),"lowest_outstanding":lowest,"functional_relief":relieved}),
+        relieved,
+    ))
 }
 /// The draft bill a corrected draft replaces.
 pub(super) async fn replaceable(
@@ -518,22 +527,35 @@ impl Payables {
             taxes.push(json!({"tenant_id":tenant,"company_id":company,"line_number":line_number,"tax_code_id":id,"tax_code":code.code,"rate":document_tax::rate(&billed, id, code.rate),"account_id":code.account_id,"taxable_amount":base,"tax_amount":amount,"functional_taxable_amount":func_base,"functional_tax_amount":func_tax,"tariff_code":group.tariff_code}));
         }
         let total = checked(net + tax_total, txn_units, "total", true)?;
+        let (mut capacity, relief) = note_capacity(
+            c,
+            tenant,
+            company,
+            bill,
+            input.document_date,
+            total,
+            currency_spec
+                .is_foreign
+                .then_some((exchange_rate, book.minor_units)),
+        )
+        .await?;
         let (functional_total_net, functional_total_tax, functional_total) =
             if currency_spec.is_foreign {
-                let f_total = currency::convert_to_functional(
-                    total.amount(),
-                    exchange_rate,
-                    book.minor_units,
-                    "total",
-                )?;
+                let f_total = match relief {
+                    Some(amount) => amount,
+                    None => currency::convert_to_functional(
+                        total.amount(),
+                        exchange_rate,
+                        book.minor_units,
+                        "total",
+                    )?,
+                };
                 let f_tax = checked(functional_tax_total, book.minor_units, "tax_lines", false)?;
                 let f_net = checked(f_total - f_tax, book.minor_units, "total_net", true)?;
                 (f_net, f_tax, f_total)
             } else {
                 (net, tax_total, total)
             };
-        let mut capacity =
-            note_capacity(c, tenant, company, bill, input.document_date, total).await?;
         if bill.is_some() {
             capacity["order_line_quantities"] = json!(quantity_capacity);
         }
@@ -839,16 +861,25 @@ impl Payables {
         d: Document,
     ) -> Result<PreparedPosting> {
         let id = d.id;
-        let mut capacity = note_capacity(
+        let book = self.ledger.get_book_on(c, s, company).await?;
+        let (mut capacity, relief) = note_capacity(
             c,
             s.tenant(),
             company,
             d.corrects_document_id,
             d.document_date,
             d.total,
+            (d.currency_code != book.currency_code).then_some((d.exchange_rate, book.minor_units)),
         )
         .await?;
-        let book = self.ledger.get_book_on(c, s, company).await?;
+        // A payment or another note may have changed the closing amount
+        // since this immutable draft was recorded.
+        if relief.is_some_and(|amount| amount != d.functional_total) {
+            return Err(invalid(
+                "total",
+                "Void this debit note and record it again with the updated bill balance.",
+            ));
+        }
         let mut matched = None;
         if d.document_type == "bill" && d.lines.iter().any(|l| l.order_line_id.is_some()) {
             let settings = store::settings(c, s.tenant(), company)

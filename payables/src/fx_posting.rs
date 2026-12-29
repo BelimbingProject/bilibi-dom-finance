@@ -114,9 +114,9 @@ pub(crate) fn document_entry_lines(
     }
 
     // Absorb any minor-unit rounding residual between sum(line conversions)
-    // and convert(document total) with one book-currency line on the largest
+    // and the carrying amount with one book-currency line on the largest
     // expense account so every foreign line matches Money::convert exactly.
-    let diff = ap_func - sum_side;
+    let diff = d.functional_total - sum_side;
     if !diff.is_zero() {
         let (adj_account, adj_tags) = largest_expense
             .map(|(_, id, tags)| (id, tags))
@@ -140,6 +140,18 @@ pub(crate) fn document_entry_lines(
     } else {
         NewLine::foreign_debit(payable_account_id, ccy, rate, d.total.amount(), ap_func)
     });
+
+    // Keep the foreign line at the bill rate and clear the exact book
+    // balance with a book-only line, as for the expense side above.
+    let adjustment = d.functional_total - ap_func;
+    if !is_bill && !adjustment.is_zero() {
+        let line = if adjustment.is_positive() {
+            NewLine::debit(payable_account_id, adjustment)
+        } else {
+            NewLine::credit(payable_account_id, adjustment.abs())
+        };
+        lines.push(line.described("Currency conversion rounding"));
+    }
 
     Ok(lines)
 }
