@@ -443,7 +443,73 @@ pub(crate) async fn run(
         .figures
         .expect("figures");
     assert_eq!(amounts(&before, "11b"), (Some(d("1060")), Some(d("106"))));
-    let finalised = sst.finalise_return(db, &manager, COMPANY, id).await?;
+    // Hold the company lock until the finaliser is queued behind this posting.
+    // Neither account affects a tax box, but the snapshot must include the entry.
+    let ledger = services.get::<bilibi_finance_ledger::Ledger>(bilibi_finance_ledger::SERVICE)?;
+    let book = ledger.get_book(db, &admin, COMPANY).await?;
+    let client = db.get_mut().await?;
+    let mut tx = ledger
+        .write(
+            client,
+            &admin,
+            COMPANY,
+            &[bilibi_finance_ledger::POST_ENTRIES],
+            "finance.walkthrough.sst_posting",
+        )
+        .await?;
+    // Identify the competing connection directly. pg_stat_activity can keep
+    // the same snapshot throughout the posting transaction.
+    let mut work = pool.open();
+    let (send_pid, receive_pid) = tokio::sync::oneshot::channel();
+    let finaliser = {
+        let sst = sst.clone();
+        let manager = manager.clone();
+        tokio::spawn(async move {
+            let pid: i32 = work
+                .get()
+                .await
+                .expect("finaliser connection")
+                .query_one("SELECT pg_backend_pid()", &[])
+                .await
+                .expect("finaliser session")
+                .get(0);
+            send_pid.send(pid).expect("posting transaction is waiting");
+            sst.finalise_return(&mut work, &manager, COMPANY, id).await
+        })
+    };
+    let pid = receive_pid.await?;
+    tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        while !tx
+            .sql()
+            .query_one("SELECT pg_backend_pid()=ANY(pg_blocking_pids($1))", &[&pid])
+            .await?
+            .get::<_, bool>(0)
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        Ok::<_, tokio_postgres::Error>(())
+    })
+    .await??;
+    let amount = bilibi_finance_ledger::Money::parse("1", book.minor_units)?;
+    let posting = ledger
+        .post_entry_in(
+            &mut tx,
+            &admin,
+            COMPANY,
+            &bilibi_finance_ledger::NewEntry {
+                entry_date: jan,
+                description: "Cash sale before finalising".into(),
+                reference: None,
+                lines: vec![
+                    bilibi_finance_ledger::NewLine::debit(f.bank_account, amount),
+                    bilibi_finance_ledger::NewLine::credit(f.income_account, amount),
+                ],
+            },
+            &Default::default(),
+        )
+        .await?;
+    tx.commit().await?;
+    let finalised = finaliser.await??;
     let event = finalised
         .events
         .iter()
@@ -463,6 +529,7 @@ pub(crate) async fn run(
             Some("MYR")
         )
     );
+    assert_eq!(event.through_entry_number, Some(posting.entry_number));
     assert_eq!(event.recorded_by_user_id, manager.user());
     println!(
         "return {} finalised as version 1: tax payable {}, read through entry {:?}, mapping {:?}, adjustment {:?}",
