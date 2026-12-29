@@ -52,6 +52,9 @@ fn journal(e: &Entry) -> Value {
 }
 
 impl bilibi_agent_api::ReadHandler for Options {
+    fn describes_write(&self) -> Option<&'static str> {
+        Some(KEY)
+    }
     fn owner(&self) -> &'static str {
         MODULE
     }
