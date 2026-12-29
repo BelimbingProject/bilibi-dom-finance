@@ -17,7 +17,7 @@ use serde_json::Value;
 
 #[derive(Template)]
 #[template(
-    source = r#"<div class="mt-4 flex flex-wrap items-end gap-3">{{ period|safe }}<form id="elimination-filter" data-event="filter" data-change class="ui-compact-controls min-w-0 flex-1 max-w-xs">{{ counterpart|safe }}</form></div>"#,
+    source = r#"<div class="flex flex-wrap items-end gap-3">{{ period }}<form id="elimination-filter" data-event="filter" data-change class="ui-compact-controls min-w-0 flex-1 max-w-xs">{{ counterpart }}</form></div>"#,
     ext = "html"
 )]
 struct EntryFilters {

@@ -27,14 +27,15 @@ pub(super) struct MonthFilter {
 
 impl MonthFilter {
     pub(super) fn new(id: &str, query: &HashMap<String, String>) -> Self {
+        // company-day: a placeholder; sync sets the company or tenant clock.
+        let today = jiff::Timestamp::now()
+            .to_zoned(jiff::tz::TimeZone::UTC)
+            .date();
         let clock = Clock {
             timezone: "Etc/UTC".into(),
-            // company-day: a placeholder; sync sets the company or tenant clock.
-            today: jiff::Timestamp::now()
-                .to_zoned(jiff::tz::TimeZone::UTC)
-                .date(),
+            today,
         };
-        let applied = widen(read_period(query, clock.today));
+        let applied = widen(read_period(query, today));
         Self {
             filter: PeriodFilter::new(id, applied, &clock),
             clock,
@@ -51,16 +52,19 @@ impl MonthFilter {
         let zone = bilibi_datetime::company_zone(&**client, scope, company).await?;
         let today = jiff::Timestamp::now().to_zoned(zone.clone()).date();
         let clock = Clock {
-            timezone: zone.iana_name().unwrap_or("Etc/UTC").to_owned(),
+            timezone: zone
+                .iana_name()
+                .unwrap_or(bilibi_datetime::DEFAULT_TIMEZONE)
+                .to_owned(),
             today,
         };
         if !self.clock_set {
-            self.applied = widen(read_period(&self.query, clock.today));
+            self.applied = widen(read_period(&self.query, today));
             self.clock_set = true;
         } else if !self.filter.is_open() && self.applied.preset != Preset::Custom {
             self.applied = widen(Period::parse(
                 |key| (key == "period").then(|| self.applied.preset.as_str().to_owned()),
-                clock.today,
+                today,
             ));
         }
         self.clock = clock;
@@ -70,6 +74,7 @@ impl MonthFilter {
 
     pub(super) fn on_params(&mut self, query: &HashMap<String, String>) {
         self.query.clone_from(query);
+        // company-day: self.clock holds the company or tenant day set by sync().
         self.applied = widen(read_period(&self.query, self.clock.today));
         self.filter.set(self.applied, &self.clock);
     }

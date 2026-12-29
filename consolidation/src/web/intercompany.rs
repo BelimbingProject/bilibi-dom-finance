@@ -4,7 +4,6 @@
 //! the shared operation contract and offers a CSV download of the same table.
 use super::{render, Pages};
 use crate::{ConsolidationError, MANAGE};
-use askama::Template;
 use bilibi_database::Error;
 use bilibi_module_registry::contributions::{
     Access, CompanyScope, Download, Method, Route, DOWNLOADS, ROUTES,
@@ -19,12 +18,6 @@ use bilibi_ui::{
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
-
-#[derive(Template)]
-#[template(source = r#"<div class="mt-4">{{ filter|safe }}</div>"#, ext = "html")]
-struct PeriodRow {
-    filter: Html,
-}
 
 const CHECK: &str = "finance.consolidation.intercompany.check";
 
@@ -298,9 +291,7 @@ impl Screen {
     }
 
     fn filter_form(&self) -> Result<Html, Error> {
-        render(PeriodRow {
-            filter: render(self.months.filter.clone())?,
-        })
+        render(self.months.filter.clone())
     }
 
     fn summary_card(&self, check: &Value) -> Result<Html, Error> {
