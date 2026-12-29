@@ -369,7 +369,7 @@ impl Document {
             } else {
                 d.due_date.as_deref().unwrap_or("")
             },
-            "From the customer's payment terms",
+            "From the payment terms",
         )?);
         if d.kind == "invoice"
             && self.draft()

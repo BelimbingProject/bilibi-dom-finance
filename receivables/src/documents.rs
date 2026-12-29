@@ -348,11 +348,6 @@ impl Receivables {
         v::text(&mut data, "description", false, 500)?;
         v::date(&mut data, "issue_date")?;
         v::date(&mut data, "due_date")?;
-        if let (Some(issue), Some(due)) = (data["issue_date"].as_str(), data["due_date"].as_str()) {
-            if due < issue {
-                return Err(invalid("due_date", "cannot be before the issue date"));
-            }
-        }
         let series = store::find(client, SERIES, tenant, company, data["series_id"].as_i64())
             .await?
             .ok_or_else(|| invalid("series_id", "is not a series of this company"))?;
@@ -558,22 +553,24 @@ impl Receivables {
             } else {
                 (None, None)
             };
+        crate::payment_terms::follow_issue_date(
+            client,
+            tenant,
+            company,
+            &mut data,
+            old.as_ref(),
+            attrs,
+            &customer,
+        )
+        .await?;
+        if let (Some(issue), Some(due)) = (data["issue_date"].as_str(), data["due_date"].as_str()) {
+            if due < issue {
+                return Err(invalid("due_date", "cannot be before the issue date"));
+            }
+        }
         let issue_date_parsed = data["issue_date"]
             .as_str()
             .and_then(|d| d.parse::<jiff::civil::Date>().ok());
-        if let Some(issue) = issue_date_parsed {
-            if attrs.get("issue_date").is_some()
-                && data["due_date"].is_null()
-                && attrs.get("due_date").is_none()
-            {
-                data["due_date"] = json!(
-                    crate::payment_terms::source_due_date(
-                        client, tenant, company, &data, &customer, issue,
-                    )
-                    .await?
-                );
-            }
-        }
         let resolved_rate = self
             .resolve_draft_rate(
                 client,
