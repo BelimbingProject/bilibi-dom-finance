@@ -654,7 +654,7 @@ impl Payments {
                 "Change the filters to see more payments.",
             )
         } else {
-            EmptyState::missing("No payments yet", "Pay a supplier's posted bills.")
+            EmptyState::missing("No payments yet", "Pay posted bills for a supplier.")
         };
         if !filtered && self.can_submit {
             empty.action = render(CreateButton {
@@ -820,7 +820,7 @@ impl Payments {
 
 #[derive(Template)]
 #[template(
-    source = r#"{% import "components.html" as ui %}{% call ui::page(id="payables-payments") %}{% call ui::header(subtitle="Supplier payment requests and bank payment batch runs.", title_actions=title_actions, actions=actions) %}Payments{% endcall %}{{ content|safe }}{{ modal|safe }}{% endcall %}"#,
+    source = r#"{% import "components.html" as ui %}{% call ui::page(id="payables-payments") %}{% call ui::header(title_actions=title_actions, actions=actions) %}Payments{% endcall %}{{ content|safe }}{{ modal|safe }}{% endcall %}"#,
     ext = "html"
 )]
 struct View {

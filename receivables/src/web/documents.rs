@@ -564,7 +564,10 @@ impl Documents {
         let unfiltered =
             self.list.search.is_empty() && self.list.filters.values().all(String::is_empty);
         let mut empty = if unfiltered {
-            EmptyState::missing("No invoices yet", "It stays a draft until you issue it.")
+            EmptyState::missing(
+                "No invoices yet",
+                "A new invoice stays a draft until you issue it.",
+            )
         } else {
             EmptyState::missing(
                 "No invoices match",
@@ -774,7 +777,7 @@ impl LiveState<Scope, Error> for Documents {
                         opening.update(&mut r).await?;
                         if opening.completed {
                             self.opening = None;
-                            self.flash.set(StatusKind::Success, "The opening invoices were reconciled. Open an invoice below to read its source evidence.");
+                            self.flash.set(StatusKind::Success, "The opening invoices were reconciled. Open an invoice below to read the source evidence.");
                             self.list.search.clear();
                             self.list.apply_filters(&HashMap::from([
                                 ("source".into(), "opening".into()),

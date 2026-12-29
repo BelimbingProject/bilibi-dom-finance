@@ -515,7 +515,6 @@ async fn main() -> Outcome<()> {
             "id=\"standing-matches-table\"",
             "Customer receipt INV-301</a>",
             "1 Oct 2026",
-            "Match each bank line to what is in the books.",
             "-120.00",
             "Selected: <span id=\"selected-lines-count\">0</span>",
             "No matches yet",

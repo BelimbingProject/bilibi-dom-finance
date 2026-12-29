@@ -1178,7 +1178,7 @@ impl Years {
             Ok(_) => {
                 let label = &choice.label;
                 let text = choice.say(if choice.kind == Kind::ReopenYear {
-                    format!("The fiscal year {label} is reopened. Its last month is open again.")
+                    format!("The fiscal year {label} is reopened. The last month is open again.")
                 } else {
                     format!("{label} is open again.")
                 });

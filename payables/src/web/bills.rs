@@ -250,7 +250,7 @@ impl Bills {
         if self.success || self.flash.is_some() {
             let mut flash = bilibi_ui::NO_FLASH;
             if self.success {
-                flash.success = "The opening bills were reconciled. Open a bill below to read its source evidence.";
+                flash.success = "The opening bills were reconciled. Open a bill below to read the source evidence.";
             }
             if let Some((kind, text)) = &self.flash {
                 match kind {
