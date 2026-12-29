@@ -5,6 +5,8 @@
 //! to ready and asserts what the dialog says at each step, for a person who
 //! can fix it, one who can read the books but not fix them, and one who cannot
 //! read them at all.
+#[path = "payables-bill-setup/fill.rs"]
+mod fill;
 use bilibi_authz::grants::{Direct, Grants};
 use bilibi_database::{Db, Error};
 use bilibi_finance_ledger::{AccountType, Ledger, Money, NewAccount, NewBook};
@@ -79,6 +81,8 @@ async fn main() -> Outcome<()> {
     let app = bilibi_web::App::new(&pool, &origin)?;
     let services = &app.services;
     bilibi_finance_walkthrough_fixture::without_step_up(services)?;
+    let modules = bilibi_module_registry::discover()?;
+    bilibi_database::seeds::run(db, &modules, services.catalog()?, services).await?;
     install_platform(db).await?;
     install_staff(db).await?;
     let grants = services.get::<Grants>("base/authz.grants")?;
@@ -481,5 +485,11 @@ async fn main() -> Outcome<()> {
         "suppliers can be billed yet: each is inactive or linked to an unavailable company or contact.",
     );
     println!("PASS: when only one step is left, the checklist says so");
+    if std::env::var_os("BILIBI_ATTACHMENTS_DEMO_ROOT").is_some() {
+        payables
+            .update_vendor(db, &manager, COMPANY, vendor_id, &vendor_input(true))
+            .await?;
+        fill::run(db, services, &manager, &viewer, &admin, expense).await?;
+    }
     Ok(())
 }
