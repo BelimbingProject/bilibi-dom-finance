@@ -14,6 +14,8 @@
 //!   refused on both delivery invoicing and return credit notes; an explicit
 //!   missing 0% `tax_code: "MISSING"` is also refused rather than silently dropped.
 //! - An order billed over three deliveries: their invoices add up to the order.
+#[path = "receivables_order_events/counter.rs"]
+mod counter;
 use bilibi_agent_api::Registry;
 use bilibi_authz::{grants::Grants, SystemScope};
 use bilibi_base::events::{Event, Subscriber, SUBSCRIBERS};
@@ -1854,6 +1856,7 @@ async fn main() -> Outcome<()> {
         assert_eq!(issued.due_date.as_deref(), Some(expected));
     }
 
+    counter::run(db, services, &manager, &sys, v2_order_payload).await?;
     println!("PASS Commerce v1 and v2 order/delivery/return/invoice_requested events ingested, drafted, issued, and tax-inclusive totals matched to the cent");
     Ok(())
 }

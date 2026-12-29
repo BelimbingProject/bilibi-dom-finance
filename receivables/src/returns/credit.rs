@@ -183,25 +183,35 @@ impl Receivables {
         }
 
         let invoice_id = credited_doc["id"].as_i64().ok_or(Error::Internal)?;
-        let counter_invoice = if client
-            .query_opt(
-                "SELECT 1 FROM finance_receivables_counter_sales
-             WHERE tenant_id=$1 AND company_id=$2 AND order_id=$3
-               AND (invoice_id IS NULL OR invoice_id=$4)",
-                &[&tenant, &company, &ret.order_id, &invoice_id],
-            )
-            .await?
-            .is_some()
+        let counter_invoice = if crate::counter::undo_return(
+            client,
+            tenant,
+            company,
+            ret.order_id,
+            ret.return_id,
+            invoice_id,
+        )
+        .await?
         {
             let invoice = documents::read(client, tenant, company, invoice_id).await?;
             crate::commerce_invoice::verify_lines(
                 &json!(lines),
                 &invoice,
                 crate::commerce_invoice::LineOrder::Unordered,
-            )
-            .is_ok()
-            .then_some(invoice)
+            )?;
+            Some(invoice)
         } else {
+            // Commerce publishes the return and Undo under different subjects.
+            // Its generated reference can defer automatic drafting, never
+            // authorize a reversal. Retry remains available for an ordinary return.
+            if scope.principal() == Some(PRINCIPAL)
+                && row["facts"]["reference"] == format!("Undo counter sale #{}", ret.order_number)
+            {
+                return Err(invalid(
+                    "sales_return_id",
+                    "Wait for the counter sale reversal or retry if this is an ordinary return.",
+                ));
+            }
             None
         };
         let codes = store::list(client, store::TAX, tenant, company).await?;

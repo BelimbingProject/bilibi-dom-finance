@@ -260,14 +260,6 @@ impl Receivables {
         };
         posting_account(&chart, control, AccountType::Asset, !credit)
             .map_err(|p| invalid("lines", format!("receivable account {p}")))?;
-        for line in &draft.lines {
-            posting_account(&chart, line.account_id, AccountType::Income, true)
-                .map_err(|p| invalid("lines", format!("line {} account {p}", line.line_number)))?;
-        }
-        for line in &draft.tax_lines {
-            posting_account(&chart, line.account_id, AccountType::Liability, true)
-                .map_err(|p| invalid("lines", format!("tax code {} account {p}", line.tax_code)))?;
-        }
         if !credit && draft.due_date.is_none() {
             let due = crate::payment_terms::source_due_date(
                 client,
@@ -311,6 +303,40 @@ impl Receivables {
             )
             .await?;
         let rate = posting_rate.exchange_rate;
+        let mut settlement_account_ids = if credit { vec![control] } else { vec![] };
+        let mut undo = false;
+        if let (Some(returned), Some(invoice)) = (&draft.sales_return, &credited) {
+            if crate::counter::undo_return(
+                client,
+                tenant,
+                company,
+                returned.order_id,
+                returned.return_id,
+                invoice.id,
+            )
+            .await?
+            {
+                crate::counter::verify_credit(&draft, invoice)?;
+                if invoice.exchange_rate != Some(rate) {
+                    return Err(invalid(
+                        "exchange_rate",
+                        "Use the original invoice’s exchange rate.",
+                    ));
+                }
+                // Only an exact Undo can settle retired revenue and tax accounts.
+                settlement_account_ids.extend(invoice.lines.iter().map(|line| line.account_id));
+                settlement_account_ids.extend(invoice.tax_lines.iter().map(|line| line.account_id));
+                undo = true;
+            }
+        }
+        for line in &draft.lines {
+            posting_account(&chart, line.account_id, AccountType::Income, !undo)
+                .map_err(|p| invalid("lines", format!("line {} account {p}", line.line_number)))?;
+        }
+        for line in &draft.tax_lines {
+            posting_account(&chart, line.account_id, AccountType::Liability, !undo)
+                .map_err(|p| invalid("lines", format!("tax code {} account {p}", line.tax_code)))?;
+        }
         let is_book = draft.currency_code == book.currency_code;
 
         let mut tax_updates = Vec::new();
@@ -492,7 +518,7 @@ impl Receivables {
         };
         let options = PostOptions {
             owner: Some(owner("document", id)),
-            settlement_account_ids: if credit { vec![control] } else { vec![] },
+            settlement_account_ids,
             allow_withdrawn_currencies: true,
         };
         // Warn on a missing code, never on a deliberate zero-rate code.
