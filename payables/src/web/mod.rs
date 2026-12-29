@@ -30,7 +30,7 @@ use bilibi_agent_api::{
     Error as ContractError,
 };
 use bilibi_database::{Db, Error, Result};
-use bilibi_datetime::{Clock, DisplayContext, DisplayPolicy};
+use bilibi_datetime::{DisplayContext, DisplayPolicy};
 use bilibi_finance_ledger::Ledger;
 use bilibi_locale::Locales;
 use bilibi_module_registry::{
@@ -265,8 +265,8 @@ impl Pages {
 
     /// The company's calendar day, for a date a form starts from.
     async fn today(&self, db: &bilibi_database::Db, scope: &Scope) -> Result<jiff::civil::Date> {
-        let display = self.display(db, scope).await?;
-        Ok(Clock::resolve(&display, None, jiff::Timestamp::now()).today)
+        let client = db.get().await?;
+        bilibi_datetime::company_today(&**client, scope, scope.current_company()).await
     }
 
     /// One of these pages' write events, as the contract it declared.
