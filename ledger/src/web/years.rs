@@ -157,7 +157,7 @@ enum Pick {
 /// A line under the years of several companies.
 #[derive(askama::Template)]
 #[template(
-    source = r#"<p id="ledger-years-note" class="mt-4 text-xs text-ink-muted">{{ body|safe }}</p>"#,
+    source = r#"<p id="ledger-years-note" class="mt-4 text-xs text-ink-muted">{{ body }}</p>"#,
     ext = "html"
 )]
 struct Note {

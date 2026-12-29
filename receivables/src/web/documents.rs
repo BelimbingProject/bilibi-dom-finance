@@ -407,8 +407,8 @@ impl Documents {
             content.push(&render(bilibi_ui::Alert {
                 id: "receivables-invoices-drop-notice",
                 kind: StatusKind::Warning,
-                class: "mb-4",
                 body: text,
+                ..bilibi_ui::Alert::default()
             })?);
         }
         content.push(&self.strips()?);

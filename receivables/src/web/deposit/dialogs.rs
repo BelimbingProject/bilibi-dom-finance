@@ -100,8 +100,8 @@ impl Deposit {
             fields.push(&render(Alert {
                 kind: StatusKind::Warning,
                 id: "deposit-allocate-settings-link",
-                class: "mb-3",
                 body: text,
+                ..Alert::default()
             })?);
         }
         fields.push(&render(

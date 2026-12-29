@@ -137,8 +137,8 @@ impl Payments {
             body.push(&render(Alert {
                 kind: StatusKind::Warning,
                 id: "receivables-receipt-settings-link",
-                class: "mb-3",
                 body: text,
+                ..Alert::default()
             })?);
         }
         let customers: Vec<Choice> = self
@@ -159,8 +159,8 @@ impl Payments {
             body.push(&render(Alert {
                 kind: StatusKind::Warning,
                 id: "receivables-receipt-no-series",
-                class: "mb-3",
                 body: text,
+                ..Alert::default()
             })?);
         }
         let deposits: Vec<Choice> = self
