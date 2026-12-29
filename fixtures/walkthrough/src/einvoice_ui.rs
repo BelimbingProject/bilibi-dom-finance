@@ -584,6 +584,10 @@ pub async fn run(
         Some(validation_url),
     )?;
     check_long_pdf(&file.bytes, false, (595.28, 841.89))?;
+    assert_eq!(
+        printed_field(&pdf_text(&file.bytes)?, "Issued at"),
+        bilibi_datetime::utc_in("en", d.document.issued_at)
+    );
     publish_malay_letter(db, services, &admin).await?;
     let malay = facade.generate_pdf(db, &manager, 1, ids[0]).await?;
     assert_ne!(malay.artifact_id, path["artifact_id"]);
@@ -595,6 +599,10 @@ pub async fn run(
         Some(validation_url),
     )?;
     check_long_pdf(&translated.bytes, true, (612.0, 792.0))?;
+    assert_eq!(
+        printed_field(&pdf_text(&translated.bytes)?, "Masa dikeluarkan"),
+        bilibi_datetime::utc_in("ms", d.document.issued_at)
+    );
     assert!(downloads
         .0
         .serve(DownloadRequest {

@@ -1,6 +1,5 @@
 use crate::myinvois::TAX_PLACES;
 use crate::{documents::DocumentView, Authority, Einvoice, EinvoiceError, PartySnapshot, Result};
-use bilibi_finance_ledger::dates;
 use bilibi_templates::{CompiledPrint, PrintFacts, PrintValue};
 use rust_decimal::Decimal;
 
@@ -214,7 +213,7 @@ pub(super) fn document(
     let rows: Vec<PrintFacts<'_>> = rows.iter().map(|row| row.as_slice()).collect();
 
     let document_type = kind(&document.document_type, malay);
-    let issued_at = dates::display_utc(document.issued_at);
+    let issued_at = compiled.utc(document.issued_at);
     let supplier = party(&document.supplier, malay);
     let buyer = party(&document.buyer, malay);
     let mut facts = vec![
@@ -265,16 +264,21 @@ pub(super) fn document(
         .into_iter()
         .flatten(),
     );
+    // A period date is stored as text; one that is not a date prints as it is.
+    let period_date = |text: &str| {
+        text.parse()
+            .map_or_else(|_| text.to_owned(), |day| compiled.date(day))
+    };
     let billing_start = document
         .details
         .billing_period_start
         .as_deref()
-        .map(dates::display_text);
+        .map(period_date);
     let billing_end = document
         .details
         .billing_period_end
         .as_deref()
-        .map(dates::display_text);
+        .map(period_date);
     let billing = joined(
         [
             billing_start.as_deref(),
@@ -284,7 +288,7 @@ pub(super) fn document(
         .into_iter()
         .flatten(),
     );
-    let published = view.validated_at.map(dates::display_utc);
+    let published = view.validated_at.map(|at| compiled.utc(at));
     let exchange = crate::currency::format_rate(currency, document.exchange_rate);
     for (id, value) in [
         ("uuid", view.document_uuid.as_deref()),

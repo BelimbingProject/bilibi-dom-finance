@@ -99,7 +99,7 @@ pub(crate) static CONTRACT: PrintContract = PrintContract {
             "issued",
             "Issued at",
             "Masa dikeluarkan",
-            "2026-10-15T04:30:00Z"
+            "15 Oct 2026, 04:30 UTC"
         ),
         text!("status", "Document status", "Status dokumen", "Valid"),
         optional(text!(
@@ -112,7 +112,7 @@ pub(crate) static CONTRACT: PrintContract = PrintContract {
             "validated",
             "Validated at",
             "Masa disahkan",
-            "2026-10-15T04:41:02Z"
+            "15 Oct 2026, 04:41 UTC"
         )),
         optional(text!(
             "original",
