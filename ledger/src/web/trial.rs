@@ -90,7 +90,11 @@ impl Trial {
             body.push(&no_company("ledger-trial-no-company")?);
         } else {
             match self.pages.book(db, scope).await? {
-                Err(refused) => body.push(&unavailable("ledger-trial-refused", "the trial balance", &refused)?),
+                Err(refused) => body.push(&unavailable(
+                    "ledger-trial-refused",
+                    "the trial balance",
+                    &refused,
+                )?),
                 Ok(state) if state.book.is_none() => {
                     let company = Pages::company(scope).unwrap_or(0);
                     let href = format!(
@@ -133,7 +137,10 @@ impl Trial {
                                 self.pin = Some(trial.through_entry_number);
                                 self.as_of = Some(trial.as_of.clone());
                                 query.insert("as_of".to_owned(), trial.as_of.clone());
-                                query.insert("pin".to_owned(), trial.through_entry_number.to_string());
+                                query.insert(
+                                    "pin".to_owned(),
+                                    trial.through_entry_number.to_string(),
+                                );
                                 self.dims.write_query(&mut query);
                                 shown = trial.rows.len();
                                 title_actions = Self::status_badge(&trial)?;
@@ -142,18 +149,30 @@ impl Trial {
                             }
                             None => {
                                 body.push(&self.as_of_control(&as_of)?);
-                                body.push(&unavailable("ledger-trial-refused", "the trial balance", &Read::Failed)?);
+                                body.push(&unavailable(
+                                    "ledger-trial-refused",
+                                    "the trial balance",
+                                    &Read::Failed,
+                                )?);
                             }
                         },
                         Read::Refused(text) => {
                             // A date the ledger will not read (a mistyped day).
                             self.pin = None;
                             body.push(&self.as_of_control(&as_of)?);
-                            body.push(&unavailable("ledger-trial-refused", "the trial balance", &Read::Refused(text))?);
+                            body.push(&unavailable(
+                                "ledger-trial-refused",
+                                "the trial balance",
+                                &Read::Refused(text),
+                            )?);
                         }
                         other => {
                             body.push(&self.as_of_control(&as_of)?);
-                            body.push(&unavailable("ledger-trial-refused", "the trial balance", &other)?);
+                            body.push(&unavailable(
+                                "ledger-trial-refused",
+                                "the trial balance",
+                                &other,
+                            )?);
                         }
                     }
                 }
