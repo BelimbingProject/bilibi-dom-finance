@@ -402,7 +402,6 @@ impl BillForm {
             invoice_file: self.uploads.as_ref().map(|uploads| {
                 uploads
                     .input(INVOICE_FILE, "payables-record-file")
-                    .label("Supplier invoice")
                     .hint("Choose a PDF or photo up to 8 MiB.")
                     .wrapper_class("mb-0")
             }),

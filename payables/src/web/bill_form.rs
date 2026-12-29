@@ -21,8 +21,9 @@ use bilibi_database::{Error, Result};
 use bilibi_finance_ledger::{MinorUnits, Money};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    error_sentence, params, AddMore, Alert, Button, ButtonVariant, Choice, Combobox, ErrorSummary,
-    Fact, Facts, Field, Html, InputKind, Modal, ModalWidth, StatusKind, UploadSpec, Uploads,
+    error_sentence, params, AddMore, Alert, BesideUpload, Button, ButtonVariant, Choice, Combobox,
+    ErrorSummary, Fact, Facts, Field, Html, InputKind, Modal, ModalWidth, StatusKind, UploadSpec,
+    Uploads,
 };
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
@@ -1041,6 +1042,15 @@ impl BillForm {
     /// The dialog: the form, or why nothing can be recorded, always with a
     /// way out (Cancel, and Escape through the dialog's cancel event).
     pub(super) fn dialog(&self) -> Result<Html> {
+        let preview = self
+            .uploads
+            .as_ref()
+            .and_then(|uploads| uploads.preview(INVOICE_FILE, "payables-record-preview"));
+        let width = if preview.is_some() {
+            ModalWidth::Document
+        } else {
+            ModalWidth::Wide
+        };
         let title = if self.note {
             "New debit note - draft"
         } else if self.source.is_some() {
@@ -1059,7 +1069,11 @@ impl BillForm {
             None => {
                 let mut body = setup::heads_up("payables-record-heads-up", &self.soon)?;
                 body.push(&Html::raw(self.body()?));
-                body
+                render(BesideUpload {
+                    id: "payables-record-beside",
+                    preview,
+                    body,
+                })?
             }
         };
         render(Modal {
@@ -1067,7 +1081,7 @@ impl BillForm {
             title,
             description: "Saving a draft does not post it to the books.",
             cancel_event: "cancel_record",
-            width: ModalWidth::Wide,
+            width,
             body,
             ..Modal::default()
         })
