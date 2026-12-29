@@ -79,6 +79,7 @@ pub(super) struct Bills {
     opening: Option<Opening>,
     /// The New bill / debit note / correction dialog while it is open.
     record: Option<Box<BillForm>>,
+    fill_wake: tokio::sync::broadcast::Sender<bilibi_ui::page::Change>,
     /// What an address asked the dialog to open on (`?record=bill`,
     /// `?correct=<draft>`, `?debit_note=<bill>`), opened once the list loads.
     requested: Option<(bool, HashMap<String, String>)>,
@@ -137,6 +138,7 @@ impl Bills {
             documents: vec![],
             opening: None,
             record: None,
+            fill_wake: tokio::sync::broadcast::channel(1).0,
             requested: requested(query),
             open_opening: query.get("opening").map(String::as_str) == Some("1"),
             can_open: false,
@@ -642,6 +644,12 @@ fn requested(query: &HashMap<String, String>) -> Option<(bool, HashMap<String, S
 }
 
 impl LiveState<Scope, Error> for Bills {
+    fn subscriptions(&mut self) -> Vec<bilibi_ui::page::Subscription> {
+        vec![bilibi_ui::page::Subscription {
+            receiver: self.fill_wake.subscribe(),
+        }]
+    }
+
     fn uploads(&mut self) -> Option<&mut bilibi_ui::Uploads> {
         self.record.as_mut()?.uploads.as_mut()
     }
@@ -655,6 +663,18 @@ impl LiveState<Scope, Error> for Bills {
                         .await?;
                 } else if kind == "cancel_record" {
                     self.record = None;
+                } else if matches!(kind, "fill_file" | "undo_fill") {
+                    if let Some(record) = self.record.as_mut() {
+                        if kind == "fill_file" {
+                            record.begin_fill(
+                                r.scope,
+                                value["key"].as_str(),
+                                self.fill_wake.clone(),
+                            );
+                        } else {
+                            record.undo_fill(r.db, r.scope).await;
+                        }
+                    }
                 } else if matches!(kind, "edit" | "add_line" | "remove_line" | "save") {
                     let Some(record) = self.record.as_mut() else {
                         return Err(Error::Invalid);
@@ -743,7 +763,12 @@ impl LiveState<Scope, Error> for Bills {
                 }
             }
             let reload = match r.input {
-                LiveInput::Refresh => true,
+                LiveInput::Refresh => {
+                    if let Some(record) = self.record.as_mut() {
+                        record.refresh_fill(r.db, r.scope).await;
+                    }
+                    true
+                }
                 LiveInput::Params(values) => {
                     self.list =
                         ListState::parse(values, SPEC.clone()).map_err(|_| Error::Internal)?;
@@ -773,7 +798,7 @@ impl LiveState<Scope, Error> for Bills {
                     },
                     Some(
                         "open_opening" | "close_opening" | "clear-flash" | "show_record"
-                        | "cancel_record",
+                        | "cancel_record" | "fill_file" | "undo_fill",
                     ) => false,
                     _ => return Err(Error::Invalid),
                 },

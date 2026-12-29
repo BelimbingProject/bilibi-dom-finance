@@ -76,6 +76,8 @@ const SETUP: &str = "/finance/payables/setup";
 
 #[derive(Clone)]
 pub(crate) struct Pages {
+    media: Arc<bilibi_media::Media>,
+    background: Arc<bilibi_database::Background>,
     pub records: Arc<bilibi_records::Records>,
     pub parties: Arc<bilibi_tenancy::PartyProofs>,
     pub payables: Arc<Payables>,

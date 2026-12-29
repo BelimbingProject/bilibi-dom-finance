@@ -11,7 +11,7 @@ impl BillForm {
         let field = |key: &str, element: &str, label: &str, value: &str| {
             Field::in_form(PREFIX, key)
                 .id(format!("payables-record-{element}"))
-                .label(label)
+                .label(self.fill.label(key, label))
                 .value(value)
                 .errors(self.errors_for(&format!("payables-record-{element}")))
         };
@@ -20,7 +20,7 @@ impl BillForm {
         } else {
             Some(
                 Combobox::new("payables-record-vendor", format!("{PREFIX}[vendor]"))
-                    .label("Supplier")
+                    .label(self.fill.label("vendor", "Supplier"))
                     .aria_label("Supplier")
                     .attrs(bilibi_ui::Attrs {
                         required: true,
@@ -90,7 +90,7 @@ impl BillForm {
         } else {
             Some(
                 Combobox::new("payables-record-currency", format!("{PREFIX}[currency]"))
-                    .label("Currency")
+                    .label(self.fill.label("currency", "Currency"))
                     .aria_label("Currency")
                     .value(doc_currency)
                     .options(fx::currency_choices(&self.currencies))
@@ -399,6 +399,27 @@ impl BillForm {
             told,
             order_picker: self.order_picker().map(render).transpose()?,
             replaces,
+            fill: self.fill.view()?,
+            before: if self.uploads.is_some() {
+                [
+                    ("number", &d.number),
+                    ("date", &d.date),
+                    ("due", &d.due),
+                    ("vendor", &d.vendor),
+                    ("currency", &d.currency),
+                    ("exchange_rate", &d.exchange_rate),
+                ]
+                .into_iter()
+                .map(|(key, value)| {
+                    Field::in_form(PREFIX, &format!("{key}_before"))
+                        .kind(InputKind::Hidden)
+                        .attr("data-filled-value", "")
+                        .value(value)
+                })
+                .collect()
+            } else {
+                vec![]
+            },
             invoice_file: self.uploads.as_ref().map(|uploads| {
                 uploads
                     .input(INVOICE_FILE, "payables-record-file")
@@ -449,6 +470,8 @@ struct LineView {
 #[derive(Template)]
 #[template(path = "bill_form.html")]
 struct View<'a> {
+    fill: Option<fill::FillView>,
+    before: Vec<Field>,
     invoice_file: Option<bilibi_ui::FileInput<'a>>,
     summary: Option<Html>,
     notice: Option<Html>,
