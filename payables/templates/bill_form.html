@@ -5,14 +5,14 @@
 {% if let Some(notice) = notice %}{{ notice|safe }}{% endif %}
 {% if let Some(told) = told %}{{ told|safe }}{% endif %}
 {% if let Some(text) = replaces %}<p id="payables-record-replaces" class="mb-3 text-sm text-ink-muted">{{ text }}</p>{% endif %}
-<form id="payables-record-form" data-event="edit" data-change data-preserve-newer-draft data-submit-event="save" class="mt-4 space-y-3">
+<form id="payables-record-form" data-event="edit" data-change{% if invoice_file.is_some() %} data-preserve-newer-draft{% endif %} data-submit-event="save" class="mt-4 space-y-3">
 {% if let Some(file) = invoice_file %}
 {% call form::section(labelledby="payables-record-file-heading", heading="Supplier invoice") %}{% call form::file_input(input=file) %}{% endcall %}
 {% for field in before %}{% call form::input(field=field) %}{% endcall %}{% endfor %}
 {% if let Some(fill) = fill %}
 <div id="payables-file-suggestions" class="mt-3 space-y-2 text-sm" aria-live="polite">
 {% if let Some(button) = fill.action %}{{ button|safe }}{% endif %}
-{% if fill.disclosure %}<p class="text-ink-muted">Sends the invoice text to the named provider. Use one invoice with up to 5 pages of selectable text.</p>{% endif %}
+{% if let Some(disclosure) = fill.disclosure %}<p class="break-words text-ink-muted">{{ disclosure }}</p>{% endif %}
 {% if let Some(message) = fill.message %}<p>{{ message }}</p>{% endif %}
 {% if let Some(total) = fill.total %}<p class="font-semibold">{{ total }}</p>{% endif %}
 </div>

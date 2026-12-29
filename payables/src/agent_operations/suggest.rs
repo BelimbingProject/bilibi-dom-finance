@@ -172,6 +172,12 @@ struct Printed {
 // Decode the printed value ourselves. A model-normalised ISO date would
 // hide whether the source was an ambiguous 03/04.
 fn date_on_invoice(value: &str) -> Option<Date> {
+    if !value
+        .split(|c: char| !c.is_ascii_digit())
+        .any(|part| part.len() == 4)
+    {
+        return None;
+    }
     for pattern in [
         "%Y-%m-%d",
         "%Y/%m/%d",

@@ -14,6 +14,7 @@ const UNCLEAR: &str =
 
 #[derive(Default)]
 pub(super) struct Fill {
+    pub(super) owner: Option<(i64, i64, i64)>,
     file: Option<u64>,
     recipient: Option<(String, String)>,
     waiting: Option<oneshot::Receiver<Answer>>,
@@ -27,6 +28,10 @@ pub(super) struct Fill {
 impl Fill {
     fn key(&self) -> Option<String> {
         Some(format!("{}-{}", self.file?, self.recipient.as_ref()?.1))
+    }
+
+    pub(super) fn owner(scope: &Scope) -> Option<(i64, i64, i64)> {
+        Some((scope.tenant(), scope.user(), company(scope)?))
     }
 
     pub(super) fn label(&self, key: &str, label: &str) -> String {
@@ -58,6 +63,7 @@ impl Fill {
                 button_type: "button",
                 event: "fill_file",
                 data_key: &key,
+                class: "max-w-full break-all",
                 disabled: busy,
                 aria_busy: busy,
                 body: Html::text(&label),
@@ -71,9 +77,13 @@ impl Fill {
         }
         Ok(Some(FillView {
             action,
-            disclosure: self.original.is_empty()
-                && self.waiting.is_none()
-                && self.recipient.is_some(),
+            disclosure: self
+                .recipient
+                .as_ref()
+                .filter(|_| self.original.is_empty() && self.waiting.is_none())
+                .map(|(name, _)| {
+                    format!("Sends text from one invoice of up to 5 pages to {name}.")
+                }),
             message: self.message.clone(),
             total: self.total.clone(),
         }))
@@ -120,12 +130,16 @@ impl Fill {
 
 pub(super) struct FillView {
     pub action: Option<Html>,
-    pub disclosure: bool,
+    pub disclosure: Option<String>,
     pub message: Option<String>,
     pub total: Option<String>,
 }
 
 impl BillForm {
+    pub(in crate::web) fn belongs_to(&self, scope: &Scope) -> bool {
+        self.fill.owner.is_none() || self.fill.owner == Fill::owner(scope)
+    }
+
     fn ready_pdf(&self) -> Option<&bilibi_ui::UploadEntry> {
         let entry = self.uploads.as_ref()?.entries(INVOICE_FILE).next()?;
         (entry.done()
@@ -315,7 +329,7 @@ impl BillForm {
         if changes.is_empty() {
             message.push("No fields were changed.");
         } else {
-            message.push("Check the fields marked From file.");
+            message.push("Check the fields marked “From file”.");
         }
         self.fill.message = Some(message.join(" "));
         self.apply_fields(db, scope, changes).await;
@@ -352,7 +366,14 @@ impl BillForm {
         }
         let (currency, date) = self.read(&event);
         if changes.contains_key("due") {
-            self.draft.filled_due.clear();
+            // Restoring a terms-based date also restores its automatic updates.
+            self.draft.filled_due = if !self.fill.original.contains_key("due")
+                && self.terms_due().as_ref() == Some(&self.draft.due)
+            {
+                self.draft.due.clone()
+            } else {
+                String::new()
+            };
         }
         if currency || date {
             self.refresh_spot_rate(db, scope, currency).await;

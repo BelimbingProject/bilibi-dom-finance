@@ -656,6 +656,13 @@ impl LiveState<Scope, Error> for Bills {
 
     fn update<'a>(&'a mut self, mut r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
+            if self
+                .record
+                .as_ref()
+                .is_some_and(|form| !form.belongs_to(r.scope))
+            {
+                self.record = None;
+            }
             if let LiveInput::Event(value) = r.input {
                 let kind = value["type"].as_str().unwrap_or("");
                 if kind == "show_record" {

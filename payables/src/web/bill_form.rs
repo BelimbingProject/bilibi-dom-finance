@@ -343,6 +343,7 @@ impl BillForm {
                 .holds(db, scope, bilibi_finance_attachments::CREATE)
                 .await?
         {
+            self.fill.owner = fill::Fill::owner(scope);
             self.uploads = Some(Uploads::new([UploadSpec::new(
                 INVOICE_FILE,
                 bilibi_agent_api::INLINE_FILE_BYTES as u64,

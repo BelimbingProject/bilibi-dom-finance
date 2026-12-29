@@ -290,6 +290,30 @@ pub(super) async fn run(
         "PASS: replacement discards late results, damaged file and timeout leave the form usable"
     );
 
+    // A caller with its own text uses the same registered read. A stale
+    // destination may never send the document to a newly selected provider.
+    let destination = contracts.read(db, scope, KEY, &json!({})).await?;
+    let source =
+        "North Paper (setup-party) Invoice 00034 Date 03/04/2026 Due 2026-04-14 Total USD 108.00";
+    let sent = calls.load(Ordering::SeqCst);
+    let stale = contracts
+        .read(db, scope, KEY, &json!({"text":source,"revision":"old"}))
+        .await?;
+    assert_eq!(stale["result"]["status"], "unavailable");
+    assert_eq!(calls.load(Ordering::SeqCst), sent);
+    let read = contracts
+        .read(
+            db,
+            scope,
+            KEY,
+            &json!({"text":source,"revision":destination["result"]["revision"]}),
+        )
+        .await?;
+    assert_eq!(read["result"]["number"], "00034");
+    assert!(read["result"]["date"].is_null());
+    assert_eq!(calls.load(Ordering::SeqCst), sent + 1);
+    println!("PASS: a text-only caller must address the current provider");
+
     let mut other = open(db, &pages, scope).await?;
     let mut wake = other.subscriptions().pop().unwrap().receiver;
     let bills = &mut *other;
