@@ -310,15 +310,11 @@ pub(super) async fn run(
         .get()
         .await?
         .query_one(
-            "SELECT file_name,sha256 FROM finance_attachments WHERE file_name='paper.pdf'",
-            &[],
+            "SELECT sha256=encode(sha256($1),'hex') FROM finance_attachments WHERE file_name='paper.pdf'",
+            &[&file],
         )
         .await?;
-    use sha2::Digest;
-    assert_eq!(
-        row.get::<_, String>(1),
-        format!("{:x}", sha2::Sha256::digest(&file))
-    );
+    assert!(row.get::<_, bool>(0));
     println!("PASS: Save draft alone kept one bill with the original file, no posting");
 
     let other_id = bilibi_finance_walkthrough_fixture::vendors::vendor(
