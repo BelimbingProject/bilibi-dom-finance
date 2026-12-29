@@ -12,7 +12,7 @@ use bilibi_ui::{Button, ButtonVariant, Field, Form, Html, InputKind, ModalWidth}
 use std::collections::HashMap;
 
 impl Deposit {
-    fn eligible_invoices<'a>(&'a self, p: &Record) -> Vec<&'a Document> {
+    pub(super) fn eligible_invoices<'a>(&'a self, p: &Record) -> Vec<&'a Document> {
         let mut open: Vec<&Document> = self
             .documents
             .iter()
@@ -28,13 +28,14 @@ impl Deposit {
     }
 
     pub(super) fn allocate_dialog(&self, p: &Record, draft: &AllocDraft) -> Result<Html> {
-        let open = self.eligible_invoices(p);
+        let mut open = self.eligible_invoices(p);
+        open.sort_by_key(|invoice| !draft.amounts.contains_key(&invoice.id));
         let txn_fig = f::Figures::for_currency(&p.currency_code, p.currency_minor_units);
         let mut labels = vec![
             (
                 "allocation_date".to_owned(),
                 "receivables-allocate-allocation_date".to_owned(),
-                "Allocation date".to_owned(),
+                "Date applied".to_owned(),
             ),
             (
                 "reference".to_owned(),
@@ -85,11 +86,11 @@ impl Deposit {
         fields.push(&render(
             Field::in_form("alloc", "allocation_date")
                 .id("receivables-allocate-allocation_date")
-                .label("Allocation date")
+                .label("Date applied")
                 .kind(InputKind::Date)
                 .required()
                 .value(&draft.allocation_date)
-                .errors(draft.errors.under("allocation_date", "Allocation date")),
+                .errors(draft.errors.under("allocation_date", "Date applied")),
         )?);
         fields.push(&render(
             Field::in_form("alloc", "reference")
@@ -108,7 +109,7 @@ impl Deposit {
 
         if open.is_empty() {
             fields.push(&Html::text(&format!(
-                "This customer has no open {} invoices to allocate this deposit to.",
+                "This customer has no open invoices in {}.",
                 p.currency_code
             )));
         } else {
@@ -116,10 +117,11 @@ impl Deposit {
                 let inv_ref = reference(inv);
                 let owed = inv.outstanding.unwrap_or_default();
                 let label = format!(
-                    "{} · due {} · owes {}",
+                    "{} · due {} · owed {} {}",
                     inv_ref,
                     bilibi_finance_ledger::dates::display_text(f::optional(&inv.due_date)),
                     txn_fig.money(owed),
+                    p.currency_code,
                 );
                 let mut inv_errors = Vec::new();
                 for (idx, &doc_id) in draft.doc_ids.iter().enumerate() {
@@ -170,8 +172,8 @@ impl Deposit {
                 id: "deposit-allocate-submit",
                 button_type: "submit",
                 variant: ButtonVariant::Primary,
-                working: "Allocating…",
-                body: Html::text("Allocate deposit"),
+                working: "Applying…",
+                body: Html::text("Apply deposit"),
                 ..Button::default()
             })?);
             f::actions(btns)?
@@ -186,9 +188,9 @@ impl Deposit {
         })?;
         f::modal(
             "deposit-allocate-modal",
-            &format!("Allocate {}", p.prepayment_reference),
+            &format!("Apply {}", p.prepayment_reference),
             &format!(
-                "Remaining unallocated: {}. Enter the amount to apply to one or more {} invoices.",
+                "{} {} left to apply.",
                 txn_fig.money(p.remaining_amount),
                 p.currency_code
             ),

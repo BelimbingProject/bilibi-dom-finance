@@ -681,7 +681,15 @@ impl ReadHandler for Read {
                         let ids: Vec<i64> = report.customers.iter().map(|c| c.customer_id).collect();
                         let rows = client.query("SELECT DISTINCT ON (customer_id) customer_id,status FROM finance_receivables_mail WHERE tenant_id=$1 AND company_id=$2 AND customer_id=ANY($3) ORDER BY customer_id,id DESC", &[&tenant,&company,&ids]).await?;
                         let statuses: BTreeMap<i64, String> = rows.into_iter().map(|row| (row.get(0),row.get(1))).collect();
+                        // Deposits are liabilities. Keep them beside the aged balances,
+                        // at the same cut-off, without changing any control total.
+                        let deposits = service.open_prepayment_summary_on(client,scope,company,None,None,Some((as_of,report.through_entry_number))).await?;
+                        let mut held = BTreeMap::new();
+                        for deposit in deposits.parties {
+                            *held.entry(deposit.customer_id).or_insert(rust_decimal::Decimal::ZERO) += deposit.functional_remaining_amount.amount();
+                        }
                         let mut value = json!(report);
+                        value["deposits_held"] = json!(held);
                         if let Some(customers) = value["customers"].as_array_mut() {
                             for customer in customers { if let Some(status) = customer["customer_id"].as_i64().and_then(|id| statuses.get(&id)) { customer["statement_status"] = json!(status); } }
                         }
@@ -697,7 +705,7 @@ impl ReadHandler for Read {
                         json!({"customer_ids":service.customers_by_contact(client, scope, company, search).await?})
                     }
                     Self::Document => {
-                        if pinned_document {
+                        let mut result = if pinned_document {
                             let document = id(input,"document_id")?;
                             service.document_at_on(client.transaction().ok_or(bilibi_database::Error::Internal)?, scope, company, document, input).await?
                         } else {
@@ -708,7 +716,9 @@ impl ReadHandler for Read {
                             let mut result = json!(document);
                             result["mail_status"] = client.query_opt("SELECT status FROM finance_receivables_mail WHERE tenant_id=$1 AND company_id=$2 AND document_id=$3 ORDER BY id DESC LIMIT 1", &[&tenant, &company, &document.id]).await?.map_or(Value::Null, |r| json!(r.get::<_, String>(0)));
                             result
-                        }
+                        };
+                        result["prepayment_allocations"] = crate::prepayments::operations::applied(client,scope,company,id(input,"document_id")?,&result["balance_pins"]).await?;
+                        result
                     },
                     Self::Payments => {
                         let found = service.page_payments_on(client, scope, company, &PaymentQuery {

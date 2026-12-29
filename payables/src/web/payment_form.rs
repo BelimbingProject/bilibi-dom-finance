@@ -49,6 +49,7 @@ pub(super) struct PaymentForm {
     submitted: bool,
     notice: Option<String>,
     owed: Vec<AgedParty>,
+    advances: super::advances::Available,
     accounts: Vec<Account>,
     units: Option<MinorUnits>,
     units_map: super::fx::UnitsMap,
@@ -69,6 +70,7 @@ impl PaymentForm {
             submitted: false,
             notice: None,
             owed: vec![],
+            advances: Default::default(),
             accounts: vec![],
             units: None,
             units_map: super::fx::UnitsMap::new(),
@@ -215,6 +217,12 @@ impl PaymentForm {
         if starting {
             self.prefill_seen();
         }
+        self.advances = match self.party().and_then(|p| p.vendor_id) {
+            Some(vendor) => {
+                super::advances::Available::load(&self.pages, db, scope, vendor, None).await?
+            }
+            None => Default::default(),
+        };
         self.sync_spot_rate(db, scope).await;
         Ok(())
     }
@@ -677,6 +685,7 @@ impl PaymentForm {
                             true,
                         )
                     ),
+                    advances: self.advances.for_bill(doc.id, &doc.currency_code)?,
                     amount: Field::in_form(PREFIX, &format!("amount_{}", doc.id))
                         .id(element.clone())
                         .label("Amount to pay")
@@ -951,6 +960,7 @@ struct Row {
     due: String,
     overdue: Option<String>,
     owed: String,
+    advances: Html,
     amount: Field,
 }
 

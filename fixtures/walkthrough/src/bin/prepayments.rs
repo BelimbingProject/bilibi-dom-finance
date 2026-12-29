@@ -1544,8 +1544,111 @@ async fn main() -> Outcome<()> {
     );
 
     // -------------------------------------------------------------------------
-    // 5. Server-side UI render smoke check for all 6 pages
+    // 5. Deposits held, application history and the two routes to apply them
     // -------------------------------------------------------------------------
+    let ar_pages = "finance/receivables.pages";
+    let ap_pages = "finance/payables.pages";
+    let record = |id: i64| HashMap::from([("id".into(), id.to_string())]);
+    for (key, document) in [
+        ("finance.receivables.document.get", rev_inv.id),
+        ("finance.payables.document.get", rev_bill.id),
+    ] {
+        for (day, reversed) in [("2026-03-06", false), ("2026-03-07", true)] {
+            let read = registry
+                .read(
+                    db,
+                    &manager,
+                    key,
+                    &json!({"company_id":COMPANY,"document_id":document,"as_of":day}),
+                )
+                .await?;
+            assert_eq!(
+                read["result"]["prepayment_allocations"][0]["reversed"],
+                reversed
+            );
+        }
+    }
+    let invoice = render_page(
+        db,
+        services,
+        &manager,
+        ar_pages,
+        "invoice",
+        record(rev_inv.id),
+        HashMap::new(),
+    )
+    .await?;
+    assert!(invoice.contains(&format!("Deposit {}", rev_dep.prepayment_reference)));
+    assert!(invoice.contains("Apply to this invoice"));
+    let bill = render_page(
+        db,
+        services,
+        &manager,
+        ap_pages,
+        "bill",
+        record(rev_bill.id),
+        HashMap::new(),
+    )
+    .await?;
+    assert!(bill.contains(&format!("Advance #{}", rev_adv.prepayment_number)));
+    assert!(bill.contains("Use it on this bill"));
+    let payment = render_page(
+        db,
+        services,
+        &manager,
+        ap_pages,
+        "payment_new",
+        HashMap::new(),
+        HashMap::from([("bill".into(), rev_bill.id.to_string())]),
+    )
+    .await?;
+    assert!(payment.contains("Use it on this bill"));
+    for (pages, op, id, key, doc, amount) in [
+        (
+            ar_pages,
+            "deposit",
+            open_usd_dep.id,
+            "invoice",
+            rev_inv.id,
+            "250.00",
+        ),
+        (
+            ap_pages,
+            "advance",
+            open_usd_adv.id,
+            "bill",
+            rev_bill.id,
+            "200.00",
+        ),
+    ] {
+        let dialog = render_page(
+            db,
+            services,
+            &manager,
+            pages,
+            op,
+            record(id),
+            HashMap::from([
+                ("do".into(), "allocate".into()),
+                (key.into(), doc.to_string()),
+            ]),
+        )
+        .await?;
+        assert!(dialog.contains(&format!(r#"value="{amount}""#)));
+    }
+    let aging = registry
+        .read(
+            db,
+            &manager,
+            "finance.receivables.aging.get",
+            &json!({"company_id":COMPANY,"as_of":"2026-03-31"}),
+        )
+        .await?;
+    let held = &aging["result"]["deposits_held"][export_customer.id.to_string()];
+    assert_eq!(
+        serde_json::from_value::<rust_decimal::Decimal>(held.clone())?,
+        cust_dep_bal.amount()
+    );
     let ar_settings_html = render_page(
         db,
         services,
@@ -1582,7 +1685,7 @@ async fn main() -> Outcome<()> {
         HashMap::new(),
     )
     .await?;
-    assert!(ar_deposit_detail_html.contains("Allocate to invoices"));
+    assert!(ar_deposit_detail_html.contains("Apply to invoices"));
 
     let ap_setup_html = render_page(
         db,
@@ -1621,9 +1724,9 @@ async fn main() -> Outcome<()> {
         HashMap::new(),
     )
     .await?;
-    assert!(ap_advance_detail_html.contains("Allocate to bills"));
+    assert!(ap_advance_detail_html.contains("Apply to bills"));
     println!(
-        "PASS: All 6 prepayment pages rendered cleanly (open AR deposit={}, open AP advance={})",
+        "PASS: Prepayment histories, balances and dialogs (open AR deposit={}, open AP advance={})",
         open_usd_dep.id, open_usd_adv.id
     );
 

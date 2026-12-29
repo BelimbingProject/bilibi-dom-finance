@@ -55,7 +55,7 @@ impl AdvancePage {
                     let mapped: Option<(String, String)> = match path.as_str() {
                         "allocation_date" => Some((
                             "payables-advance-alloc-date".into(),
-                            "Allocation date".into(),
+                            "Date applied".into(),
                         )),
                         "allocations" => {
                             Some(("payables-advance-alloc-bills".into(), "Allocations".into()))
@@ -112,18 +112,6 @@ impl AdvancePage {
                         body: Html::text(&alerts.join(" ")),
                     })?);
                 }
-                let rem_display = format!(
-                    "Remaining to allocate: {} {}",
-                    fx::display_amount(p.remaining_amount, txn_units),
-                    p.currency_code
-                );
-                body.push(&render(Alert {
-                    id: "payables-advance-alloc-remaining",
-                    kind: StatusKind::Info,
-                    class: "mb-3",
-                    body: Html::text(&rem_display),
-                })?);
-
                 if self.open_bills.is_empty() {
                     body.push(&render(Alert {
                         id: "payables-advance-alloc-no-bills",
@@ -143,8 +131,7 @@ impl AdvancePage {
                     })?;
                     return Ok(Some(render(Modal {
                         id: "advance-allocate-modal",
-                        title: &format!("Allocate advance #{}", p.prepayment_number),
-                        description: &format!("Apply open balance to {} bills.", p.party_name),
+                        title: &format!("Apply advance #{}", p.prepayment_number),
                         cancel_event: "close_dialog",
                         width: ModalWidth::Wide,
                         body: render(ModalBodyWithActions {
@@ -158,18 +145,18 @@ impl AdvancePage {
                 body.push(&render(
                     Field::in_form("alloc", "allocation_date")
                         .id("payables-advance-alloc-date")
-                        .label("Allocation date")
+                        .label("Date applied")
                         .kind(InputKind::Date)
                         .value(allocation_date)
                         .required()
-                        .errors(field_err("allocation_date", "Allocation date")),
+                        .errors(field_err("allocation_date", "Date applied")),
                 )?);
                 let mut bill_fields = Html::EMPTY;
                 for b in &self.open_bills {
                     let val = amounts.get(&b.id).map(String::as_str).unwrap_or("");
                     let bill_short = format!("Bill {}", f::number(b.number));
                     let bill_label = format!(
-                        "{}{} — issued {} (outstanding {} {})",
+                        "{}{} · {} · owed {} {}",
                         bill_short,
                         b.party_number
                             .as_deref()
@@ -234,16 +221,16 @@ impl AdvancePage {
                     id: "payables-advance-alloc-save",
                     button_type: "submit",
                     variant: ButtonVariant::Primary,
-                    working: "Allocating…",
-                    body: Html::text("Allocate"),
+                    working: "Applying…",
+                    body: Html::text("Apply advance"),
                     ..Button::default()
                 })?);
                 render(Modal {
                     id: "advance-allocate-modal",
-                    title: &format!("Allocate advance #{}", p.prepayment_number),
+                    title: &format!("Apply advance #{}", p.prepayment_number),
                     description: &format!(
-                        "Apply open balance to posted {} bills for {}.",
-                        p.currency_code, p.party_name
+                        "{} {} left to apply.",
+                        fx::display_amount(p.remaining_amount, txn_units), p.currency_code
                     ),
                     cancel_event: "close_dialog",
                     width: ModalWidth::Wide,

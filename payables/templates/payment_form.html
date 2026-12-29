@@ -21,7 +21,7 @@
 <div id="{{ row.dom_id }}" class="grid items-center gap-x-3 gap-y-2 py-2 md:grid-cols-4{% if !loop.first %} border-t border-line{% endif %}">
 <div><a href="/finance/payables/bills/{{ row.bill_id }}" class="text-action hover:underline">{{ row.bill }}</a><span class="block text-xs text-ink-muted">{{ row.detail }}</span></div>
 <div class="text-sm text-ink">{{ row.due }}{% if let Some(overdue) = row.overdue %}<span class="block text-xs text-ink-muted">{{ overdue }}</span>{% endif %}</div>
-<div class="text-sm tabular-nums text-ink">{{ row.owed }}</div>
+<div class="text-sm tabular-nums text-ink">{{ row.owed }}{{ row.advances }}</div>
 {% call form::input(field=row.amount) %}{% endcall %}
 </div>
 {% endfor %}

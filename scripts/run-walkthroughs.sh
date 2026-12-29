@@ -86,6 +86,7 @@ WALKTHROUGHS=(
   'einvoice-readiness|einvoice-readiness|'
   'bills-ui|bills-ui|'
   'payables-bill-setup|payables-bill-setup|'
+  'prepayments|prepayments|'
   'direct-expenses|direct-expenses|'
   'payment-batches|payment-batches|'
   'multi-currency-payables|multi-currency-payables|'

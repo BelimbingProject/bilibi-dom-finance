@@ -104,6 +104,26 @@ impl Document {
             actions: self.header_actions(&d, back)?,
         })?);
 
+        for p in &self.deposits {
+            let figures = f::Figures::for_currency(&p.currency_code, p.currency_minor_units);
+            let mut parts = vec![Html::text(&format!(
+                "Deposit {} has {} {} left.",
+                p.prepayment_reference,
+                figures.money(p.remaining_amount),
+                p.currency_code
+            ))];
+            let href = format!("{}/{}", crate::web::DEPOSITS, p.id);
+            parts.push(if self.can_receive {
+                f::link(
+                    &format!("{href}?do=allocate&invoice={}", d.id),
+                    "Apply to this invoice",
+                )?
+            } else {
+                f::link(&href, "View deposit")?
+            });
+            body.push(&render(bilibi_ui::Cluster { parts })?);
+        }
+
         let mut document = Html::EMPTY;
         if let Some(message) = self.issue_block.clone() {
             let mut text = Html::text(&message);

@@ -232,7 +232,7 @@ impl AdvancePage {
         table.zoom = self.allocations_cols.zoom;
         table.suggestions = self.allocations_cols.flex_suggestions();
         table.empty = Some(TableEmpty::Content(Html::text(
-            "Allocate this advance to posted bills of the same supplier and currency.",
+            "No bills paid with this advance yet.",
         )));
         render(table)
     }
@@ -326,7 +326,7 @@ impl AdvancePage {
                 button_type: "button",
                 event: "open_allocate",
                 variant: ButtonVariant::Primary,
-                body: Html::text("Allocate to bills"),
+                body: Html::text("Apply to bills"),
                 ..Button::default()
             })?)
         } else {

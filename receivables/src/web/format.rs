@@ -169,7 +169,7 @@ pub(super) fn tabular(text: &str) -> Result<Html> {
 
 #[derive(askama::Template)]
 #[template(
-    source = r#"<a href="{{ href }}" class="text-action hover:underline">{{ text }}</a>"#,
+    source = r#"<a href="{{ href }}" class="relative text-action hover:underline">{{ text }}</a>"#,
     ext = "html"
 )]
 struct Link<'a> {
@@ -191,7 +191,8 @@ pub(super) fn strong(text: &str) -> Result<Html> {
     render(Strong { text })
 }
 
-/// A plain navigation link inside a fact or a cell.
+/// A plain navigation link inside a fact or a cell. Position it above the
+/// customer's full-row RecordLink on phones, so a balance opens its own list.
 pub(super) fn link(href: &str, text: &str) -> Result<Html> {
     render(Link { href, text })
 }

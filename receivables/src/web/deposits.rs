@@ -29,6 +29,16 @@ pub(super) fn status_badge(status: &str) -> Html {
     }
 }
 
+pub(super) fn held_link(customer: i64, label: &str) -> Result<Html> {
+    f::link(
+        &format!(
+            "{}?tab=deposits&customer={customer}&status=unallocated",
+            super::RECEIPTS
+        ),
+        label,
+    )
+}
+
 pub(super) struct DepositDraft {
     pub values: HashMap<String, String>,
     pub fx: fx::FxFormState,
@@ -116,7 +126,8 @@ impl DepositsTab {
                 db,
                 scope,
                 "finance.receivables.prepayment.open_summary",
-                json!({}),
+                params::positive_id(list.filters.get("customer").map(String::as_str))
+                    .map_or_else(|| json!({}), |id| json!({"customer_id":id})),
             )
             .await
             .ok()
@@ -304,7 +315,7 @@ impl DepositsTab {
             let mut items = Vec::new();
             if can_record && p.reversal.is_none() && p.remaining_amount.is_positive() {
                 items.push(RecordAction::next(
-                    "Allocate",
+                    "Apply",
                     format!("{DEPOSITS}/{}?do=allocate", p.id),
                 ));
             }
@@ -607,7 +618,7 @@ impl DepositsTab {
         f::modal(
             "deposit-modal",
             "Record customer deposit",
-            "Posts cash to the customer deposit liability account. Allocate it to invoices later.",
+            "You can apply the deposit to invoices later.",
             "cancel_deposit",
             ModalWidth::Wide,
             flash,

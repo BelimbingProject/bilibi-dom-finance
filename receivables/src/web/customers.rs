@@ -92,6 +92,7 @@ impl Customers {
             BuiltinColumn::new("phone", "Phone"),
             BuiltinColumn::new("owed", "Owed").right(),
             BuiltinColumn::new("overdue", "Overdue").right(),
+            BuiltinColumn::new("held", "Deposits held").right(),
             BuiltinColumn::new("terms", "Terms").right(),
             BuiltinColumn::new("status", "Status"),
         ];
@@ -384,6 +385,7 @@ impl Customers {
                 .cell("phone", Cell::text(f::optional(&phone(c).cloned())))
                 .slot("owed", owed)
                 .slot("overdue", overdue)
+                .slot("held", self.owing.held(c.id)?)
                 .slot(
                     "terms",
                     f::tabular(&if c.payment_terms_days == 0 {
@@ -400,7 +402,7 @@ impl Customers {
             self.columns.flex_columns(),
             flex_rows,
         )
-        .phone_columns(&["name", "code", "owed", "overdue"])
+        .phone_columns(&["name", "code", "owed", "overdue", "held"])
         .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
         .pagination(Pagination {
             filters_event: "filter",

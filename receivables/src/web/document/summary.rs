@@ -245,6 +245,40 @@ impl Document {
                 .slot("status", f::status_badge(&c.status)?),
             );
         }
+        for a in &self.applied {
+            let (label, kind) = if a.reversed {
+                ("Reversed", bilibi_ui::BadgeKind::Warning)
+            } else {
+                ("Applied", bilibi_ui::BadgeKind::Success)
+            };
+            applied.push(
+                FlexRow::new(format!("deposit-{}", a.id))
+                    .slot(
+                        "document",
+                        f::link(
+                            &format!("{}/{}", crate::web::DEPOSITS, a.prepayment_id),
+                            &format!("Deposit {}", a.prepayment_reference),
+                        )?,
+                    )
+                    .cell(
+                        "date",
+                        Cell::text(bilibi_finance_ledger::dates::display_text(
+                            &a.allocation_date,
+                        )),
+                    )
+                    .slot(
+                        "amount",
+                        fx::dual_money_cell(
+                            a.amount,
+                            &d.currency_code,
+                            d.currency_minor_units,
+                            Some(a.functional_settled_amount),
+                            &self.figures,
+                        )?,
+                    )
+                    .slot("status", bilibi_ui::status_badge(kind, label)),
+            );
+        }
         for cs in &d.contra_settlements {
             let mut row = FlexRow::new(format!("cs{}", cs.id));
             row.dom_id = Some(format!("receivables-invoice-contra-{}", cs.id));
