@@ -146,7 +146,7 @@ async fn main() -> Outcome<()> {
         ("1160", "Inventory", AccountType::Asset),
         ("1130", "Trade receivables", AccountType::Asset),
         ("1120", "Cash at bank", AccountType::Asset),
-        ("3100", "Share capital", AccountType::Equity),
+        ("3110", "Share capital", AccountType::Equity),
         ("2110", "Trade payables", AccountType::Liability),
         ("2191", "Borrowings", AccountType::Liability),
         ("2211", "Long-term loans", AccountType::Liability),
@@ -181,7 +181,7 @@ async fn main() -> Outcome<()> {
 
     println!("== 2. Two months of postings with known figures");
     for (day, description, debit, credit, amount) in [
-        (date(2026, 1, 1), "Opening capital", "1120", "3100", 100_000),
+        (date(2026, 1, 1), "Opening capital", "1120", "3110", 100_000),
         (date(2026, 1, 5), "Inventory", "1160", "1120", 50_000),
         (date(2026, 1, 10), "Sale January", "1130", "4100", 40_000),
         (
