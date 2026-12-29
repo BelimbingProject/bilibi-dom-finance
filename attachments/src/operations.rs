@@ -372,7 +372,11 @@ impl Attachments {
         authorize(&**client, scope, company_id, VIEW).await?;
         authorize(&**client, scope, company_id, bilibi_finance_ledger::VIEW).await?;
         let years = self.retention_years(&**client, scope, company_id).await?;
-        Ok(retention::until(retention::financial_year_end(date), years))
+        Ok(retention::until(
+            self.financial_year_end(&**client, scope, company_id, date)
+                .await?,
+            years,
+        ))
     }
 
     // ---- Attaching
@@ -467,7 +471,9 @@ impl Attachments {
         ensure_writable(&**client, scope, company_id, false).await?;
         let valid = files::validate(file)?;
         let years = self.retention_years(&**client, scope, company_id).await?;
-        let year_end = retention::financial_year_end(document_date);
+        let year_end = self
+            .financial_year_end(&**client, scope, company_id, document_date)
+            .await?;
         let until = retention::until(year_end, years);
         let reason = format!(
             "{}: kept {years} years after the financial year ending {year_end}",

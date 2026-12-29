@@ -11,14 +11,31 @@ use jiff::{
 /// migration's trigger uses the same number.
 pub const DEFAULT_YEARS: i32 = 7;
 
-/// The end of the financial year `date` falls in.
-// TODO(finance/ledger periods): the ledger's fiscal year covering the date
-// decides this once fiscal years land (L2): the year's end when one covers
-// the date, else the company's year end projected in twelve-month steps from
-// its nearest opened year. A company with no fiscal year at all takes 31
-// December of the date's year, which is all a company can have until then.
-pub(crate) fn financial_year_end(date: Date) -> Date {
-    Date::constant(date.year(), 12, 31)
+impl crate::Attachments {
+    /// Keep the calendar fallback for a date no opened year covers.
+    pub(crate) async fn financial_year_end(
+        &self,
+        client: &dyn bilibi_agent_api::OperationClient,
+        scope: &bilibi_tenancy::Scope,
+        company_id: i64,
+        date: Date,
+    ) -> crate::Result<Date> {
+        use bilibi_finance_ledger::LedgerError;
+        let years = self
+            .ledger
+            .list_fiscal_years_on(client, scope, company_id)
+            .await
+            .map_err(|error| match error {
+                LedgerError::Unauthorized => crate::AttachmentError::Unauthorized,
+                LedgerError::CompanyNotFound => crate::AttachmentError::CompanyNotFound,
+                LedgerError::Failed(e) => crate::refusal_of(e),
+                _ => crate::AttachmentError::Failed(bilibi_database::Error::Internal),
+            })?;
+        Ok(years
+            .iter()
+            .find(|year| year.start_date <= date && date <= year.end_date)
+            .map_or_else(|| Date::constant(date.year(), 12, 31), |year| year.end_date))
+    }
 }
 
 /// The end of the day `years` after `year_end`, in UTC.

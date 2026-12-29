@@ -72,7 +72,9 @@ impl Attachments {
             .await?;
         let valid = files::validate(file)?;
         let years = self.retention_years(client, scope, company_id).await?;
-        let year_end = retention::financial_year_end(document_date);
+        let year_end = self
+            .financial_year_end(client, scope, company_id, document_date)
+            .await?;
         let retain_until = retention::until(year_end, years);
         let byte_size =
             i64::try_from(file.content.len()).map_err(|_| AttachmentError::FileTooLarge)?;

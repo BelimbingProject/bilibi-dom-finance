@@ -54,7 +54,7 @@ A file is stored once in Base Artifacts as a records-grade document, retained un
 
 A change of one attachment's retention is made in Base Artifacts first, after a short transaction under the company lock has checked it, and its event follows; Base is the fact. `get_attachment` and `read_attachment` append any retention event Base holds that the module does not, and a change whose event could not be recorded is `RecordedInStorage`.
 
-`TODO(finance/ledger periods)`: the financial year is the calendar year (31 December) until the ledger's fiscal years land; the facade then reads them, as Bilimbi does, and a company with no fiscal year keeps 31 December.
+Retention uses the end of the opened fiscal year that covers the document date. Dates outside the opened years use 31 December. A refresh can only extend an existing hold.
 
 The Source documents page and AI Connect use `finance.attachments.set_retention` to lengthen company retention.
 

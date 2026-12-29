@@ -21,6 +21,7 @@ use std::collections::HashMap;
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
 bilibi_finance_walkthrough_fixture::walkthrough_ledger_roles!();
+bilibi_finance_walkthrough_fixture::walkthrough_attachments_roles!();
 
 type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -200,6 +201,22 @@ async fn main() -> Outcome<()> {
                 },
             )
             .await?;
+    }
+
+    let attachments = services
+        .get::<bilibi_finance_attachments::Attachments>(bilibi_finance_attachments::SERVICE)?;
+    for (day, expected) in [
+        (date(2026, 6, 30), "2033-06-30T23:59:59.999999Z"),
+        (date(2026, 7, 1), "2034-06-30T23:59:59.999999Z"),
+        (date(2024, 7, 1), "2031-12-31T23:59:59.999999Z"),
+    ] {
+        assert_eq!(
+            attachments
+                .retain_until(db, &person, COMPANY, day)
+                .await?
+                .to_string(),
+            expected
+        );
     }
 
     println!("== 2. Two years of entries");
