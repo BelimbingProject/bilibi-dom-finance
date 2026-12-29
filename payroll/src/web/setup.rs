@@ -220,17 +220,26 @@ impl State {
         let expense = account_choices(&accounts, false);
         let mut current = Html::default();
         if settings.is_none() {
+            let mut alert_body = Html::text(if !can_manage {
+                "Payroll posting is not set up yet. Someone who manages payroll posting must choose both accounts."
+            } else if liability.is_empty() {
+                "Payroll posting is not set up yet, and the chart has no active liability account to choose. Add one on the Chart of accounts."
+            } else {
+                "Payroll posting is not set up yet. Choose both accounts; they are saved together."
+            });
+            if can_manage && liability.is_empty() {
+                alert_body.push(&Html::text(" "));
+                alert_body.push(&render(bilibi_ui::ActionLink {
+                    href: "/finance/ledger/accounts",
+                    body: Html::text("Go to chart of accounts"),
+                    ..bilibi_ui::ActionLink::default()
+                })?);
+            }
             current.push(&render(Alert {
                 kind: StatusKind::Info,
                 id: "payroll-settings-notice",
                 class: "mb-3",
-                body: Html::text(if !can_manage {
-                    "Payroll posting is not set up yet. Someone who manages payroll posting must choose both accounts."
-                } else if liability.is_empty() {
-                    "Payroll posting is not set up yet, and the chart has no active liability account to choose. Add one on the Chart of accounts."
-                } else {
-                    "Payroll posting is not set up yet. Choose both accounts; they are saved together."
-                }),
+                body: alert_body,
             })?);
         }
         let mut items = Vec::new();

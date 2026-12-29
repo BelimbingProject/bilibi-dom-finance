@@ -64,6 +64,7 @@ struct View<'a> {
     flash: FlashMap<'a>,
     back: Html,
     refusal: Html,
+    flash_action: Html,
     record: Option<RecordView>,
 }
 struct RecordView {
@@ -648,6 +649,20 @@ impl Detail {
                         .id("reconciliation-refusal"),
                 )?,
                 None => Html::EMPTY,
+            },
+            flash_action: match (&self.flash, &self.account) {
+                (Some((StatusKind::Error, msg)), Some(account))
+                    if msg.contains("charges account") || msg.contains("interest account") =>
+                {
+                    let href = format!("/finance/reconciliation?edit={}", account.id);
+                    render(Button {
+                        id: "reconciliation-edit-bank-account",
+                        href: &href,
+                        body: Html::text("Edit bank account"),
+                        ..Button::default()
+                    })?
+                }
+                _ => Html::EMPTY,
             },
             record: None,
         };

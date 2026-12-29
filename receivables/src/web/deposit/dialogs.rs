@@ -3,12 +3,14 @@
 use super::super::{
     documents::reference,
     format::{self as f, Errors},
-    render,
+    render, SETTINGS,
 };
 use super::{AllocDraft, Deposit};
 use crate::{Document, Prepayment as Record};
 use bilibi_database::Result;
-use bilibi_ui::{Button, ButtonVariant, Field, Form, Html, InputKind, ModalWidth};
+use bilibi_ui::{
+    Alert, Button, ButtonVariant, Field, Form, Html, InputKind, ModalWidth, StatusKind,
+};
 use std::collections::HashMap;
 
 impl Deposit {
@@ -83,6 +85,25 @@ impl Deposit {
             labels.push((format!("allocations.{idx}.document_id"), el, inv_ref));
         }
         let mut fields = render(draft.errors.summary("deposit-allocate-errors", &labels))?;
+        let needs_settings = draft.errors.0.contains_key("realized_fx_gain_account_id")
+            || draft.errors.0.contains_key("realized_fx_loss_account_id")
+            || draft
+                .errors
+                .0
+                .values()
+                .flatten()
+                .any(|m| m.contains("Receivables settings"));
+        if needs_settings {
+            let mut text = Html::text("Set the missing account in ");
+            text.push(&f::link(SETTINGS, "Receivables settings")?);
+            text.push(&Html::text(", then try again."));
+            fields.push(&render(Alert {
+                kind: StatusKind::Warning,
+                id: "deposit-allocate-settings-link",
+                class: "mb-3",
+                body: text,
+            })?);
+        }
         fields.push(&render(
             Field::in_form("alloc", "allocation_date")
                 .id("receivables-allocate-allocation_date")

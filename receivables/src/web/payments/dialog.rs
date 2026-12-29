@@ -1,12 +1,12 @@
 //! Record receipt dialog rendering and live currency / exchange-rate preview
 //! for `Payments`.
 use super::{discounts, Draft, Note, Payments};
-use crate::web::{documents::reference, format as f, fx, render, Account};
+use crate::web::{documents::reference, format as f, fx, render, Account, SETTINGS};
 use bilibi_database::Result;
 use bilibi_finance_ledger::Money;
 use bilibi_ui::{
-    Attrs, Button, ButtonVariant, Choice, Combobox, Field, Form, Html, InputKind, ModalWidth,
-    SectionHeading,
+    Alert, Attrs, Button, ButtonVariant, Choice, Combobox, Field, Form, Html, InputKind,
+    ModalWidth, SectionHeading, StatusKind,
 };
 use rust_decimal::Decimal;
 use std::collections::BTreeSet;
@@ -122,6 +122,25 @@ impl Payments {
             ));
         }
         let mut body = render(draft.errors.summary("receivables-receipt-errors", &labels))?;
+        let needs_settings = draft.errors.0.contains_key("realized_fx_gain_account_id")
+            || draft.errors.0.contains_key("realized_fx_loss_account_id")
+            || draft
+                .errors
+                .0
+                .values()
+                .flatten()
+                .any(|m| m.contains("Receivables settings"));
+        if needs_settings {
+            let mut text = Html::text("Set the missing account in ");
+            text.push(&f::link(SETTINGS, "Receivables settings")?);
+            text.push(&Html::text(", then try again."));
+            body.push(&render(Alert {
+                kind: StatusKind::Warning,
+                id: "receivables-receipt-settings-link",
+                class: "mb-3",
+                body: text,
+            })?);
+        }
         let customers: Vec<Choice> = self
             .customers
             .iter()
@@ -133,6 +152,17 @@ impl Payments {
             .filter(|s| s.kind == "payment" && s.active)
             .map(|s| Choice::new(format!("{} ({})", s.name, s.code), s.id.to_string()))
             .collect();
+        if series.is_empty() {
+            let mut text = Html::text("There is no numbering series for receipts yet. Add one in ");
+            text.push(&f::link(SETTINGS, "Receivables settings")?);
+            text.push(&Html::text(", then come back."));
+            body.push(&render(Alert {
+                kind: StatusKind::Warning,
+                id: "receivables-receipt-no-series",
+                class: "mb-3",
+                body: text,
+            })?);
+        }
         let deposits: Vec<Choice> = self
             .deposit_accounts()
             .into_iter()

@@ -79,7 +79,11 @@ impl State {
         Ok(())
     }
 
-    pub(super) fn setup_parts(&self, display: &DisplayContext) -> Result<Vec<Html>> {
+    pub(super) fn setup_parts(
+        &self,
+        display: &DisplayContext,
+        settings_url: Option<&str>,
+    ) -> Result<Vec<Html>> {
         let Some(s) = &self.setup_state().setup else {
             return Ok(vec![unavailable(
                 "setup",
@@ -132,21 +136,40 @@ impl State {
             false,
             connection,
         )?];
+        let settings_action = |id: &str| -> Result<Html> {
+            match settings_url {
+                Some(href) => render(Button {
+                    id,
+                    href,
+                    body: Html::text("Open settings"),
+                    ..Button::default()
+                }),
+                None => Ok(Html::EMPTY),
+            }
+        };
         let certificate = match &s.certificate {
-            CertificateSetup::Missing => render(
-                EmptyState::missing(
+            CertificateSetup::Missing => {
+                let mut empty = EmptyState::missing(
                     "No certificate",
                     "Add the company's certificate and private key in Settings.",
                 )
-                .id("einvoice-certificate-missing"),
-            )?,
-            CertificateSetup::Unreadable => render(
-                EmptyState::missing(
+                .id("einvoice-certificate-missing");
+                if settings_url.is_some() {
+                    empty = empty.action(settings_action("einvoice-certificate-settings")?);
+                }
+                render(empty)?
+            }
+            CertificateSetup::Unreadable => {
+                let mut empty = EmptyState::missing(
                     "Certificate unreadable",
                     "The stored certificate cannot be read as an X.509 certificate. Upload it again in Settings.",
                 )
-                .id("einvoice-certificate-invalid"),
-            )?,
+                .id("einvoice-certificate-invalid");
+                if settings_url.is_some() {
+                    empty = empty.action(settings_action("einvoice-certificate-reupload")?);
+                }
+                render(empty)?
+            }
             CertificateSetup::Facts(c) => facts(
                 "einvoice-certificate-facts",
                 vec![
@@ -230,13 +253,15 @@ impl State {
                 .map(|field| supplier_label(field))
                 .collect::<Vec<_>>()
                 .join(", ");
-            render(
-                EmptyState::missing(
-                    "Supplier profile incomplete",
-                    format!("Set {missing} in Settings before issuing documents."),
-                )
-                .id("einvoice-supplier-incomplete"),
-            )?
+            let mut empty = EmptyState::missing(
+                "Supplier profile incomplete",
+                format!("Set {missing} in Settings before issuing documents."),
+            )
+            .id("einvoice-supplier-incomplete");
+            if settings_url.is_some() {
+                empty = empty.action(settings_action("einvoice-supplier-settings")?);
+            }
+            render(empty)?
         };
         parts.push(section(
             "einvoice-supplier",

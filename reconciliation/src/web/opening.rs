@@ -139,9 +139,17 @@ impl Opening {
         {
             Ok(value) => value["result"].clone(),
             Err(_) => {
+                let mut body =
+                    Html::text("Post the opening balances before adding opening bank items.");
+                body.push(&Html::text(" "));
+                body.push(&render(bilibi_ui::ActionLink {
+                    href: "/finance/ledger/opening-balances",
+                    body: Html::text("Go to opening balances"),
+                    ..bilibi_ui::ActionLink::default()
+                })?);
                 result.push(&render(Alert {
                     kind: StatusKind::Warning,
-                    body: Html::text("Post the opening balances before adding opening bank items."),
+                    body,
                     ..Alert::default()
                 })?);
                 return Ok(result);

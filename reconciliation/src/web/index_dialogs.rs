@@ -134,7 +134,22 @@ pub(super) fn new_dialog(
     )?);
     let options = choices(chart, AccountType::Asset, taken);
     let hint = if options.is_empty() {
-        "Every asset account already has a bank account. Add an asset account to the chart of accounts first."
+        let mut msg = Html::text(
+            "Every asset account already has a bank account. Add an asset account to the chart of accounts first.",
+        );
+        msg.push(&Html::text(" "));
+        msg.push(&render(bilibi_ui::ActionLink {
+            href: "/finance/ledger/accounts",
+            body: Html::text("Go to chart of accounts"),
+            ..bilibi_ui::ActionLink::default()
+        })?);
+        body.push(&render(Alert {
+            id: "bank-account-no-asset-accounts",
+            kind: StatusKind::Warning,
+            body: msg,
+            ..Alert::default()
+        })?);
+        ""
     } else {
         "The asset account this bank account's money is kept in. It cannot be changed later."
     };

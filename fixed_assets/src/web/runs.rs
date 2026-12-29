@@ -38,6 +38,17 @@ impl State {
             // A month field posts "2026-10"; the run takes its first day.
             let mut month = d.field("period", "Month", InputKind::Month, true, "asset");
             month.value = d.value("period").get(..7).unwrap_or("").to_owned();
+            let alert = base_alert(d);
+            let extra = if alert.contains("fiscal year") || alert.contains("period is closed") {
+                render(Button {
+                    id: "run-go-fiscal-years",
+                    href: "/finance/ledger/fiscal-years",
+                    body: Html::text("Go to fiscal years"),
+                    ..Button::default()
+                })?
+            } else {
+                Html::EMPTY
+            };
             html.push(
                 &Dialog {
                     id: "run-modal",
@@ -48,9 +59,9 @@ impl State {
                     cancel: "close_run",
                     verb: "Run depreciation",
                     working: "Posting…",
-                    alert: &base_alert(d),
+                    alert: &alert,
                     fields: vec![month],
-                    extra: Html::EMPTY,
+                    extra,
                     can_submit: true,
                 }
                 .render()?,

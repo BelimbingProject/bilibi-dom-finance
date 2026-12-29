@@ -345,10 +345,19 @@ impl Request {
                         p.reversed_by_payment_id.is_none() && p.reverses_payment_id.is_none()
                     })));
         if r.needs_paid_review {
-            fact_items.push(f::fact(
-                "Bank check",
-                "Check the bank statement before batching this payment.",
-            ));
+            let mut bank_check =
+                Html::text("Check the bank statement before batching this payment.");
+            bank_check.push(&Html::text(" "));
+            bank_check.push(&render(bilibi_ui::ActionLink {
+                href: "/finance/reconciliation",
+                body: Html::text("Go to bank reconciliation"),
+                ..bilibi_ui::ActionLink::default()
+            })?);
+            fact_items.push(bilibi_ui::Fact {
+                title: "Bank check",
+                value: bank_check,
+                ..bilibi_ui::Fact::default()
+            });
             if can_toggle_already_paid {
                 let mut choices = Html::EMPTY;
                 for (value, label) in [("true", "Already paid"), ("false", "Not paid")] {

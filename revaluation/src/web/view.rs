@@ -5,9 +5,9 @@ use bilibi_database::Error;
 use bilibi_datetime::DisplayContext;
 use bilibi_finance_ledger::dates;
 use bilibi_ui::{
-    Alert, BuiltinColumn, Button, ButtonVariant, Card, Cell, Choice, Combobox, EmptyState, Field,
-    FlexRow, FlexTable, Fold, Form, Header, Html, InputKind, ListColumns, Modal, RecordLink,
-    StatusKind,
+    ActionLink, Alert, BuiltinColumn, Button, ButtonVariant, Card, Cell, Choice, Combobox,
+    EmptyState, Field, FlexRow, FlexTable, Fold, Form, Header, Html, InputKind, ListColumns, Modal,
+    RecordLink, StatusKind,
 };
 use serde_json::Value;
 
@@ -130,7 +130,35 @@ fn account_box(
 }
 
 impl Screen {
-    pub(super) fn page(&self, company_name: &str, display: &DisplayContext) -> Result<Html, Error> {
+    pub(super) fn page(
+        &self,
+        company_id: i64,
+        company_name: &str,
+        display: &DisplayContext,
+    ) -> Result<Html, Error> {
+        if self.book_not_open {
+            let mut body = render(Header {
+                title: Html::text("Foreign currency revaluation"),
+                subtitle: company_name,
+                ..Header::default()
+            })?;
+            let href = format!("/finance/ledger/books/{company_id}?next=/finance/revaluation");
+            body.push(&render(
+                EmptyState::missing(
+                    "The book is not open yet",
+                    "Open the company's book before revaluing foreign balances.",
+                )
+                .id("revaluation-no-book")
+                .action(render(Button {
+                    id: "revaluation-open-book",
+                    href: &href,
+                    variant: ButtonVariant::Primary,
+                    body: Html::text("Open the book"),
+                    ..Button::default()
+                })?),
+            )?);
+            return Ok(body);
+        }
         if self.operation == "run" {
             return self.detail(company_name, display);
         }
@@ -349,10 +377,29 @@ impl Screen {
         }
         let mut body = Html::EMPTY;
         if !self.alert.is_empty() {
+            let mut alert_body = Html::text(&self.alert);
+            if self.alert.starts_with("Record a rate for ") {
+                alert_body.push(&Html::text(" "));
+                alert_body.push(&render(ActionLink {
+                    href: "/finance/ledger/exchange-rates",
+                    body: Html::text("Go to exchange rates"),
+                    ..ActionLink::default()
+                })?);
+            } else if self.alert.contains("Open the next period")
+                || self.alert.contains("first fiscal year")
+                || self.alert.contains("open the fiscal year")
+            {
+                alert_body.push(&Html::text(" "));
+                alert_body.push(&render(ActionLink {
+                    href: "/finance/ledger/fiscal-years",
+                    body: Html::text("Go to fiscal years"),
+                    ..ActionLink::default()
+                })?);
+            }
             body.push(&render(Alert {
                 id: "revaluation-modal-alert",
                 kind: StatusKind::Error,
-                body: Html::text(&self.alert),
+                body: alert_body,
                 ..Alert::default()
             })?);
         }

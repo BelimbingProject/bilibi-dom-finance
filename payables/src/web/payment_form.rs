@@ -55,6 +55,7 @@ pub(super) struct PaymentForm {
     units_map: super::fx::UnitsMap,
     currency: String,
     unavailable: Option<&'static str>,
+    book_not_open_company: Option<i64>,
 }
 
 impl PaymentForm {
@@ -76,6 +77,7 @@ impl PaymentForm {
             units_map: super::fx::UnitsMap::new(),
             currency: String::new(),
             unavailable: None,
+            book_not_open_company: None,
         })
     }
 
@@ -123,14 +125,23 @@ impl PaymentForm {
         scope: &Scope,
     ) -> Result<()> {
         self.unavailable = None;
+        self.book_not_open_company = None;
         let Some(company) = company(scope) else {
             self.unavailable = Some("Choose a company to request payments for.");
             return Ok(());
         };
-        let Ok(book) = self.pages.ledger.get_book(db, scope, company).await else {
-            self.unavailable =
-                Some("This company's books are not open yet, or you cannot read them.");
-            return Ok(());
+        let book = match self.pages.ledger.get_book(db, scope, company).await {
+            Ok(book) => book,
+            Err(bilibi_finance_ledger::LedgerError::BookNotOpen) => {
+                self.book_not_open_company = Some(company);
+                self.unavailable = Some("Open this company's book before requesting payments.");
+                return Ok(());
+            }
+            Err(_) => {
+                self.unavailable =
+                    Some("This company's books are not open yet, or you cannot read them.");
+                return Ok(());
+            }
         };
         self.units = Some(book.minor_units);
         self.currency = book.currency_code.clone();
@@ -591,6 +602,16 @@ impl PaymentForm {
         if let Some(why) = self.unavailable {
             let mut empty = EmptyState::missing("Nothing to request here", why);
             empty.id = "payables-pay-unavailable".into();
+            if let Some(company_id) = self.book_not_open_company {
+                let href = format!("/finance/ledger/books/{company_id}?next={PAYMENTS}/new");
+                empty = empty.action(render(Button {
+                    id: "payables-pay-open-book",
+                    href: &href,
+                    variant: ButtonVariant::Primary,
+                    body: Html::text("Open the book"),
+                    ..Button::default()
+                })?);
+            }
             return Unavailable {
                 back,
                 empty: render(empty)?,
@@ -810,10 +831,19 @@ impl PaymentForm {
             .notice
             .as_ref()
             .map(|message| {
+                let mut body = Html::text(message);
+                if message.contains("Payables settings") {
+                    body.push(&Html::text(" "));
+                    body.push(&render(bilibi_ui::ActionLink {
+                        href: super::SETUP,
+                        body: Html::text("Payables settings"),
+                        ..bilibi_ui::ActionLink::default()
+                    })?);
+                }
                 render(Alert {
                     kind: StatusKind::Error,
                     id: "payables-pay-notice",
-                    body: Html::text(message),
+                    body,
                     ..Alert::default()
                 })
             })

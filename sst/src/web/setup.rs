@@ -8,7 +8,7 @@
 use super::{
     clear_flash, columns, company, denied, dialog_actions, flash, format as f,
     mapping::{self, ItemChoice},
-    nav_button, render, table, Pages, INDEX,
+    nav_button, render, table, table_with, Pages, INDEX,
 };
 use crate::{Mapping, Registration, TaxCodeMapping, MANAGE_SETTINGS};
 use askama::Template;
@@ -543,15 +543,31 @@ impl Setup {
                     .slot("reports_in", reports_in),
             );
         }
-        let table = table(
+        let mut empty_actions = render(Button {
+            id: "sst-codes-go-receivables",
+            href: "/finance/receivables/settings",
+            body: Html::text("Receivables settings"),
+            ..Button::default()
+        })?;
+        empty_actions.push(&render(Button {
+            id: "sst-codes-go-payables",
+            href: "/finance/payables/setup",
+            body: Html::text("Payables settings"),
+            ..Button::default()
+        })?);
+        let table = table_with(
             &self.codes,
             "codes_grid",
             "Tax codes and SST-02 items",
             rows,
-            Some((
-                "No tax codes yet",
-                "Tax codes are added in Receivables settings and Payables settings.",
-            )),
+            Some(
+                EmptyState::missing(
+                    "No tax codes yet",
+                    "Tax codes are added in Receivables settings and Payables settings.",
+                )
+                .id("sst-codes-empty")
+                .action(empty_actions),
+            ),
             false,
         )?;
         Ok(CodesView {

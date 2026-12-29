@@ -7,9 +7,9 @@ use bilibi_database::{Error, Result};
 use bilibi_finance_ledger::AccountType;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    params, Alert, Badge, BadgeKind, BuiltinColumn, Card, Choice, CommitStates, CommitStatus,
-    EmptyState, Field, FlexRow, FlexTable, Html, InlineChoice, InlineField, InputKind, ListColumns,
-    ListSpec, ListState, StatusKind, TableEmpty,
+    params, Alert, Badge, BadgeKind, BuiltinColumn, Button, Card, Choice, CommitStates,
+    CommitStatus, EmptyState, Field, FlexRow, FlexTable, Html, InlineChoice, InlineField,
+    InputKind, ListColumns, ListSpec, ListState, StatusKind, TableEmpty,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -265,10 +265,19 @@ impl View {
         t.framed = false;
         t.zoom = self.columns.zoom;
         t.suggestions = self.columns.flex_suggestions();
-        t.empty = Some(TableEmpty::State(EmptyState::missing(
-            "No chart of accounts yet",
-            "Add accounts in Chart of accounts to configure cash flow classifications.",
-        )));
+        t.empty = Some(TableEmpty::State(
+            EmptyState::missing(
+                "No chart of accounts yet",
+                "Add accounts in Chart of accounts to configure cash flow classifications.",
+            )
+            .id("cash-flow-no-chart")
+            .action(render(Button {
+                id: "cash-flow-go-chart",
+                href: "/finance/ledger/accounts",
+                body: Html::text("Go to chart of accounts"),
+                ..Button::default()
+            })?),
+        ));
 
         out.push(&render(Card {
             id: "cash-flow-classifications-card",

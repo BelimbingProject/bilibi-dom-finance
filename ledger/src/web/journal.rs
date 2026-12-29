@@ -509,6 +509,18 @@ impl Journal {
             kind: crate::MODULE,
             record_id: &format!("journal-{}", journal.id),
         })?);
+        if self.flash.map().error.contains("Waiting for my approval") && can_view_workflow {
+            let href = match journal.approval_request_id {
+                Some(request_id) => format!("/workflow/approvals/{request_id}"),
+                None => "/workflow/approvals".to_owned(),
+            };
+            page.push(&render(Button {
+                id: "ledger-journal-go-approvals",
+                href: &href,
+                body: Html::text("Open waiting for my approval"),
+                ..Button::default()
+            })?);
+        }
         page.push(&content);
         if self.approving.is_some() {
             page.push(&render(ConfirmDialog {

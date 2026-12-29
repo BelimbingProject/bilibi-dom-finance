@@ -50,6 +50,7 @@ struct View<'a> {
     attention: Vec<(&'static str, Html)>,
     dialog: Html,
     flash: FlashMap<'a>,
+    flash_action: Html,
 }
 
 /// A ledger entry this document posted or reversed, linked to its journal.
@@ -456,11 +457,37 @@ impl Detail {
     async fn body(&self, db: &bilibi_database::Db, scope: &Scope) -> Result<String> {
         let display = self.pages.display(db, scope).await?;
         let mut flash = NO_FLASH;
+        let mut flash_action = Html::EMPTY;
         if let Some((kind, message)) = &self.flash {
             match kind {
                 StatusKind::Success => flash.success = message,
                 StatusKind::Info => flash.info = message,
-                _ => flash.error = message,
+                _ => {
+                    flash.error = message;
+                    if message.contains("e-invoice settings") {
+                        let href = super::control::settings_href(scope);
+                        flash_action = render(Button {
+                            id: "einvoice-document-settings",
+                            href: &href,
+                            body: Html::text("E-invoice settings"),
+                            ..Button::default()
+                        })?;
+                    } else if message.contains("System settings") {
+                        flash_action = render(Button {
+                            id: "einvoice-document-storage-settings",
+                            href: "/system/settings",
+                            body: Html::text("File storage settings"),
+                            ..Button::default()
+                        })?;
+                    } else if message.contains("consolidate the month again") {
+                        flash_action = render(Button {
+                            id: "einvoice-document-consolidation",
+                            href: "/finance/einvoice/consolidation",
+                            body: Html::text("Go to consolidation"),
+                            ..Button::default()
+                        })?;
+                    }
+                }
             }
         }
         let mut view = View {
@@ -481,6 +508,7 @@ impl Detail {
             attention: vec![],
             dialog: Html::EMPTY,
             flash,
+            flash_action,
         };
         if let Some(d) = &self.document {
             view.title_actions = bilibi_ui::Html::EMPTY;

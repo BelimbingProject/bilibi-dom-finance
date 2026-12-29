@@ -26,6 +26,8 @@ use jiff::{civil::Date, Timestamp};
 use serde_json::Value;
 use std::{collections::HashMap, sync::Arc};
 
+pub(super) use setup::settings_href;
+
 pub(crate) const SERVICE: &str = "finance/einvoice.control_pages";
 
 #[derive(Clone)]
@@ -286,7 +288,7 @@ impl State {
         })?];
         match self.operation() {
             "consolidation" => parts.extend(self.consolidation_parts(db, scope, &display).await?),
-            _ => parts.extend(self.setup_parts(&display)?),
+            _ => parts.extend(self.setup_parts(&display, setup_href.as_deref())?),
         }
         let mut flash = NO_FLASH;
         if let Some((kind, text)) = &self.flash {
