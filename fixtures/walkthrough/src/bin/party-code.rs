@@ -203,7 +203,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     assert_eq!(
         own["result"]["records"],
-        json!([{"id":consumer.id,"payment_terms_days":45,"cash_discount_term_id":null,"active":false}])
+        json!([{"id":consumer.id,"payment_terms_days":45,"cash_discount_term_id":null,"default_tax_code_id":null,"active":false}])
     );
     ar.update_customer(
         db,
