@@ -625,6 +625,19 @@ impl State {
         let event = format!("grid_{index}");
         let mut table = FlexTable::new(&columns.id, columns.flex_columns(), rows)
             .sorted(self.list.sort_by.as_deref(), self.list.sort_dir);
+        if columns.id == "payroll-claims-table" {
+            table = table.phone_columns(&[
+                "reference",
+                "standing",
+                "amount",
+                "paid",
+                "category",
+                "date",
+            ]);
+        } else if columns.id == "payroll-postings-table" {
+            table =
+                table.phone_columns(&["source", "standing", "entry", "total", "date", "reason"]);
+        }
         table.zoom = columns.zoom;
         table.suggestions = columns.flex_suggestions();
         table.event = &event;
