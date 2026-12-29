@@ -21,6 +21,7 @@ pub(super) fn attention(
     flag: Attention,
     d: &DocumentView,
     can_retry: bool,
+    linked_note: Option<&super::linked_note::Target>,
 ) -> Result<(&'static str, Html)> {
     let (key, mut message) = attention_text(flag);
     let sandbox = d.document.environment == "sandbox";
@@ -41,18 +42,33 @@ pub(super) fn attention(
             "retry_reversal",
             "Reverse the entry",
         )),
+        Attention::RejectionRequested => match linked_note {
+            Some(super::linked_note::Target::Standalone) => Some((
+                "einvoice-attention-linked-note",
+                "open_linked_note",
+                "Linked note",
+            )),
+            _ => None,
+        },
         _ => None,
     };
-    let mut setup_href: Option<String> = None;
+    let mut link: Option<(String, &'static str)> = match flag {
+        Attention::RejectionRequested => linked_note
+            .and_then(|target| target.href().map(|href| (href.to_owned(), target.label()))),
+        _ => None,
+    };
     match flag {
         Attention::PostingFailed => {
             if let Some(reason) = why("posting_failed") {
                 // Accounts not chosen yet are chosen on the setup page.
                 if reason.starts_with("Choose the ") {
                     action = None;
-                    setup_href = Some(format!(
-                        "/finance/einvoice/setup#{}",
-                        super::posting_accounts::ANCHOR
+                    link = Some((
+                        format!(
+                            "/finance/einvoice/setup#{}",
+                            super::posting_accounts::ANCHOR
+                        ),
+                        "Choose accounts",
                     ));
                 }
                 message = format!("Valid, but not in the books yet. {reason}");
@@ -74,11 +90,11 @@ pub(super) fn attention(
         }
         _ => {}
     }
-    let html = if let Some(href) = setup_href {
+    let html = if let Some((href, label)) = link {
         render(WithLink {
             text: &message,
             href: &href,
-            link: "Choose accounts",
+            link: label,
         })?
     } else if let Some((id, event, label)) = action {
         let mut out = Html::text(&message);

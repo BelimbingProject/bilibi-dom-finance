@@ -204,7 +204,7 @@ impl Einvoice {
     }
 }
 
-fn review(company: i64, prepared: &PreparedIssue) -> Value {
+pub(super) fn review(company: i64, prepared: &PreparedIssue) -> Value {
     json!({"company_id":company,"authority":Einvoice::authority().id(),
         "summary":"Issue an immutable fiscal document linked to its source. No submission or new ledger entry.",
         "changes":prepared})
@@ -774,6 +774,7 @@ pub(super) fn output() -> Value {
 inventory::submit! { Contribution::new(DEFINITIONS,"finance/einvoice.operations",Provenance {module:MODULE,source:file!(),line:line!()},&Definitions {
     operations:&[
         Operation {key:"finance.einvoice.document.issue",title:"Issue an e-invoice document",summary:"Record an immutable fiscal document linked to a Receivables or Payables entry. Requires ledger view too. Does not submit or post a second entry.",keywords:&["invoice","self-billed","tax document"],capability:ISSUE,input:issue,output,handler:Handler::SafeWrite(&Issue),channels:Channels::Every,step_up:&[]},
+        Operation {key:crate::linked_note::KEY,title:"Issue a linked e-invoice note",summary:"Record a credit, debit or refund note linked to a validated standalone e-invoice without submitting it.",keywords:&["credit note","debit note","refund note"],capability:ISSUE,input:crate::linked_note::schema,output,handler:Handler::SafeWrite(&crate::linked_note::IssueNote),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.einvoice.document.submit",title:"Send an e-invoice to the tax authority",summary:"Queue an issued, released, refused or invalid document for submission. The authority's answer arrives later as a new status; read the document to see it.",keywords:&["submit","send","MyInvois"],capability:SUBMIT,input:get,output,handler:Handler::SafeWrite(&Submit),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.einvoice.document.refresh",title:"Refresh an e-invoice status",summary:"Queue a status check with the tax authority. Pass the returned job_id to finance.einvoice.document.get to track it.",keywords:&["refresh","status","MyInvois"],capability:SUBMIT,input:get,output,handler:Handler::SafeWrite(&clearance_requests::Request::Refresh),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.einvoice.document.cancel",title:"Cancel an e-invoice",summary:"Request cancellation of a valid or buyer-rejected e-invoice before its deadline. Give a reason of 1 to 300 characters. Track the job_id with finance.einvoice.document.get.",keywords:&["cancel","cancellation","MyInvois"],capability:CANCEL,input:clearance_requests::cancel_input,output,handler:Handler::SafeWrite(&clearance_requests::Request::Cancel),channels:Channels::Every,step_up:&[]},

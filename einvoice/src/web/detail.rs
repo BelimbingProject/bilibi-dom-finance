@@ -2,7 +2,7 @@
 use super::attention::attention;
 use super::*;
 use crate::myinvois::TAX_PLACES;
-use crate::{DocumentView, PartySnapshot, StatusEvent, CANCEL, SUBMIT, VIEW};
+use crate::{DocumentView, PartySnapshot, StatusEvent, CANCEL, ISSUE, SUBMIT, VIEW};
 use bilibi_finance_ledger::{bottom_panels, resolve_panels, MountedPanel, RecordPanel};
 use bilibi_ui::{
     history::{Circle, Details, Event, History, Person},
@@ -25,6 +25,7 @@ pub(super) struct Detail {
     framed: bool,
     cancelling: bool,
     confirming: bool,
+    linked_note: Option<linked_note::LinkedNoteModal>,
     reason: String,
     copied: Option<bool>,
     flash: Option<(StatusKind, String)>,
@@ -253,6 +254,7 @@ impl Detail {
             )?,
             cancelling: false,
             confirming: false,
+            linked_note: None,
             reason: String::new(),
             copied: None,
             flash: None,
@@ -458,6 +460,16 @@ impl Detail {
         let display = self.pages.display(db, scope).await?;
         let mut flash = NO_FLASH;
         let mut flash_action = Html::EMPTY;
+        let note_target = if let Some(d) = &self.document {
+            let can_issue = self.pages.allowed(db, scope, ISSUE).await?;
+            linked_note::target(
+                d,
+                can_issue,
+                self.source_records.first().is_some_and(Option::is_some),
+            )
+        } else {
+            None
+        };
         if let Some((kind, message)) = &self.flash {
             match kind {
                 StatusKind::Success => flash.success = message,
@@ -486,6 +498,24 @@ impl Detail {
                             body: Html::text("Go to consolidation"),
                             ..Button::default()
                         })?;
+                    } else if message.contains("cancellation window has closed") {
+                        if let Some(target) = &note_target {
+                            flash_action = render(match target.href() {
+                                Some(href) => Button {
+                                    id: "einvoice-document-flash-linked-note",
+                                    href,
+                                    body: Html::text(target.label()),
+                                    ..Button::default()
+                                },
+                                None => Button {
+                                    id: "einvoice-document-flash-linked-note",
+                                    event: "open_linked_note",
+                                    button_type: "button",
+                                    body: Html::text(target.label()),
+                                    ..Button::default()
+                                },
+                            })?;
+                        }
                     }
                 }
             }
@@ -537,7 +567,7 @@ impl Detail {
             view.attention = d
                 .attention
                 .iter()
-                .map(|flag| attention(*flag, d, can_retry))
+                .map(|flag| attention(*flag, d, can_retry, note_target.as_ref()))
                 .collect::<Result<_>>()?;
             view.actions = panels::Actions {
                 submit: can_submit
@@ -547,6 +577,7 @@ impl Detail {
                         && crate::documents::RELEASING.contains(&d.status.as_str())),
                 refresh: can_submit && d.document_uuid.is_some(),
                 cancel: can_cancel && ["valid", "rejected"].contains(&d.status.as_str()),
+                linked_note: note_target,
                 pdf_href: d
                     .pdf_artifact_id
                     .as_ref()
@@ -880,7 +911,9 @@ impl Detail {
             ))?;
         }
         view.dialog =
-            if self.confirming {
+            if let Some(modal) = &self.linked_note {
+                modal.dialog()?
+            } else if self.confirming {
                 render(
                     ConfirmDialog {
                         id: "einvoice-document-cancel-confirmation",
@@ -933,31 +966,98 @@ impl LiveState<Scope, Error> for Detail {
             // What this event's action said. The host records a refusal in
             // Base Audit from the reply's notice, not from the painted flash.
             let mut notice = None;
+            let mut opened = None;
             let reload = match request.input {
                 LiveInput::Event(value) => {
-                    // Bilimbi keeps a flash across table, copy and typing
-                    // events; only an action replaces it.
                     let action = value.get("type").and_then(serde_json::Value::as_str);
-                    let acts = !matches!(
-                        action,
-                        Some("lines_grid" | "sources_grid")
-                            | Some(
-                                "link-copied" | "cancel_reason" | "close_cancel" | "clear-flash"
-                            )
-                    );
-                    if acts {
+                    if action == Some("open_linked_note") {
                         self.flash = None;
+                        self.cancelling = false;
+                        self.confirming = false;
+                        if !self.pages.allowed(request.db, request.scope, ISSUE).await? {
+                            self.flash =
+                                Some((StatusKind::Error, bilibi_ui::forbidden("issue e-invoices")));
+                            notice = self.flash.clone();
+                        } else if let Some(d) = &self.document {
+                            if linked_note::target(d, true, false)
+                                == Some(linked_note::Target::Standalone)
+                            {
+                                self.linked_note = Some(
+                                    linked_note::LinkedNoteModal::open(
+                                        request.db,
+                                        &self.pages,
+                                        request.scope,
+                                        d,
+                                    )
+                                    .await?,
+                                );
+                            }
+                        }
+                        false
+                    } else if matches!(
+                        action,
+                        Some(
+                            "close_linked_note"
+                                | "linked_note_change"
+                                | "linked_note_add_line"
+                                | "linked_note_remove_line"
+                                | linked_note::EVENT
+                        )
+                    ) {
+                        if let Some(modal) = self.linked_note.as_mut() {
+                            match modal
+                                .event(
+                                    request.db,
+                                    &self.pages,
+                                    request.scope,
+                                    request.credential,
+                                    value,
+                                )
+                                .await?
+                            {
+                                linked_note::Outcome::Stay => {}
+                                linked_note::Outcome::Close => self.linked_note = None,
+                                linked_note::Outcome::Opened(href, flash) => {
+                                    self.linked_note = None;
+                                    opened = Some((href, flash));
+                                }
+                            }
+                        }
+                        false
+                    } else {
+                        // Bilimbi keeps a flash across table, copy and typing
+                        // events; only an action replaces it.
+                        let acts = !matches!(
+                            action,
+                            Some("lines_grid" | "sources_grid")
+                                | Some(
+                                    "link-copied"
+                                        | "cancel_reason"
+                                        | "close_cancel"
+                                        | "clear-flash"
+                                )
+                        );
+                        if acts {
+                            self.flash = None;
+                        }
+                        let reload = self
+                            .event(request.db, request.scope, request.credential, value)
+                            .await?;
+                        if acts {
+                            notice = self.flash.clone();
+                        }
+                        reload
                     }
-                    let reload = self
-                        .event(request.db, request.scope, request.credential, value)
-                        .await?;
-                    if acts {
-                        notice = self.flash.clone();
-                    }
-                    reload
                 }
                 _ => true,
             };
+            if let Some((redirect, flash)) = opened {
+                return Ok(LiveBody {
+                    redirect: Some(redirect),
+                    flash: Some(flash),
+                    ..Default::default()
+                });
+            }
             if reload || self.document.is_none() {
                 self.load(request.db, request.scope).await?;
             }

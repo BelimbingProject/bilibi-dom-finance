@@ -40,6 +40,7 @@ mod documents;
 mod draft;
 mod evidence;
 mod fiscal;
+mod linked_note;
 mod list;
 pub mod myinvois;
 mod pdf;

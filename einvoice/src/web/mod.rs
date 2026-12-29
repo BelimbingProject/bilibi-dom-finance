@@ -3,6 +3,7 @@ mod attention;
 pub(crate) mod control;
 mod detail;
 mod index;
+mod linked_note;
 mod messages;
 mod new_document;
 mod panels;
@@ -312,6 +313,8 @@ inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_reg
     contracts: &[
         (new_document::EVENT, new_document::ISSUE),
         (new_document::EVENT, new_document::SUBMIT),
+        (linked_note::EVENT, linked_note::ISSUE),
+        (linked_note::EVENT, new_document::SUBMIT),
         ("submit", new_document::SUBMIT),
         ("retry_posting", "finance.einvoice.posting.retry"),
         ("retry_reversal", "finance.einvoice.reversal.retry"),
