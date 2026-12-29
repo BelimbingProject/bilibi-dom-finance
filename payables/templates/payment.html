@@ -5,6 +5,6 @@
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
 {% call ui::page(id="payables-payment", variant=bilibi_ui::PageVariant::Detail) %}
 {% call ui::header(subtitle=subtitle, title_actions=title_actions, actions=actions) %}{{ title }}{% endcall %}
-{{ layout|safe }}
-{% if let Some(dialog) = dialog %}{{ dialog|safe }}{% endif %}
+{% call ui::stack(parts=parts, wide=true) %}{% endcall %}
+{% if let Some(dialog) = dialog %}{{ dialog }}{% endif %}
 {% endcall %}

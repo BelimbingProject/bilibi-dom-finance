@@ -19,6 +19,7 @@ mod payment_dialog;
 mod payment_form;
 mod payments;
 mod setup;
+mod supplier_issues;
 mod vendors;
 
 pub(crate) use downloads::{Downloads, FILES};

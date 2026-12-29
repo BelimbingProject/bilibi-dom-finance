@@ -81,6 +81,7 @@ mod party_sync;
 mod settings;
 mod source;
 mod store;
+mod supplier_issues;
 mod web;
 
 use bilibi_agent_api::OperationClient;

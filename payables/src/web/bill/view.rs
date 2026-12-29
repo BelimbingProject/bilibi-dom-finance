@@ -179,6 +179,14 @@ impl Bill {
         if !advances.is_empty() {
             parts.push(advances);
         }
+        if let Some(check) = super::super::supplier_issues::bill_card(
+            &self.supplier_issues,
+            d.id,
+            &d.status,
+            can.create && can.approve,
+        )? {
+            parts.push(check);
+        }
         if let Some(attention) = self.attention(d)? {
             parts.push(attention);
         }
@@ -188,6 +196,13 @@ impl Bill {
             summary,
         )?);
         let mut title_actions = status;
+        if !self.supplier_issues.is_empty() {
+            title_actions.push(&f::badge(
+                "Needs supplier check",
+                BadgeKind::Warning,
+                false,
+            )?);
+        }
         if let Some(status) = d.match_status.as_deref() {
             title_actions.push(&f::match_badge(status, "Match: ")?);
         }

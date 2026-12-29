@@ -1349,7 +1349,20 @@ impl ReadHandler for Read {
                     ),
                     Self::DocumentSummary=>json!(owner()?.summarize_documents_on(c,s,company,v.get("as_of").filter(|d|!d.is_null()).map(|_|date(v,"as_of")).transpose()?).await?),
                     Self::Document=>document::get(c,s,company,v).await?,
-                    Self::Request=>json!(payments::request(c,tenant,company,id(v,"request_id")?).await?),
+                    Self::Request => {
+                        let req = payments::request(c, tenant, company, id(v, "request_id")?).await?;
+                        let issues = crate::supplier_issues::for_request(
+                            c,
+                            &owner()?.parties,
+                            s,
+                            company,
+                            req.id,
+                        )
+                        .await?;
+                        let mut value = json!(req);
+                        value["supplier_issues"] = json!(issues);
+                        value
+                    }
                     Self::Payment=>json!(payments::payment(c,tenant,company,id(v,"payment_id")?).await?),
                     Self::Taxes|Self::Documents|Self::Requests|Self::Payments=>{
                         let vendor=v["vendor_id"].as_i64();
