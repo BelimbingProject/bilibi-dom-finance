@@ -263,7 +263,7 @@ impl Consolidation {
         let matched_count = pairs.iter().filter(|pair| pair.matched).count();
         let difference_count = pairs.len() - matched_count;
 
-        let unassigned = store::unassigned_lines(client, tenant, book.id, from, to)
+        let unassigned = unassigned_lines(client, tenant, book.id, from, to)
             .await?
             .into_iter()
             .map(|line| IntercompanyUnassigned {
@@ -300,4 +300,68 @@ impl Consolidation {
             other_display: display(other_total, units),
         })
     }
+}
+
+/// One elimination line whose counterpart company is not readable: the member
+/// row is missing, so no pair can be built from it. The check lists it as
+/// unassigned instead of guessing a company from the entry's text.
+struct UnassignedLine {
+    entry_id: i64,
+    period: String,
+    description: String,
+    template_name: String,
+    account_code: String,
+    side: String,
+    amount: Decimal,
+    counterpart_member_id: i64,
+    counterpart_company_id: Option<i64>,
+    counterpart_company_name: Option<String>,
+}
+
+/// Lines in the month pair that no pair could be built from, bounded by the book.
+async fn unassigned_lines(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    book_id: i64,
+    from: Date,
+    to: Date,
+) -> Result<Vec<UnassignedLine>> {
+    let from = from.to_string();
+    let to = to.to_string();
+    Ok(client
+        .query(
+            "SELECT e.id, to_char(e.period, 'YYYY-MM'), e.description, \
+               COALESCE(t.name, ''), l.account_code, l.side, l.amount, \
+               l.counterpart_member_id, m.company_id, c.name \
+             FROM finance_consolidation_entries e \
+             JOIN finance_consolidation_books b \
+               ON b.tenant_id = e.tenant_id AND b.id = e.book_id \
+             JOIN finance_consolidation_entry_lines l \
+               ON l.tenant_id = e.tenant_id AND l.entry_id = e.id \
+             LEFT JOIN finance_consolidation_templates t \
+               ON t.tenant_id = e.tenant_id AND t.id = e.template_id \
+             LEFT JOIN finance_consolidation_members m \
+               ON m.tenant_id = l.tenant_id AND m.id = l.counterpart_member_id \
+             LEFT JOIN companies c ON c.tenant_id = m.tenant_id AND c.id = m.company_id \
+             WHERE e.tenant_id = $1 AND b.id = $2 AND e.status <> 'discarded' \
+               AND e.period >= $3::text::date AND e.period <= $4::text::date \
+               AND m.id IS NULL \
+             ORDER BY e.id, l.position",
+            &[&tenant, &book_id, &from, &to],
+        )
+        .await?
+        .into_iter()
+        .map(|row| UnassignedLine {
+            entry_id: row.get(0),
+            period: row.get(1),
+            description: row.get(2),
+            template_name: row.get(3),
+            account_code: row.get(4),
+            side: row.get(5),
+            amount: row.get(6),
+            counterpart_member_id: row.get(7),
+            counterpart_company_id: row.get(8),
+            counterpart_company_name: row.get(9),
+        })
+        .collect())
 }

@@ -2,7 +2,7 @@
 //! the templates kept per group, and the entries prepared, posted and
 //! reversed. A person with a role but no company desk keeps it; a prepared
 //! entry is posted by a second person.
-use super::{render, Pages, Screen as GroupScreen};
+use super::{render, Pages};
 use crate::elimination_types::{EntryStatus, LineSide};
 use crate::{ConsolidationError, APPROVE, MANAGE};
 use bilibi_database::{Db, Error};
@@ -11,10 +11,7 @@ use bilibi_module_registry::contributions::{Access, CompanyScope, Method, Route,
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    page::{
-        LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, Page, PageBody, PageFuture,
-        PageRequest,
-    },
+    page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     CommitStates, CommitStatus, FlashGroup, FlashMap, PageVariant,
 };
 use serde_json::{json, Value};
@@ -825,108 +822,6 @@ impl LiveState<Scope, Error> for Screen {
                 query,
                 ..LiveBody::default()
             })
-        })
-    }
-}
-
-impl Page<Scope, Error> for Pages {
-    fn title(&self, operation: &str) -> Option<&'static str> {
-        Some(match operation {
-            "eliminations" => "Eliminations",
-            "intercompany" => "Intercompany check",
-            _ => "Consolidation",
-        })
-    }
-    fn render<'a>(&'a self, request: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
-        Box::pin(async move {
-            let scope = request.scope.ok_or(Error::Unauthorized)?;
-            let html = if request.operation == "intercompany" {
-                let group_id = request
-                    .path
-                    .get("id")
-                    .and_then(|id| id.parse::<i64>().ok())
-                    .filter(|id| *id > 0)
-                    .ok_or(Error::NotFound)?;
-                let mut state =
-                    super::intercompany::Screen::new(self.clone(), group_id, request.query);
-                state
-                    .update(LiveRequest {
-                        db: request.db,
-                        scope,
-                        credential: "",
-                        input: LiveInput::Refresh,
-                    })
-                    .await?
-                    .html
-            } else if request.operation == "eliminations" {
-                let group_id = request
-                    .path
-                    .get("id")
-                    .and_then(|id| id.parse::<i64>().ok())
-                    .filter(|id| *id > 0)
-                    .ok_or(Error::NotFound)?;
-                let mut state = Screen::new(self.clone(), group_id, request.query);
-                state
-                    .update(LiveRequest {
-                        db: request.db,
-                        scope,
-                        credential: "",
-                        input: LiveInput::Refresh,
-                    })
-                    .await?
-                    .html
-            } else {
-                let mut state = GroupScreen::new(self.clone());
-                state
-                    .update(LiveRequest {
-                        db: request.db,
-                        scope,
-                        credential: "",
-                        input: LiveInput::Refresh,
-                    })
-                    .await?
-                    .html
-            };
-            Ok(PageBody {
-                html,
-                live: true,
-                title: None,
-            })
-        })
-    }
-    fn mount<'a>(
-        &'a self,
-        request: PageRequest<'a, Scope>,
-    ) -> bilibi_ui::page::MountFuture<'a, Scope, Error> {
-        Box::pin(async move {
-            if request.operation == "intercompany" {
-                let group_id = request
-                    .path
-                    .get("id")
-                    .and_then(|id| id.parse::<i64>().ok())
-                    .filter(|id| *id > 0)
-                    .ok_or(Error::NotFound)?;
-                return Ok(Some(Box::new(super::intercompany::Screen::new(
-                    self.clone(),
-                    group_id,
-                    request.query,
-                )) as Box<dyn LiveState<Scope, Error>>));
-            }
-            if request.operation == "eliminations" {
-                let group_id = request
-                    .path
-                    .get("id")
-                    .and_then(|id| id.parse::<i64>().ok())
-                    .filter(|id| *id > 0)
-                    .ok_or(Error::NotFound)?;
-                return Ok(Some(
-                    Box::new(Screen::new(self.clone(), group_id, request.query))
-                        as Box<dyn LiveState<Scope, Error>>,
-                ));
-            }
-            Ok(Some(
-                Box::new(GroupScreen::new(self.clone())) as Box<dyn LiveState<Scope, Error>>
-            ))
         })
     }
 }

@@ -11,7 +11,10 @@ use bilibi_module_registry::{
 };
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
+    page::{
+        LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, Page, PageBody, PageFuture,
+        PageRequest,
+    },
     CommitStates, CommitStatus, FlashGroup, FlashMap, Html, PageVariant, StatusKind,
 };
 use serde_json::{json, Value};
@@ -608,6 +611,108 @@ impl LiveState<Scope, Error> for Screen {
                 notice,
                 ..LiveBody::default()
             })
+        })
+    }
+}
+
+impl Page<Scope, Error> for Pages {
+    fn title(&self, operation: &str) -> Option<&'static str> {
+        Some(match operation {
+            "eliminations" => "Eliminations",
+            "intercompany" => "Intercompany check",
+            _ => "Consolidation",
+        })
+    }
+    fn render<'a>(&'a self, request: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
+        Box::pin(async move {
+            let scope = request.scope.ok_or(Error::Unauthorized)?;
+            let html = if request.operation == "intercompany" {
+                let group_id = request
+                    .path
+                    .get("id")
+                    .and_then(|id| id.parse::<i64>().ok())
+                    .filter(|id| *id > 0)
+                    .ok_or(Error::NotFound)?;
+                let mut state = intercompany::Screen::new(self.clone(), group_id, request.query);
+                state
+                    .update(LiveRequest {
+                        db: request.db,
+                        scope,
+                        credential: "",
+                        input: LiveInput::Refresh,
+                    })
+                    .await?
+                    .html
+            } else if request.operation == "eliminations" {
+                let group_id = request
+                    .path
+                    .get("id")
+                    .and_then(|id| id.parse::<i64>().ok())
+                    .filter(|id| *id > 0)
+                    .ok_or(Error::NotFound)?;
+                let mut state = eliminations::Screen::new(self.clone(), group_id, request.query);
+                state
+                    .update(LiveRequest {
+                        db: request.db,
+                        scope,
+                        credential: "",
+                        input: LiveInput::Refresh,
+                    })
+                    .await?
+                    .html
+            } else {
+                let mut state = Screen::new(self.clone());
+                state
+                    .update(LiveRequest {
+                        db: request.db,
+                        scope,
+                        credential: "",
+                        input: LiveInput::Refresh,
+                    })
+                    .await?
+                    .html
+            };
+            Ok(PageBody {
+                html,
+                live: true,
+                title: None,
+            })
+        })
+    }
+    fn mount<'a>(
+        &'a self,
+        request: PageRequest<'a, Scope>,
+    ) -> bilibi_ui::page::MountFuture<'a, Scope, Error> {
+        Box::pin(async move {
+            if request.operation == "intercompany" {
+                let group_id = request
+                    .path
+                    .get("id")
+                    .and_then(|id| id.parse::<i64>().ok())
+                    .filter(|id| *id > 0)
+                    .ok_or(Error::NotFound)?;
+                return Ok(Some(Box::new(intercompany::Screen::new(
+                    self.clone(),
+                    group_id,
+                    request.query,
+                )) as Box<dyn LiveState<Scope, Error>>));
+            }
+            if request.operation == "eliminations" {
+                let group_id = request
+                    .path
+                    .get("id")
+                    .and_then(|id| id.parse::<i64>().ok())
+                    .filter(|id| *id > 0)
+                    .ok_or(Error::NotFound)?;
+                return Ok(Some(Box::new(eliminations::Screen::new(
+                    self.clone(),
+                    group_id,
+                    request.query,
+                )) as Box<dyn LiveState<Scope, Error>>));
+            }
+            Ok(Some(
+                Box::new(Screen::new(self.clone())) as Box<dyn LiveState<Scope, Error>>
+            ))
         })
     }
 }
