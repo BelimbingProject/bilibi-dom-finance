@@ -79,6 +79,8 @@ pub(super) fn configure() -> Value {
             "counter_card_account_id": identifier(),
             "counter_qr_account_id": identifier(),
             "auto_issue_delivery_invoices": boolean(),
+            "default_tax_code_id": identifier(),
+            "clear_default_tax_code": boolean(),
             "create_default_series": {
                 "type": "boolean",
                 "description": "When true, also create standard numbering series (INV, CN, REC) for any kind without an active series whose code and prefix are unused."
@@ -121,7 +123,7 @@ pub(super) fn tax_update() -> Value {
     )
 }
 fn customer_own_fields() -> Value {
-    json!({"payment_terms_days":{"type":"integer","minimum":0,"maximum":3650},"cash_discount_term_id":identifier(),"clear_cash_discount_term":boolean(),"active":boolean()})
+    json!({"default_tax_code_id":identifier(),"clear_default_tax_code":boolean(),"payment_terms_days":{"type":"integer","minimum":0,"maximum":3650},"cash_discount_term_id":identifier(),"clear_cash_discount_term":boolean(),"active":boolean()})
 }
 fn company_creation() -> Value {
     object(
@@ -162,7 +164,7 @@ pub(super) fn customers() -> Value {
             "page_size":{"type":"integer","minimum":1,"maximum":100},
             "customer_ids":{"type":"array","items":identifier(),"description":"Only these customers."},
             "contacts":{"type":"boolean","description":"False leaves out email, phone, tax ID and registration number. Default true."},
-            "finance_only":{"type":"boolean","description":"True answers only id, payment_terms_days, cash_discount_term_id and active, with no Core read. Default false."}
+            "finance_only":{"type":"boolean","description":"True answers only id, payment_terms_days, default_tax_code_id, cash_discount_term_id and active, with no Core read. Default false."}
         }),
     )
 }

@@ -8,7 +8,7 @@ use bilibi_database::{Error, Result};
 use bilibi_datetime::DisplayContext;
 use bilibi_finance_ledger::PartyReview;
 use bilibi_tenancy::Scope;
-use bilibi_ui::{Facts, Html};
+use bilibi_ui::{Alert, Facts, Html, StatusKind};
 use serde_json::{json, Value};
 
 const CONTRACT: &str = "finance.receivables.document.issue";
@@ -81,7 +81,7 @@ impl Issue {
             .and_then(|total| total.parse::<rust_decimal::Decimal>().ok())
             .map_or_else(String::new, |total| {
                 format!(
-                    "{} {}",
+                    "{}\u{a0}{}",
                     doc_figures.decimal(total),
                     if doc_currency.is_empty() {
                         &figures.currency
@@ -92,10 +92,8 @@ impl Issue {
             });
         let reference = text("document_reference").unwrap_or("its number");
         let detail = match (credit, date("due_date")) {
-            (false, Some(due)) => format!(
-                "It becomes {reference}, due {due}. You cannot edit it afterwards; to correct it, issue a credit note."
-            ),
-            _ => format!("It becomes {reference}. You cannot edit it afterwards."),
+            (false, Some(due)) => format!("{reference} is due on {due}."),
+            _ => format!("You cannot edit {reference} after issue."),
         };
         // The draft's own date, or today's when it was saved without one.
         let today = self.review["changes"]["facts"]["draft"]["issue_date"].is_null();
@@ -173,6 +171,22 @@ impl Issue {
             items.push(f::fact("Address", &address));
         }
         let mut body = Html::EMPTY;
+        let untaxed = self.review["changes"]["facts"]["lines_without_tax_warning"]
+            .as_u64()
+            .unwrap_or_default();
+        if untaxed > 0 {
+            let warning = if untaxed == 1 {
+                "1 line has no tax code.".into()
+            } else {
+                format!("{untaxed} lines have no tax code.")
+            };
+            body.push(&render(Alert {
+                kind: StatusKind::Warning,
+                id: "receivables-issue-tax-warning",
+                class: "mb-2",
+                body: Html::text(&warning),
+            })?);
+        }
         body.push(&render(Facts {
             id: "receivables-invoice-party-review",
             items,

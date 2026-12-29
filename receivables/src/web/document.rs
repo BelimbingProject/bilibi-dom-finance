@@ -729,6 +729,12 @@ impl Document {
             "edit_lines" => {
                 if let Some(d) = self.record.as_ref().filter(|_| self.editable()) {
                     let mut lines = Lines::of(&d.lines);
+                    if d.kind == "invoice" {
+                        let company_tax = super::tax::company(&self.pages, db, scope).await?;
+                        let customer_tax =
+                            self.customer.as_ref().and_then(|c| c.default_tax_code_id);
+                        lines.suggest_tax(&self.tax_codes, customer_tax, company_tax);
+                    }
                     lines.set_whole(d.part_of.clone());
                     lines.set_offers(
                         crate::web::lines::dimension_offers(&self.pages, db, scope).await?,

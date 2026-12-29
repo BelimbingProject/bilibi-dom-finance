@@ -17,6 +17,7 @@ const CONTRACT: &str = "finance.receivables.customer.list";
 struct Own {
     id: i64,
     payment_terms_days: i32,
+    default_tax_code_id: Option<i64>,
     cash_discount_term_id: Option<i64>,
     active: bool,
 }
@@ -63,6 +64,7 @@ impl CustomerList {
                 if let Ok(at) = self.all.binary_search_by_key(&own.id, |c| c.id) {
                     let customer = &mut self.all[at];
                     customer.payment_terms_days = own.payment_terms_days;
+                    customer.default_tax_code_id = own.default_tax_code_id;
                     customer.cash_discount_term_id = own.cash_discount_term_id;
                     customer.active = own.active;
                 }

@@ -10,7 +10,7 @@ mod tables;
 use super::{
     company_pick::{self, Relation},
     format::{self as f},
-    render, Flash, Pages, Written, CUSTOMERS, INVOICES, RECEIPTS,
+    render, tax, Flash, Pages, Written, CUSTOMERS, INVOICES, RECEIPTS,
 };
 use crate::{
     CashDiscountTerm, Customer as Record, Document, PartyFacts, Payment, MANAGE_CUSTOMERS,
@@ -52,6 +52,7 @@ pub(super) struct Customer {
     documents: Vec<Document>,
     payments: Vec<Payment>,
     cash_discount_terms: Vec<CashDiscountTerm>,
+    taxes: Vec<crate::TaxCode>,
     can_edit: bool,
     /// Whether a new customer relationship may be recorded in Companies.
     may_record: bool,
@@ -78,6 +79,7 @@ impl Customer {
             documents: vec![],
             payments: vec![],
             cash_discount_terms: vec![],
+            taxes: vec![],
             can_edit: false,
             may_record: false,
             can_invoice: false,
@@ -147,6 +149,16 @@ impl Customer {
         self.can_invoice = self.pages.allowed(db, scope, MANAGE_DOCUMENTS).await?;
         self.can_receive = self.pages.allowed(db, scope, POST_PAYMENTS).await?;
         self.figures = self.pages.figures(db, scope).await;
+        self.taxes = self
+            .pages
+            .read_all(
+                db,
+                scope,
+                "finance.receivables.tax_code.list",
+                json!({}),
+                ("after_code", "next_after_code"),
+            )
+            .await?;
         self.cash_discount_terms = self
             .pages
             .read_all(
@@ -293,6 +305,15 @@ impl Customer {
             }
             items.push(f::fact_html(label, render(InlineEdit { field })?));
         }
+        if self.taxes.iter().any(|c| c.active) || c.default_tax_code_id.is_some() {
+            items.push(tax::fact(
+                &self.taxes,
+                c.default_tax_code_id,
+                Some(c.id),
+                self.can_edit,
+                &self.statuses,
+            )?);
+        }
         if !self.cash_discount_terms.is_empty() || c.cash_discount_term_id.is_some() {
             let current = c
                 .cash_discount_term_id
@@ -429,7 +450,6 @@ impl Customer {
             body: {
                 let mut b = render(SectionHeading {
                     title: "Contact details",
-                    description: "Synced from the company record for future invoices only.",
                     ..SectionHeading::default()
                 })?;
                 b.push(&render(Facts {
@@ -629,6 +649,7 @@ impl Customer {
             .iter()
             .find(|(k, _)| *k == key)
             .map(|(_, l)| *l)
+            .or((key == tax::KEY).then_some(tax::LABEL))
             .or((key == "active").then_some("Status"))
             .or((key == "cash_discount_term_id").then_some("Early-payment cash discount"))
             .ok_or(Error::Invalid)?;
@@ -639,6 +660,11 @@ impl Customer {
         let mut input = json!({"customer_id": self.id});
         let mut shown = submitted.clone();
         match key {
+            tax::KEY => {
+                input = tax::input(&submitted);
+                input["customer_id"] = json!(self.id);
+                shown = tax::label(&self.taxes, submitted.parse().ok(), "Company default");
+            }
             "active" => input["active"] = json!(submitted == "true"),
             "cash_discount_term_id" => {
                 if submitted.is_empty() {

@@ -80,6 +80,11 @@ impl Documents {
             default_rate_type,
         ));
         if let Some(form) = &mut self.create {
+            if !form.credit() {
+                form.company_tax = crate::web::tax::company(&self.pages, db, scope).await?;
+                form.lines
+                    .suggest_tax(&self.tax_codes, None, form.company_tax);
+            }
             form.load_dimensions(db, scope, &self.pages).await?;
         }
         Ok(true)
@@ -216,6 +221,8 @@ impl Documents {
                         .filter(|tid| self.cash_discount_terms.iter().any(|t| t.id == *tid && t.active));
                     if let Some(form) = self.create.as_mut() {
                         form.customer = id.to_string();
+                        let customer_tax = self.customers.iter().find(|c| c.id == id).and_then(|c| c.default_tax_code_id);
+                        form.lines.suggest_tax(&self.tax_codes, customer_tax, form.company_tax);
                         if let Some(tid) = default_term {
                             form.cash_discount_term_id = tid.to_string();
                         }

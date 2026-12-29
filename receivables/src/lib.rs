@@ -11,6 +11,7 @@ mod configuration;
 mod contra;
 mod contributions;
 mod counter;
+mod default_tax;
 mod deliveries;
 mod document_page;
 mod documents;
@@ -117,7 +118,8 @@ inventory::submit! {
             ("finance-receivables-025-document-source", include_str!("../migrations/025-document-source.sql")),
             ("finance-receivables-026-price-includes-tax", include_str!("../migrations/026-price-includes-tax.sql")),
             ("finance-receivables-027-sales-billing", include_str!("../migrations/027-sales-billing.sql")),
-            ("finance-receivables-028-discarded-sales-draft-links", include_str!("../migrations/028-discarded-sales-draft-links.sql"))],
+            ("finance-receivables-028-discarded-sales-draft-links", include_str!("../migrations/028-discarded-sales-draft-links.sql")),
+            ("finance-receivables-029-default-tax", include_str!("../migrations/029-default-tax.sql"))],
         services: &[Service { id: SERVICE, factory: |services| {
             let receivables = Arc::new(Receivables {
                 ledger: services.get(bilibi_finance_ledger::SERVICE)?,

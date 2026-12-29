@@ -643,7 +643,24 @@ impl Receivables {
             Some((lines, taxes))
         } else if !attrs["lines"].is_null() || id.is_none() {
             let tax_codes = store::list(client, TAX, tenant, company).await?;
-            let lines_in = map_tax(&attrs["lines"], &tax_codes)?;
+            let usual = if id.is_none()
+                && data["kind"] == "invoice"
+                && data["source_kind"].is_null()
+                && order.is_none()
+            {
+                crate::default_tax::usual(
+                    customer["default_tax_code_id"].as_i64(),
+                    setup["default_tax_code_id"].as_i64(),
+                    |id| {
+                        tax_codes
+                            .iter()
+                            .any(|code| code["id"] == id && code["active"] == true)
+                    },
+                )
+            } else {
+                None
+            };
+            let lines_in = map_tax(&attrs["lines"], &tax_codes, usual)?;
             let previous = before.as_ref().filter(|document| {
                 currency_unchanged
                     && document.currency_minor_units == i16::from(txn_units.get())
@@ -916,9 +933,11 @@ fn stored_rate(value: &Value) -> Option<Decimal> {
     }
 }
 
-fn map_tax(lines: &Value, codes: &[Value]) -> Result<Value> {
-    let Some(rows) = lines.as_array() else {
-        return Ok(lines.clone());
+fn map_tax(lines: &Value, codes: &[Value], usual: Option<i64>) -> Result<Value> {
+    let rows = match lines {
+        Value::Array(rows) => rows.as_slice(),
+        Value::Object(_) => std::slice::from_ref(lines),
+        _ => return Ok(lines.clone()),
     };
     let mut mapped = Vec::with_capacity(rows.len());
     for line in rows {
@@ -949,6 +968,15 @@ fn map_tax(lines: &Value, codes: &[Value]) -> Result<Value> {
             }
         }
         if let Some(object) = line.as_object_mut() {
+            // An explicit blank code means No tax, including from the line editor.
+            if let Some(id) = usual {
+                if !object.contains_key("tax_code_id")
+                    && !object.contains_key("tax_code")
+                    && !object.contains_key("tax_rate")
+                {
+                    object.insert("tax_code_id".into(), json!(id));
+                }
+            }
             object.remove("tax_code");
             object.remove("tax_rate");
         }

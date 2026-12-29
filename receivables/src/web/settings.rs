@@ -20,7 +20,7 @@ mod dialogs;
 use self::dialogs::Dialog;
 use super::{
     format::{self as f, Errors},
-    render, Account, Flash, Pages, Written,
+    render, tax, Account, Flash, Pages, Written,
 };
 use crate::{Series, Setup, TaxCode, MANAGE_SETUP};
 use bilibi_database::{Error, Result};
@@ -709,7 +709,7 @@ impl Settings {
             id: "receivables-tax-heading",
             class: "mt-6",
             title_actions: render(Badge::status(BadgeKind::Neutral, "Optional"))?,
-            description: "Applied to taxable invoice lines (rates are fixed once saved).",
+            description: "You cannot change a saved tax rate.",
             actions: if self.can_manage {
                 render(Button {
                     id: "receivables-tax-add",
@@ -723,6 +723,20 @@ impl Settings {
             },
             ..SectionHeading::default()
         })?);
+        if let Some(setup) = &self.setup {
+            if self.taxes.iter().any(|c| c.active) || setup.default_tax_code_id.is_some() {
+                body.push(&render(Facts {
+                    id: "receivables-usual-tax",
+                    items: vec![tax::fact(
+                        &self.taxes,
+                        setup.default_tax_code_id,
+                        None,
+                        self.can_manage,
+                        &self.statuses,
+                    )?],
+                })?);
+            }
+        }
         body.push(&render(Card {
             id: "receivables-tax-card",
             role: "region",
@@ -1100,6 +1114,32 @@ impl Settings {
                         value,
                     ),
                 );
+            }
+            "configure" if v["field"] == tax::KEY => {
+                if !self.can_manage {
+                    self.statuses.put(
+                        tax::KEY,
+                        CommitStatus::Error(bilibi_ui::forbidden("change the setup")),
+                    );
+                } else {
+                    let value = v["value"].as_str().ok_or(Error::Invalid)?;
+                    let written = self
+                        .pages
+                        .write(
+                            db,
+                            scope,
+                            credential,
+                            "configure",
+                            "finance.receivables.setup.configure",
+                            tax::input(value),
+                        )
+                        .await?;
+                    let shown = tax::label(&self.taxes, value.parse().ok(), "No tax");
+                    self.statuses.put(
+                        tax::KEY,
+                        f::commit_status(&written, tax::KEY, tax::LABEL, &shown),
+                    );
+                }
             }
             "configure" => self.save_default(db, scope, credential, v).await?,
             "toggle_auto_issue" => {

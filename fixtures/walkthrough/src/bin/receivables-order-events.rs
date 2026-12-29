@@ -167,6 +167,15 @@ async fn main() -> Outcome<()> {
         )
         .await?;
 
+    // Even with a usual tax code, Sales' explicitly untaxed lines stay untaxed.
+    ar.configure(
+        db,
+        &manager,
+        COMPANY,
+        &json!({"default_tax_code_id":standard_tax.id}),
+    )
+    .await?;
+
     let grants = services.get::<Grants>("base/authz.grants")?;
     for key in [
         "finance.receivables.documents.issue",
@@ -1654,6 +1663,57 @@ async fn main() -> Outcome<()> {
     assert_eq!(v2_cn.total.shown(installed.book.minor_units), "12.00");
     let v2_cn_issued = ar.issue_document(db, &manager, COMPANY, v2_cn.id).await?;
     assert_eq!(v2_cn_issued.status, "issued");
+
+    // New manual invoices take a suggestion, with an explicit opt-out per line.
+    let exempt = ar
+        .create_tax_code(
+            db,
+            &manager,
+            COMPANY,
+            &json!({"code":"ZERO","name":"Exempt","rate":"0","account_id":account("2100")}),
+        )
+        .await?;
+    let manual = json!({"kind":"invoice", "customer_id":draft.customer_id, "lines":[
+        {"description":"Usual", "quantity":"1", "unit_price":"100"},
+        {"description":"Untaxed", "quantity":"1", "unit_price":"100","tax_code":""},
+        {"description":"Explicit", "quantity":"1", "unit_price":"100","tax_code_id":standard_tax.id}
+    ]});
+    let company = ar.create_draft(db, &manager, COMPANY, &manual).await?;
+    assert_eq!(company.lines[0].tax_code_id, Some(standard_tax.id));
+    assert_eq!(company.lines[1].tax_code_id, None);
+    assert_eq!(company.tax_total.shown(installed.book.minor_units), "12.00");
+    ar.update_customer(
+        db,
+        &manager,
+        COMPANY,
+        draft.customer_id,
+        &json!({"default_tax_code_id":exempt.id}),
+    )
+    .await?;
+    let personal = ar.create_draft(db, &manager, COMPANY, &manual).await?;
+    assert_eq!(personal.lines[0].tax_code_id, Some(exempt.id));
+    assert_eq!(personal.lines[1].tax_code_id, None);
+    assert_eq!(personal.lines[2].tax_code_id, Some(standard_tax.id));
+    assert_eq!(personal.tax_total.shown(installed.book.minor_units), "6.00");
+    ar.update_customer(
+        db,
+        &manager,
+        COMPANY,
+        draft.customer_id,
+        &json!({"clear_default_tax_code":true}),
+    )
+    .await?;
+    ar.configure(
+        db,
+        &manager,
+        COMPANY,
+        &json!({"clear_default_tax_code":true}),
+    )
+    .await?;
+    let cleared = ar.create_draft(db, &manager, COMPANY, &manual).await?;
+    assert_eq!(cleared.lines[0].tax_code_id, None);
+    let kept = ar.get_document(db, &manager, COMPANY, personal.id).await?;
+    assert_eq!(kept.lines, personal.lines);
 
     // v2 order_confirmed + 3 partial deliveries of 3 x 10.00 @ 6% inclusive (28.30 + 1.70 = 30.00).
     deliver_version(

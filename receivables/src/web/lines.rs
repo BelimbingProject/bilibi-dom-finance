@@ -79,6 +79,7 @@ struct Row {
     price_includes_tax: bool,
     account: String,
     tax: String,
+    tax_chosen: bool,
     tariff: String,
     /// Chosen value id for each dimension, as the combobox posted it.
     tags: BTreeMap<i64, String>,
@@ -96,6 +97,7 @@ impl Row {
 /// The lines as typed, and what the last save sent.
 pub(super) struct Lines {
     rows: Vec<Row>,
+    usual_tax: String,
     next: u32,
     /// The rows of the last input, in the order the contract numbered them.
     sent: Vec<u32>,
@@ -120,6 +122,7 @@ impl Lines {
     pub(super) fn new() -> Self {
         let mut lines = Self {
             rows: vec![],
+            usual_tax: String::new(),
             next: 0,
             sent: vec![],
             pasting: false,
@@ -145,6 +148,7 @@ impl Lines {
                 row.unit_price = f::price(line.unit_price);
                 row.price_includes_tax = line.price_includes_tax;
                 row.account = line.account_id.to_string();
+                row.tax_chosen = true;
                 row.tax = line
                     .tax_code_id
                     .map(|id| id.to_string())
@@ -168,11 +172,29 @@ impl Lines {
         self.whole = whole;
     }
 
+    /// Only untouched suggestions follow a change of customer. A saved
+    /// line, even one without tax, already has a deliberate value.
+    pub(super) fn suggest_tax(
+        &mut self,
+        codes: &[TaxCode],
+        customer: Option<i64>,
+        company: Option<i64>,
+    ) {
+        let id = crate::default_tax::usual(customer, company, |id| {
+            codes.iter().any(|c| c.active && c.id == id)
+        });
+        self.usual_tax = id.map(|id| id.to_string()).unwrap_or_default();
+        for row in self.rows.iter_mut().filter(|row| !row.tax_chosen) {
+            row.tax.clone_from(&self.usual_tax);
+        }
+    }
+
     fn add(&mut self) {
         if self.rows.len() < MAX_LINES {
             self.next += 1;
             self.rows.push(Row {
                 id: self.next,
+                tax: self.usual_tax.clone(),
                 ..Row::default()
             });
         }
@@ -208,7 +230,10 @@ impl Lines {
                 "quantity" => row.quantity = text,
                 "unit_price" => row.unit_price = text,
                 "account_id" => row.account = text,
-                "tax_code_id" => row.tax = text,
+                "tax_code_id" if row.tax != text => {
+                    row.tax_chosen = true;
+                    row.tax = text;
+                }
                 "tariff_code" => row.tariff = text,
                 field if field.starts_with("dim_") => {
                     if let Ok(id) = field.trim_start_matches("dim_").parse::<i64>() {
@@ -274,6 +299,8 @@ impl Lines {
             }
             if let Ok(id) = row.tax.parse::<i64>() {
                 line["tax_code_id"] = json!(id);
+            } else {
+                line["tax_code"] = json!("");
             }
             if !row.tariff.trim().is_empty() {
                 line["tariff_code"] = json!(row.tariff.trim());
@@ -428,7 +455,7 @@ impl Lines {
                 (
                     StatusKind::Success,
                     format!(
-                        "{added} {} added. Check them before you save.",
+                        "{added} {} added.",
                         if added == 1 { "line" } else { "lines" }
                     ),
                 )
@@ -521,16 +548,7 @@ impl Lines {
             .filter(|a| a.postable() && a.account_type == "income")
             .map(Account::choice)
             .collect();
-        let tax_choices: Vec<Choice> = taxes
-            .iter()
-            .filter(|t| t.active)
-            .map(|t| {
-                Choice::new(
-                    format!("{} ({}%)", t.code, f::decimal(t.rate)),
-                    t.id.to_string(),
-                )
-            })
-            .collect();
+        let tax_choices = super::tax::choices(taxes, "No tax");
         let mut body = Html::EMPTY;
         let mut subtotal = Decimal::ZERO;
         let mut tax_totals: Vec<(i64, Decimal)> = vec![];
@@ -614,10 +632,16 @@ impl Lines {
                     .errors(under("account_id", "Account")),
                 )?,
                 tax: render(
-                    field("tax_code_id", "Tax code", &row.tax)
-                        .kind(InputKind::Select)
-                        .prompt("No tax")
-                        .options(tax_choices.clone()),
+                    Combobox::new(
+                        format!("receivables-line-tax_code_id-{}", row.id),
+                        format!("{FORM}[tax_code_id_{}]", row.id),
+                    )
+                    .label("Tax code")
+                    .placeholder("No tax")
+                    .wrapper_class("mb-0 sm:col-span-2")
+                    .value(row.tax.clone())
+                    .options(tax_choices.clone())
+                    .errors(under("tax_code_id", "Tax code")),
                 )?,
                 tariff: render(
                     field("tariff_code", "Tariff code", &row.tariff).attr("maxlength", "32"),

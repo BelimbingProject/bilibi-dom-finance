@@ -333,15 +333,13 @@ impl Receivables {
             let l = part.lines.into_iter().next().expect("one line per part");
             let tax_code_id =
                 super::resolve_event_tax_code(&codes, l.tax_code.as_deref(), &l.tax_rate, "order")?;
-            let mut line = json!({
+            let line = json!({
                 "description": l.description,
                 "quantity": l.quantity,
                 "unit_price": l.unit_price,
                 "price_includes_tax": l.price_includes_tax,
+                "tax_code_id": tax_code_id,
             });
-            if let Some(tax_code_id) = tax_code_id {
-                line["tax_code_id"] = json!(tax_code_id);
-            }
             source_lines.push(json!({
                 "subtotal": l.subtotal,
                 "tax_total": l.tax_total,

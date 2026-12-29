@@ -495,6 +495,18 @@ impl Receivables {
             settlement_account_ids: if credit { vec![control] } else { vec![] },
             allow_withdrawn_currencies: true,
         };
+        // Warn on a missing code, never on a deliberate zero-rate code.
+        let mut untaxed = draft
+            .lines
+            .iter()
+            .filter(|line| line.tax_code_id.is_none())
+            .count();
+        if credit || (untaxed == draft.lines.len() && client.query_opt(
+            "SELECT 1 FROM finance_receivables_tax_codes WHERE tenant_id=$1 AND company_id=$2 AND active LIMIT 1",
+            &[&tenant, &company],
+        ).await?.is_none()) {
+            untaxed = 0;
+        }
         Ok(PreparedIssue {
             before: old,
             after: data,
@@ -503,6 +515,7 @@ impl Receivables {
             options,
             facts: json!({
                 "draft": draft,
+                "lines_without_tax_warning": untaxed,
                 "customer": customer,
                 "party": customer.party,
                 "series": series,

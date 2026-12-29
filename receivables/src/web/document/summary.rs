@@ -119,10 +119,7 @@ impl Document {
                     "receivables-invoice-discarded-at",
                 )?,
             )),
-            _ => items.push(f::fact(
-                "Posting",
-                "Draft: no ref no and no posting until issued.",
-            )),
+            _ => items.push(f::fact("Posting", "Posts on issue.")),
         }
         let mut b = render(SectionHeading {
             id: "receivables-invoice-summary-heading",
