@@ -14,7 +14,7 @@ const UNCLEAR: &str =
 
 #[derive(Default)]
 pub(super) struct Fill {
-    pub(super) owner: Option<(i64, i64, i64)>,
+    pub(super) owner: Option<(i64, i64, Option<i64>)>,
     file: Option<u64>,
     recipient: Option<(String, String)>,
     waiting: Option<oneshot::Receiver<Answer>>,
@@ -30,8 +30,8 @@ impl Fill {
         Some(format!("{}-{}", self.file?, self.recipient.as_ref()?.1))
     }
 
-    pub(super) fn owner(scope: &Scope) -> Option<(i64, i64, i64)> {
-        Some((scope.tenant(), scope.user(), company(scope)?))
+    pub(super) fn owner(scope: &Scope) -> (i64, i64, Option<i64>) {
+        (scope.tenant(), scope.user(), company(scope))
     }
 
     pub(super) fn label(&self, key: &str, label: &str) -> String {
@@ -137,7 +137,7 @@ pub(super) struct FillView {
 
 impl BillForm {
     pub(in crate::web) fn belongs_to(&self, scope: &Scope) -> bool {
-        self.fill.owner.is_none() || self.fill.owner == Fill::owner(scope)
+        self.fill.owner == Some(Fill::owner(scope))
     }
 
     fn ready_pdf(&self) -> Option<&bilibi_ui::UploadEntry> {
