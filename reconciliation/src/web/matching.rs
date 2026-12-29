@@ -15,7 +15,7 @@ use crate::{
 use askama::Template;
 use bilibi_database::{Error, Result};
 use bilibi_datetime::{Format, Precision};
-use bilibi_finance_ledger::{EntryLink, MinorUnits};
+use bilibi_finance_ledger::{EntryLink, MinorUnits, Money};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::*, params, BackLink, BuiltinColumn, Button, ButtonVariant, Cell, EmptyState, Field,
@@ -234,12 +234,18 @@ fn suggested_entries(loaded: &Loaded, line: i64) -> Result<Vec<SuggestedEntry>> 
 }
 
 /// Whether a loaded line or entry matches the search already on the page.
-fn find_hit(query: &str, description: &str, reference: Option<&str>, amount: Decimal) -> bool {
+fn find_hit(
+    query: &str,
+    description: &str,
+    reference: Option<&str>,
+    amount: Money,
+    units: MinorUnits,
+) -> bool {
     let query = query.trim().to_lowercase();
     if query.is_empty() {
         return true;
     }
-    let plain = amount.normalize().to_string().to_lowercase();
+    let plain = amount.shown(units);
     let digits = query.replace([',', ' '], "");
     description.to_lowercase().contains(&query)
         || reference.unwrap_or("").to_lowercase().contains(&query)
@@ -533,6 +539,54 @@ impl Matching {
         Ok(allowed)
     }
 
+    fn apply_selection(&mut self, v: &serde_json::Value) {
+        let posted_lines = ids(v, "lines[]");
+        let posted_entries = ids(v, "entries[]");
+        if let Some(loaded) = &self.loaded {
+            let units = loaded.account_units;
+            let line_find = self.line_find.as_str();
+            let entry_find = self.entry_find.as_str();
+            self.selected_lines.retain(|id| {
+                loaded.lines.iter().any(|item| {
+                    item.line.id == *id
+                        && !find_hit(
+                            line_find,
+                            &item.line.description,
+                            item.line.reference.as_deref(),
+                            item.line.amount,
+                            units,
+                        )
+                })
+            });
+            self.selected_entries.retain(|id| {
+                loaded.entries.iter().any(|entry| {
+                    entry.entry_id == *id
+                        && !find_hit(
+                            entry_find,
+                            &entry.description,
+                            entry.reference.as_deref(),
+                            entry.amount,
+                            units,
+                        )
+                })
+            });
+            self.selected_lines.extend(
+                posted_lines
+                    .into_iter()
+                    .filter(|id| loaded.lines.iter().any(|item| item.line.id == *id)),
+            );
+            self.selected_entries.extend(
+                posted_entries
+                    .into_iter()
+                    .filter(|id| loaded.entries.iter().any(|entry| entry.entry_id == *id)),
+            );
+        } else {
+            self.selected_lines.clear();
+            self.selected_entries.clear();
+        }
+        self.note = text(v, "note");
+    }
+
     async fn event(
         &mut self,
         db: &mut bilibi_database::Db,
@@ -593,46 +647,14 @@ impl Matching {
                 }
             }
             "select" => {
-                let posted_lines = ids(v, "lines[]");
-                let posted_entries = ids(v, "entries[]");
-                if let Some(loaded) = &self.loaded {
-                    let line_find = self.line_find.clone();
-                    let entry_find = self.entry_find.clone();
-                    self.selected_lines.retain(|id| {
-                        loaded.lines.iter().any(|item| {
-                            item.line.id == *id
-                                && !find_hit(
-                                    &line_find,
-                                    &item.line.description,
-                                    item.line.reference.as_deref(),
-                                    item.line.amount.amount(),
-                                )
-                        })
-                    });
-                    self.selected_entries.retain(|id| {
-                        loaded.entries.iter().any(|entry| {
-                            entry.entry_id == *id
-                                && !find_hit(
-                                    &entry_find,
-                                    &entry.description,
-                                    entry.reference.as_deref(),
-                                    entry.amount.amount(),
-                                )
-                        })
-                    });
-                } else {
-                    self.selected_lines.clear();
-                    self.selected_entries.clear();
-                }
-                self.selected_lines.extend(posted_lines);
-                self.selected_entries.extend(posted_entries);
-                self.note = text(v, "note");
+                self.apply_selection(v);
             }
             "match" => {
+                self.apply_selection(v);
                 let new = NewMatch {
-                    statement_line_ids: ids(v, "lines[]").into_iter().collect(),
-                    entry_ids: ids(v, "entries[]").into_iter().collect(),
-                    note: Some(text(v, "note")),
+                    statement_line_ids: self.selected_lines.iter().copied().collect(),
+                    entry_ids: self.selected_entries.iter().copied().collect(),
+                    note: Some(self.note.clone()),
                 };
                 self.record(db, scope, credential, "match", new).await?;
             }
@@ -814,7 +836,8 @@ impl Matching {
                 &self.line_find,
                 &line.description,
                 line.reference.as_deref(),
-                line.amount.amount(),
+                line.amount,
+                account_units,
             ) {
                 continue;
             }
@@ -865,7 +888,7 @@ impl Matching {
             row.dom_id = Some(format!("line-{}", line.id));
             rows.push(row);
         }
-        let lines_empty = if !self.line_find.trim().is_empty() {
+        let lines_empty = if !l.lines.is_empty() && !self.line_find.trim().is_empty() {
             EmptyState::missing(
                 "No statement lines match",
                 "Change the search. Every unmatched line is still loaded.",
@@ -904,7 +927,7 @@ impl Matching {
             lines_empty,
             &["description", "date", "amount", "suggested", "select"],
         )?;
-        let lines = if l.lines.is_empty() {
+        let lines = if l.lines.is_empty() && self.line_find.is_empty() {
             lines
         } else {
             let mut html = find_box(
@@ -925,7 +948,8 @@ impl Matching {
                 &self.entry_find,
                 &entry.description,
                 entry.reference.as_deref(),
-                entry.amount.amount(),
+                entry.amount,
+                account_units,
             ) {
                 continue;
             }
@@ -973,7 +997,7 @@ impl Matching {
             row.dom_id = Some(format!("entry-{}", entry.entry_id));
             rows.push(row);
         }
-        let entries_empty = if !self.entry_find.trim().is_empty() {
+        let entries_empty = if !l.entries.is_empty() && !self.entry_find.trim().is_empty() {
             EmptyState::missing(
                 "No entries match",
                 "Change the search. Every unmatched entry is still loaded.",
@@ -992,7 +1016,7 @@ impl Matching {
             entries_empty,
             &["description", "entry", "date", "amount", "select"],
         )?;
-        let entries = if l.entries.is_empty() {
+        let entries = if l.entries.is_empty() && self.entry_find.is_empty() {
             entries
         } else {
             let mut html = find_box(
