@@ -32,7 +32,7 @@ use bilibi_agent_api::{
     Error as ContractError,
 };
 use bilibi_database::{Db, Error, Result};
-use bilibi_datetime::{Clock, DisplayContext, DisplayPolicy};
+use bilibi_datetime::{DisplayContext, DisplayPolicy};
 use bilibi_locale::Locales;
 use bilibi_module_registry::{
     contributions::{Access, Method, PageWrites, Pending, Route, PAGE_WRITES, ROUTES},
@@ -43,7 +43,7 @@ use bilibi_ui::{
     page::{LiveBody, LiveState, MountFuture, Page, PageBody, PageFuture, PageRequest},
     Alert, EmptyState, FlashGroup, FlashMap, Html, StatusKind, NO_FLASH,
 };
-use jiff::{civil::Date, Timestamp};
+use jiff::civil::Date;
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -402,8 +402,8 @@ impl Pages {
     }
 
     pub(crate) async fn today(&self, db: &bilibi_database::Db, scope: &Scope) -> Result<Date> {
-        let display = self.display(db, scope).await?;
-        Ok(Clock::resolve(&display, None, Timestamp::now()).today)
+        let client = db.get().await?;
+        bilibi_datetime::company_today(&**client, scope, scope.current_company()).await
     }
 
     pub(crate) fn call<'a>(
