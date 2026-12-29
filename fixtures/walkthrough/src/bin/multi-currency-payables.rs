@@ -899,6 +899,85 @@ async fn main() -> Outcome<()> {
     assert_eq!(posted_tax, tariff_bill.functional_total_tax.amount());
     println!("PASS: a foreign bill with two tariff groups reconciles to the tax account");
 
+    for (rate, last) in [("4.445", "2.23"), ("4.333", "2.16")] {
+        let mut input = NewDocument {
+            vendor_id: Some(usd_vendor),
+            party_document_number: Some(format!("FX-BILL-{rate}")),
+            document_date: date(2026, 3, 27),
+            due_date: Some(date(2026, 4, 27)),
+            currency_code: Some("USD".into()),
+            exchange_rate: Some(dec(rate)),
+            description: None,
+            lines: vec![DocumentLineInput {
+                tariff_code: None,
+                description: "Supplies".into(),
+                account_id: expense,
+                amount: usd("1.00"),
+                tax_code_id: None,
+                external_order_line_id: None,
+                order_line_id: None,
+                quantity: None,
+                dimensions: Vec::new(),
+            }],
+            tax_lines: None,
+        };
+        let bill = payables.create_bill(db, &manager, COMPANY, &input).await?;
+        approve_and_post(db, &payables, &approver, &manager, COMPANY, bill.id).await?;
+        input.vendor_id = None;
+        input.due_date = None;
+        input.lines[0].amount = usd("0.50");
+        // Two drafts each expect the first half. Once one posts, the other
+        // must be replaced rather than silently changing its reviewed amount.
+        input.party_document_number = Some(format!("STALE-{rate}"));
+        let stale = payables
+            .create_debit_note(db, &manager, COMPANY, bill.id, &input)
+            .await?;
+        for part in [1, 2] {
+            if part == 2 {
+                let approved = payables
+                    .approve_document(db, &approver, COMPANY, stale.id)
+                    .await?;
+                assert_eq!(approved.status, "approved");
+                let refusal = payables
+                    .post_document(db, &manager, COMPANY, stale.id)
+                    .await
+                    .expect_err("the remaining book value changed");
+                assert!(matches!(refusal, PayablesError::Invalid(fields)
+                    if fields.iter().any(|field| field.message.contains("Void this debit note"))));
+                let voided = payables
+                    .void_document(db, &approver, COMPANY, stale.id, "Bill balance changed")
+                    .await?;
+                assert_eq!(voided.status, "voided");
+            }
+            input.party_document_number = Some(format!("FX-NOTE-{rate}-{part}"));
+            let note = payables
+                .create_debit_note(db, &manager, COMPANY, bill.id, &input)
+                .await?;
+            let posted =
+                approve_and_post(db, &payables, &approver, &manager, COMPANY, note.id).await?;
+            if part == 2 {
+                assert_eq!(posted.functional_total, myr(last));
+            }
+        }
+        let paid = payables
+            .get_document(db, &manager, COMPANY, bill.id)
+            .await?;
+        assert_eq!(paid.functional_outstanding, Some(myr("0.00")));
+        assert_eq!(paid.outstanding, Some(usd("0.00")));
+    }
+    assert!(
+        payables
+            .tie_out_control_accounts(
+                db,
+                &manager,
+                COMPANY,
+                date(2026, 3, 31),
+                &BalancePins::default()
+            )
+            .await?
+            .tied_out
+    );
+
     if serve {
         let bind = std::env::var("BIND_ADDR").unwrap_or_else(|_| "127.0.0.1:4385".into());
         println!(
