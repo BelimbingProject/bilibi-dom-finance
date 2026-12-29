@@ -226,7 +226,9 @@ impl BillForm {
         scope: &Scope,
     ) -> Result<()> {
         self.unavailable = None;
-        self.fill.owner.get_or_insert(fill::Fill::owner(scope));
+        self.fill
+            .owner
+            .get_or_insert_with(|| fill::Fill::owner(scope));
         let Some(company) = company(scope) else {
             self.unavailable = Some(setup::Stop::said(
                 "Choose a company to record documents for.",
@@ -530,7 +532,8 @@ impl BillForm {
                 fields.insert(key, text);
             }
         }
-        if self.uploads.is_some() && v.get("type").is_some() {
+        let from_user = v.get("type").is_some();
+        if self.uploads.is_some() && from_user {
             self.fill
                 .track(&self.draft, &mut fields, v["type"] == "edit");
         }
@@ -612,7 +615,7 @@ impl BillForm {
             }
         }
         if (vendor_changed || date_changed)
-            && !self.fill.edited("due")
+            && (from_user || !self.fill.edited("due"))
             && !self.fill.original.contains_key("due")
             && (self.draft.due.is_empty() || self.draft.due == self.draft.filled_due)
         {
