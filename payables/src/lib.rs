@@ -24,8 +24,6 @@ mod fiscal;
 mod fx_posting;
 pub use documents::NotPosted;
 mod opening;
-mod opening_csv;
-mod opening_lifecycle;
 mod opening_operations;
 mod payment_batch_confirm;
 mod payment_batch_export;
