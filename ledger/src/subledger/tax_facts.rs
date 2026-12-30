@@ -1,14 +1,18 @@
-//! Validation of historical source-system tax evidence on opening receivables
-//! items. Source tax facts are retained as evidence only and never fabricate
-//! current-period tax lines.
-use bilibi_finance_ledger::{MinorUnits, Money};
+//! Validation of the source system's tax evidence on an open item. The facts
+//! are retained as evidence only: never tax lines, and never a tax calculation
+//! on a residual.
+use crate::{MinorUnits, Money};
+use rust_decimal::Decimal;
 use serde_json::{json, Value};
 
-pub(super) fn source_tax_facts(
+/// The facts of one item, or why they do not agree with its `gross` total.
+/// `book_precision` words a refusal of an amount finer than `units`: the
+/// book's precision, else the document currency's.
+pub fn source_tax_facts(
     text: &str,
     gross: Money,
     units: MinorUnits,
-    is_book: bool,
+    book_precision: bool,
 ) -> std::result::Result<Value, String> {
     let facts: Value = if ["unknown", "not_applicable"].contains(&text) {
         json!({"status": text})
@@ -31,7 +35,7 @@ pub(super) fn source_tax_facts(
     if status != "supplied" {
         return Err("source_tax_facts status must be unknown, not_applicable or supplied".into());
     }
-    let precision_msg = if is_book {
+    let precision_msg = if book_precision {
         "source tax amounts must use book precision"
     } else {
         "source tax amounts must use the document currency's precision"
@@ -127,28 +131,25 @@ pub(super) fn source_tax_facts(
                         .ok_or_else(|| {
                             format!("source tax line {number} rate must be a decimal string")
                         })?
-                        .parse::<rust_decimal::Decimal>()
+                        .parse::<Decimal>()
                         .map_err(|_| {
                             format!("source tax line {number} rate must be a decimal string")
                         })?;
-                    if rate < rust_decimal::Decimal::ZERO {
+                    if rate < Decimal::ZERO {
                         return Err(format!("source tax line {number} rate cannot be negative"));
                     }
                     Ok(rate)
                 })
                 .transpose()?;
             if let (Some(taxable), Some(rate), Some(tax_amount)) = (taxable, rate, tax_amount) {
-                let calculated = taxable
+                let exact = taxable
                     .amount()
                     .checked_mul(rate)
-                    .and_then(|value| value.checked_div(rust_decimal::Decimal::from(100)))
+                    .and_then(|value| value.checked_div(Decimal::from(100)))
                     .ok_or_else(|| {
                         format!("source tax line {number} rate calculation is too large")
-                    })?
-                    .round_dp_with_strategy(
-                        u32::from(units.get()),
-                        rust_decimal::RoundingStrategy::MidpointAwayFromZero,
-                    );
+                    })?;
+                let calculated = bilibi_locale::round_money(exact, u32::from(units.get()));
                 if calculated != tax_amount.amount() {
                     return Err(format!(
                         "source tax line {number}: taxable_amount multiplied by rate must round to tax_amount"
@@ -186,4 +187,74 @@ pub(super) fn source_tax_facts(
         return Err("supplied tax facts require a net, tax_total or source lines".into());
     }
     Ok(facts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn cents(text: &str) -> Money {
+        Money::parse(text, MinorUnits::new(2).unwrap()).unwrap()
+    }
+    fn read(facts: Value, gross: &str) -> std::result::Result<Value, String> {
+        source_tax_facts(
+            &facts.to_string(),
+            cents(gross),
+            MinorUnits::new(2).unwrap(),
+            true,
+        )
+    }
+
+    #[test]
+    fn unknown_facts_carry_no_amounts() {
+        let units = MinorUnits::new(2).unwrap();
+        assert_eq!(
+            source_tax_facts("unknown", cents("10"), units, true),
+            Ok(json!({"status":"unknown"}))
+        );
+        assert!(read(json!({"status":"unknown","net":"1.00"}), "10").is_err());
+    }
+
+    #[test]
+    fn net_and_tax_add_up_to_the_original_total() {
+        let facts = json!({"status":"supplied","net":"100.00","tax_total":"6.00"});
+        assert!(read(facts.clone(), "106.00").is_ok());
+        assert!(read(facts, "106.01").is_err());
+    }
+
+    #[test]
+    fn a_line_tax_is_its_rate_rounded_half_away_from_zero() {
+        // 10.75 at 6% is 0.645, which rounds up to 0.65.
+        let line = |tax: &str, gross: &str| {
+            json!({"status":"supplied","lines":[
+                {"rate":"6","taxable_amount":"10.75","net":"10.75","tax_amount":tax,"gross":gross}]})
+        };
+        assert!(read(line("0.65", "11.40"), "11.40").is_ok());
+        assert!(read(line("0.64", "11.39"), "11.39")
+            .unwrap_err()
+            .contains("must round to tax_amount"));
+    }
+
+    #[test]
+    fn every_line_supports_a_total_the_source_supplies() {
+        let facts = json!({"status":"supplied","tax_total":"6.00","lines":[
+            {"net":"100.00","tax_amount":"6.00"},{"gross":"50.00"}]});
+        assert!(read(facts, "156.00")
+            .unwrap_err()
+            .contains("every tax_amount is required"));
+    }
+
+    #[test]
+    fn an_amount_finer_than_the_currency_names_which_currency() {
+        let units = MinorUnits::new(0).unwrap();
+        let facts = json!({"status":"supplied","net":"100.50"}).to_string();
+        let yen = Money::parse("100", units).unwrap();
+        assert!(source_tax_facts(&facts, yen, units, true)
+            .unwrap_err()
+            .contains("book precision"));
+        assert!(source_tax_facts(&facts, yen, units, false)
+            .unwrap_err()
+            .contains("document currency's precision"));
+    }
 }

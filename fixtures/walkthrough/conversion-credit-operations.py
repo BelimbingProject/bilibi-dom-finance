@@ -56,7 +56,7 @@ def preview(op):
 
 
 def commit(op, review):
-    return invoke("commit", {"operations": [op]})
+    return invoke("commit", {"operations": [op], "request_key": review["request_key"]})
 
 
 def succeeded(result):

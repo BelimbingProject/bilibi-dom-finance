@@ -5,6 +5,7 @@
 use crate::{invalid, Result};
 use bilibi_agent_api::OperationClient;
 use bilibi_database::MutationTransaction;
+use bilibi_finance_ledger::subledger::{cleared, Uncleared};
 use bilibi_finance_ledger::{Book, Ledger, MinorUnits, Money, TransactionCurrency};
 use bilibi_tenancy::Scope;
 use jiff::civil::Date;
@@ -87,32 +88,30 @@ pub(crate) fn cleared_functional(
     book_units: MinorUnits,
     field: &'static str,
 ) -> Result<Money> {
-    if alloc_txn == rem_txn {
-        if !rem_func.is_positive() {
-            return Err(invalid(
-                field,
-                "Check the remaining balance in the book currency before settling this amount.",
-            ));
-        }
-        return Ok(rem_func);
-    }
-    let converted = convert_to_functional(alloc_txn.amount(), rate, book_units, field)?;
-    if !converted.is_positive() {
-        return Err(invalid(
+    cleared(
+        alloc_txn,
+        rem_txn.amount(),
+        rem_func.amount(),
+        rate,
+        book_units,
+    )
+    .map_err(|refused| {
+        invalid(
             field,
-            "converts to zero in the book currency at this exchange rate",
-        ));
-    }
-    let step = Decimal::new(1, u32::from(book_units.get()));
-    if converted.amount() >= rem_func.amount() {
-        let clamped = rem_func.amount() - step;
-        if clamped <= Decimal::ZERO {
-            return Err(invalid(
-                field,
-                "Settle the full balance because the remaining amount would round to zero.",
-            ));
-        }
-        return Money::new(clamped, book_units).map_err(|e| invalid(field, e.to_string()));
-    }
-    Ok(converted)
+            match refused {
+                Uncleared::NothingCarried => {
+                    "Check the remaining balance in the book currency before settling this amount."
+                        .to_owned()
+                }
+                Uncleared::ConvertsToZero => {
+                    "converts to zero in the book currency at this exchange rate".to_owned()
+                }
+                Uncleared::LeavesNothing => {
+                    "Settle the full balance because the remaining amount would round to zero."
+                        .to_owned()
+                }
+                Uncleared::Amount(e) => e.to_string(),
+            },
+        )
+    })
 }

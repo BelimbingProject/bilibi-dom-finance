@@ -1,18 +1,29 @@
 //! Conversion residuals use Receivables' settlement records without issuing a
 //! new supply or posting the source control balance again.
-mod classifications;
-mod tax_facts;
-
-pub(crate) use classifications::opening_classifications;
-
+use crate::opening_operations::Conversion;
 use crate::*;
 use bilibi_agent_api::OperationClient;
 use bilibi_database::Change;
 use bilibi_database::Db;
-use bilibi_finance_ledger::{AccountType, EntryOwner, Money, OpeningContext, PartyLinks};
+use bilibi_finance_ledger::subledger::{
+    self, Classified, Control, OpeningDesk, Prepared, Reconciliation, Register, Reviewed, Source,
+    Subledger,
+};
+use bilibi_finance_ledger::{Money, OpeningContext, PartyLinks};
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
+
+pub(super) static REGISTER: Subledger = Subledger {
+    module: MODULE,
+    tables: "finance_receivables",
+    audit: "finance.receivables",
+    reviews: "finance.receivables_reviews",
+    control: Some(Control::Receivables),
+    already_imported: "opening invoices have already been imported; the same source reference and exact CSV are required for a retry",
+    other_instructions: "already identifies different correction instructions or opening account classifications",
+    mixed_headers: "all staged batches for a source reference must share the same CSV header",
+};
 
 pub(super) const HEADER: &[&str] = &[
     "source_id",
@@ -88,18 +99,26 @@ const ITEM: store::Table = store::Table {
     timestamps: false,
 };
 
-pub(super) struct Prepared {
-    pub review: Value,
-    context: OpeningContext,
-    rows: Vec<Value>,
-    balances: BTreeMap<i64, Money>,
-    replaced_accounts: BTreeSet<i64>,
+/// A register numbers its invoices in one series of its own.
+pub(super) struct Records {
     series: Value,
-    existing: Option<Value>,
+    rows: Vec<Value>,
 }
 
-impl Receivables {
-    pub(super) async fn opening_context(
+impl OpeningDesk for Conversion<'_> {
+    const PAGE: &'static str = "/finance/receivables/invoices?source=opening";
+    type Records = Records;
+
+    async fn authorize_opening(
+        &self,
+        c: &dyn OperationClient,
+        s: &Scope,
+        company: i64,
+    ) -> Result<()> {
+        self.join(c, s, company, ISSUE).await
+    }
+
+    async fn opening_context(
         &self,
         c: &dyn OperationClient,
         s: &Scope,
@@ -107,64 +126,36 @@ impl Receivables {
         input: &Value,
     ) -> Result<Value> {
         self.authorize_on(c, s, company, VIEW).await?;
-        let opening = self.ledger.opening_context_on(c, s, company).await?;
-        let book = self.ledger.get_book_on(c, s, company).await?;
-        let opening_accounts = self
-            .ledger
-            .list_accounts_on(c, s, company)
-            .await?
-            .into_iter()
-            .filter(|account| {
-                [AccountType::Asset, AccountType::Liability].contains(&account.account_type)
-                    && !account.is_group
-
-            })
-            .map(|account| json!({"id":account.id,"code":account.code,"name":account.name,"account_type":account.account_type,"opening_balance":opening.balances.get(&account.id).copied().unwrap_or(Money::ZERO)}))
-            .collect::<Vec<_>>();
-        let after = input["items_after"].as_i64().unwrap_or(0);
-        let limit = input["limit"].as_i64().unwrap_or(200).clamp(1, 500);
-        let items: Vec<Value> = c.query("SELECT to_jsonb(i) FROM finance_receivables_opening_items i WHERE tenant_id=$1 AND company_id=$2 AND id>$3 ORDER BY id LIMIT $4", &[&s.tenant(), &company, &after, &(limit + 1)]).await?.iter().map(|row| row.get(0)).collect();
-        let more = items.len() as i64 > limit;
-        let items: Vec<Value> = items.into_iter().take(limit as usize).collect();
-        let next = if more {
-            items.last().map(|i| i["id"].clone())
-        } else {
-            None
-        };
-        let total: i64 = c.query_opt("SELECT count(*) FROM finance_receivables_opening_items WHERE tenant_id=$1 AND company_id=$2", &[&s.tenant(), &company]).await?.ok_or(Error::Internal)?.get(0);
-        let stages = c.query("SELECT to_jsonb(s)-'payload'||jsonb_build_object('part_count',payload->'part_count','csv_bytes',octet_length(payload->>'csv')) FROM finance_receivables_opening_stages s WHERE tenant_id=$1 AND company_id=$2 ORDER BY id", &[&s.tenant(), &company]).await?.iter().map(|r|r.get::<_,Value>(0)).collect::<Vec<_>>();
-        let stage_sources = c.query("SELECT jsonb_build_object('source_reference',source_reference,'opening_account_classifications',payload->'opening_account_classifications') FROM (SELECT DISTINCT ON (source_reference) source_reference,payload,id FROM finance_receivables_opening_stages WHERE tenant_id=$1 AND company_id=$2 ORDER BY source_reference,id DESC) source ORDER BY id", &[&s.tenant(), &company]).await?.iter().map(|r|r.get::<_,Value>(0)).collect::<Vec<_>>();
-        Ok(
-            json!({"opening":opening,"book":book,"opening_accounts":opening_accounts,"batch":c.query_opt("SELECT to_jsonb(b) || jsonb_build_object('state','reconciled') FROM finance_receivables_opening_batches b WHERE tenant_id=$1 AND company_id=$2 ORDER BY id DESC LIMIT 1",&[&s.tenant(),&company]).await?.map(|r|r.get::<_,Value>(0)),"stages":stages,"stage_sources":stage_sources,"decisions":c.query("SELECT to_jsonb(d) FROM finance_receivables_opening_decisions d WHERE tenant_id=$1 AND company_id=$2 ORDER BY id",&[&s.tenant(),&company]).await?.iter().map(|r|r.get::<_,Value>(0)).collect::<Vec<_>>(),"header":HEADER,"fx_header":FX_HEADER,"items":items,"item_count":total,"items_next":next}),
-        )
+        let mut context = REGISTER.context(&self.ledger, c, s, company, input).await?;
+        context["header"] = json!(HEADER);
+        context["fx_header"] = json!(FX_HEADER);
+        Ok(context)
     }
 
-    pub(super) async fn prepare_opening(
+    async fn prepare_opening_stage(
         &self,
         c: &dyn OperationClient,
         s: &Scope,
         company: i64,
         input: &Value,
-    ) -> Result<Prepared> {
-        self.join(c, s, company, ISSUE).await?;
+    ) -> Result<Value> {
+        self.authorize_opening(c, s, company).await?;
+        Ok(REGISTER
+            .review_classified_stage(&self.ledger, c, s, company, input, valid_header)
+            .await?)
+    }
+
+    async fn prepare_opening(
+        &self,
+        c: &dyn OperationClient,
+        s: &Scope,
+        company: i64,
+        input: &Value,
+    ) -> Result<Prepared<Records>> {
+        self.authorize_opening(c, s, company).await?;
         let context = self.ledger.opening_context_on(c, s, company).await?;
         let book = self.ledger.get_book_on(c, s, company).await?;
-        let reference = input["source_reference"].as_str().unwrap_or("").trim();
-        if reference.is_empty() || reference.chars().count() > 100 || reference.contains('\0') {
-            return Err(invalid(
-                "source_reference",
-                "must contain 1 to 100 characters without null characters",
-            ));
-        }
-        let csv = input["csv"]
-            .as_str()
-            .ok_or_else(|| invalid("csv", "is required"))?;
-        if csv.contains('\0') {
-            return Err(invalid("csv", "must not contain null characters"));
-        }
-        if input["currency_code"] != book.currency_code {
-            return Err(invalid("currency_code", "must match the book's currency"));
-        }
+        let source = Source::read(input, &book)?;
         let series_id = input["series_id"]
             .as_i64()
             .filter(|id| *id > 0)
@@ -172,40 +163,13 @@ impl Receivables {
         let series = store::find(c, store::SERIES, s.tenant(), company, Some(series_id))
             .await?
             .ok_or(ReceivableError::SeriesNotFound)?;
-        let classifications = opening_classifications(input)?;
-        let existing = c.query_opt("SELECT to_jsonb(b) || jsonb_build_object('state','reconciled') FROM finance_receivables_opening_batches b WHERE tenant_id=$1 AND company_id=$2 AND source_reference=$3",&[&s.tenant(),&company,&reference]).await?.map(|r|r.get::<_,Value>(0));
-        if let Some(batch) = existing {
-            if batch["source_reference"] != reference
-                || batch["source_csv"] != csv
-                || batch["series_id"] != series_id
-            {
-                return Err(invalid(
-                    "source_reference",
-                    "opening invoices have already been imported; the same source reference and exact CSV are required for a retry",
-                ));
-            }
-            let retained=c.query_opt("SELECT review FROM finance_receivables_opening_decisions WHERE tenant_id=$1 AND company_id=$2 AND batch_id=$3",&[&s.tenant(),&company,&batch["id"].as_i64().ok_or(Error::Invalid)?]).await?;
-            if let Some(row) = retained {
-                let review: Value = row.get(0);
-                if review["replaces_batch_id"] != input["replaces_batch_id"]
-                    || review["reason"] != input["reason"]
-                    || opening_classifications(&review)? != classifications
-                {
-                    return Err(invalid(
-                        "source_reference",
-                        "already identifies different correction instructions or opening account classifications",
-                    ));
-                }
-            }
-            return Ok(Prepared {
-                review: json!({"state":"reconciled","batch":batch,"already_imported":true,"rows":[],"posts":false}),
-                context,
-                rows: vec![],
-                balances: BTreeMap::new(),
-                replaced_accounts: BTreeSet::new(),
-                series,
-                existing: Some(batch),
-            });
+        let classifications = subledger::classifications(input)?;
+        let same_series = |batch: &Value| batch["series_id"] == series_id;
+        if let Some(batch) = REGISTER
+            .retried(c, s, company, &source, input, same_series, |_| true)
+            .await?
+        {
+            return Ok(Prepared::Recorded(batch));
         }
         if series["kind"] != "invoice" || series["active"] != true {
             return Err(invalid(
@@ -213,9 +177,11 @@ impl Receivables {
                 "must be an active invoice series; use a dedicated opening series",
             ));
         }
-        let replacement = self.opening_replacement(c, s, company, input).await?;
-        let parsed = crate::opening_csv::parse(csv.as_bytes(), ",")
-            .map_err(|e| invalid("csv", format!("cannot read CSV: {e:?}")))?;
+        let replacement = REGISTER.replacement(c, s, company, input).await?;
+        if let Some(id) = replacement.as_ref().and_then(|batch| batch["id"].as_i64()) {
+            self.opening_dependents(c, s, company, id).await?;
+        }
+        let parsed = subledger::csv_rows(source.csv)?;
         let header_cols: Vec<&str> = parsed
             .first()
             .map(|r| r.iter().map(String::as_str).collect())
@@ -226,10 +192,7 @@ impl Receivables {
         } else {
             HEADER.len()
         };
-        if (!is_fx_header && header_cols != HEADER)
-            || !(2..=10001).contains(&parsed.len())
-            || (input["staged"] != true && (parsed.len() > 501 || csv.len() > 131072))
-        {
+        if (!is_fx_header && header_cols != HEADER) || !source.fits(input, parsed.len()) {
             return Err(invalid(
                 "csv",
                 format!(
@@ -252,73 +215,14 @@ impl Receivables {
                 "the receivables control account must be active and postable",
             ));
         }
-        let mut classified_accounts = Vec::new();
-        let mut control_accounts = BTreeSet::new();
-        let mut expected = BTreeSet::new();
-        for account in &chart {
-            let balance = context
-                .balances
-                .get(&account.id)
-                .copied()
-                .unwrap_or(Money::ZERO);
-            if (balance == Money::ZERO && !classifications.contains_key(&account.id))
-                || account.is_group
-                || ![AccountType::Asset, AccountType::Liability].contains(&account.account_type)
-            {
-                continue;
-            }
-            expected.insert(account.id);
-            let classification = classifications.get(&account.id).ok_or_else(|| {
-                invalid(
-                    "opening_account_classifications",
-                    format!(
-                        "classify {} ({}) as a receivables control, payables control, or not a control",
-                        account.code,
-                        balance.display(book.minor_units)
-                    ),
-                )
-            })?;
-            if (classification == "receivables_control"
-                && account.account_type != AccountType::Asset)
-                || (classification == "payables_control"
-                    && account.account_type != AccountType::Liability)
-            {
-                return Err(invalid(
-                    "opening_account_classifications",
-                    format!(
-                        "{} has an incompatible control classification",
-                        account.code
-                    ),
-                ));
-            }
-            if classification == "receivables_control" {
-                control_accounts.insert(account.id);
-            }
-            classified_accounts.push(json!({"account_id":account.id,"account_code":account.code,"account_name":account.name,"account_type":account.account_type,"opening_balance":balance,"classification":classification}));
-        }
-        if let Some(id) = classifications.keys().find(|id| !expected.contains(id)) {
-            return Err(invalid(
-                "opening_account_classifications",
-                format!("account ID {id} is not an eligible asset or liability account"),
-            ));
-        }
-        if context
-            .balances
-            .get(&control)
-            .is_some_and(|balance| *balance != Money::ZERO)
-            && classifications.get(&control).map(String::as_str) != Some("receivables_control")
-        {
-            return Err(invalid(
-                "opening_account_classifications",
-                "the configured receivables account must be classified as a receivables control",
-            ));
-        }
-        if control_accounts.is_empty() {
-            return Err(invalid(
-                "opening_account_classifications",
-                "classify at least one approved opening account as a receivables control",
-            ));
-        }
+        let classified = Classified::check(
+            Control::Receivables,
+            &classifications,
+            &context,
+            &chart,
+            &book,
+        )?;
+        classified.check_configured(Control::Receivables, control, &context)?;
         let requested: std::collections::HashSet<String> = parsed
             .iter()
             .skip(1)
@@ -360,9 +264,7 @@ impl Receivables {
         let mut seen = BTreeSet::new();
         let mut documents = BTreeSet::new();
         let mut rows = vec![];
-        let mut balances = BTreeMap::<i64, Money>::new();
-        let mut debits = BTreeMap::<i64, Money>::new();
-        let mut credits = BTreeMap::<i64, Money>::new();
+        let mut register = Register::default();
         for (index, row) in parsed.into_iter().enumerate().skip(1) {
             let fail = |text: &str| invalid("csv", format!("row {}: {text}", index + 1));
             if row.len() != expected_cols {
@@ -441,21 +343,8 @@ impl Receivables {
                 ));
             }
             let txn_units = resolved_currency.minor_units;
-            let due: jiff::civil::Date = if is_credit && row[4].is_empty() {
-                date
-            } else {
-                row[4]
-                    .parse()
-                    .map_err(|_| fail("due_date must be YYYY-MM-DD"))?
-            };
-            if date.year() < 1 || due.year() < 1 {
-                return Err(fail("document and due dates must be in year 0001 or later"));
-            }
-            if date >= context.entry.entry_date || due < date {
-                return Err(fail(
-                    "document_date must precede conversion and due_date must not precede document_date",
-                ));
-            }
+            let due = subledger::due_date(row[4], is_credit, date, context.entry.entry_date)
+                .map_err(fail)?;
             let original = Money::parse(row[5], txn_units).map_err(|_| {
                 if is_book {
                     fail("original_total must be a book-precision amount")
@@ -564,53 +453,27 @@ impl Receivables {
                 };
                 (rate, func_original, supplied)
             };
-            let tax_facts = tax_facts::source_tax_facts(row[13], original, txn_units, is_book)
+            let tax_facts = subledger::source_tax_facts(row[13], original, txn_units, is_book)
                 .map_err(|message| fail(&message))?;
             let account = chart
                 .iter()
-                .find(|a| a.code == row[7] && control_accounts.contains(&a.id))
+                .find(|a| a.code == row[7] && classified.controls.contains(&a.id))
                 .ok_or_else(|| {
                     fail("control_account_code must identify an account classified as a receivables control")
                 })?;
-            let balance = balances.entry(account.id).or_insert(Money::ZERO);
-            *balance = Money::new(
-                (*balance
-                    + if is_credit {
-                        -func_residual
-                    } else {
-                        func_residual
-                    })
-                .amount(),
-                book.minor_units,
-            )
-            .map_err(|e| fail(&e.to_string()))?;
-            let gross = if is_credit { &mut credits } else { &mut debits };
-            let value = gross.entry(account.id).or_insert(Money::ZERO);
-            *value = Money::new((*value + func_residual).amount(), book.minor_units)
-                .map_err(|e| fail(&e.to_string()))?;
+            register
+                .add(account.id, func_residual, is_credit, book.minor_units)
+                .map_err(|e| fail(&e))?;
             rows.push(json!({"item_kind":row[9],"source_kind":source_kind,"source_system":row[11],"currency_code":resolved_currency.code,"currency_minor_units":i16::from(txn_units.get()),"functional_currency_code":book.currency_code,"exchange_rate":rate,"source_tax_facts":tax_facts,"source_id":row[0],"customer_id":customer_id,"customer_code":row[1],"party_kind":row[8],"customer_name":customer_name,"customer":customer,"document_reference":row[2],"document_date":date.to_string(),"due_date":if is_credit && row[4].is_empty() { Value::Null } else { json!(due.to_string()) },"original_total":original,"outstanding":residual,"functional_original_total":func_original,"functional_outstanding":func_residual,"settled_before_conversion":original-residual,"account_id":account.id,"account_code":account.code}));
         }
-        let mut reconciliation = Vec::new();
-        for &id in &control_accounts {
-            let account = chart.iter().find(|a| a.id == id).ok_or(Error::Internal)?;
-            let balance = balances.get(&id).copied().unwrap_or(Money::ZERO);
-            let expected = context.balances.get(&id).copied().unwrap_or(Money::ZERO);
-            if expected == Money::ZERO && (!debits.contains_key(&id) || !credits.contains_key(&id))
-            {
-                return Err(invalid(
-                    "opening_account_classifications",
-                    format!(
-                        "{} may be classified as a zero-balance receivables control only with offsetting invoice and customer-credit rows",
-                        account.code
-                    ),
-                ));
-            }
-            if balance != expected {
-                return Err(invalid("csv", format!("opening invoices on {} total {} but the approved opening balance is {} (difference {})", account.code, balance.display(book.minor_units), expected.display(book.minor_units), (balance - expected).display(book.minor_units))));
-            }
-            reconciliation.push(json!({"gross_debits":debits.get(&id).copied().unwrap_or(Money::ZERO),"gross_credits":credits.get(&id).copied().unwrap_or(Money::ZERO),"account_id":id,"account_code":account.code,"register_balance":balance,"opening_balance":expected,"difference":Money::ZERO}));
-        }
-        let account_ids: Vec<i64> = control_accounts.iter().copied().collect();
+        let reconciliation = register.tie_out(
+            Control::Receivables,
+            &classified.controls,
+            &chart,
+            &context,
+            book.minor_units,
+        )?;
+        let account_ids: Vec<i64> = classified.controls.iter().copied().collect();
         if c.query_opt(
             "SELECT 1 FROM finance_receivables_payments WHERE tenant_id=$1 AND company_id=$2 AND deposit_account_id=ANY($3::bigint[]) \
              UNION ALL \
@@ -635,99 +498,54 @@ impl Receivables {
             .filter_map(|r| r["document_reference"].as_str())
             .collect();
         if c.query_opt("SELECT d.id FROM unnest($3::bigint[],$4::text[]) u(party,reference) JOIN finance_receivables_documents d ON d.tenant_id=$1 AND d.company_id=$2 AND d.customer_id=u.party AND d.status='issued' LEFT JOIN finance_receivables_opening_items i ON i.tenant_id=$1 AND i.company_id=$2 AND i.document_id=d.id WHERE (d.document_reference=u.reference OR i.source_facts->>'document_reference'=u.reference) AND (i.id IS NULL OR (i.batch_id<>COALESCE($5::bigint,0) AND NOT EXISTS(SELECT 1 FROM finance_receivables_opening_decisions x WHERE x.tenant_id=$1 AND x.company_id=$2 AND x.replaces_batch_id=i.batch_id))) LIMIT 1",&[&s.tenant(),&company,&parties,&references,&input["replaces_batch_id"].as_i64()]).await?.is_some() {return Err(invalid("csv","a customer source document is already recorded"));}
-        let source_ids: Vec<&str> = rows
-            .iter()
-            .filter_map(|r| r["source_id"].as_str())
-            .collect();
-        if c.query_opt("SELECT i.id FROM finance_receivables_opening_items i WHERE i.tenant_id=$1 AND i.company_id=$2 AND i.source_id=ANY($3::text[]) AND i.batch_id<>COALESCE($4::bigint,0::bigint) AND NOT EXISTS(SELECT 1 FROM finance_receivables_opening_decisions d WHERE d.tenant_id=$1 AND d.company_id=$2 AND d.replaces_batch_id=i.batch_id) LIMIT 1", &[&s.tenant(), &company, &source_ids, &input["replaces_batch_id"].as_i64()]).await?.is_some() {
-            return Err(invalid("csv", "a source ID is already used by another opening register"));
-        }
+        REGISTER
+            .refuse_reused_rows(c, s, company, &rows, input)
+            .await?;
         if replacement.is_none() && c.query_opt("SELECT id FROM finance_receivables_documents WHERE tenant_id=$1 AND company_id=$2 AND status='issued' AND NOT EXISTS(SELECT 1 FROM finance_receivables_opening_items i WHERE i.tenant_id=$1 AND i.company_id=$2 AND i.document_id=finance_receivables_documents.id) LIMIT 1",&[&s.tenant(),&company]).await?.is_some() {return Err(invalid("csv","import opening invoices before issuing ordinary invoices"));}
-        let mut replaced_accounts = BTreeSet::new();
-        if let Some(old) = &replacement {
-            let old_id = old["id"].as_i64().ok_or(Error::Invalid)?;
-            let accounts=c.query("SELECT (r->>'account_id')::bigint FROM finance_receivables_opening_decisions d CROSS JOIN LATERAL jsonb_array_elements(d.review->'reconciliation') r WHERE d.tenant_id=$1 AND d.company_id=$2 AND d.batch_id=$3",&[&s.tenant(),&company,&old_id]).await?;
-            for row in accounts {
-                let id: i64 = row.get(0);
-                if !balances.contains_key(&id) {
-                    return Err(invalid("csv","a correction must retain every previously recognized opening account and its balance"));
-                }
-                replaced_accounts.insert(id);
-            }
-        }
+        let balances = register.ledger_balances(Control::Receivables);
+        let replaced = REGISTER
+            .replaced_controls(c, s, company, replacement.as_ref(), &balances)
+            .await?;
+        let approval = REGISTER.approval(c, s, company, &context, input).await?;
         let approval = self
             .ledger
-            .preview_approval_on(
-                c,
-                s,
-                company,
-                &self
-                    .opening_approval(c, s, company, &context, input)
-                    .await?,
-            )
+            .preview_approval_on(c, s, company, &approval)
             .await?;
-        Ok(Prepared {
-            review: json!({"state":"previewed","replaces_batch_id":input["replaces_batch_id"],"reason":input["reason"],"staged":input["staged"]==true,"conversion_date":context.entry.entry_date.to_string(),"entry_id":context.entry.id,"entry_number":context.entry.entry_number,"source_reference":reference,"currency_code":book.currency_code,"minor_units":book.minor_units,"opening_account_classifications":classifications,"classified_opening_accounts":classified_accounts,"rows":rows,"reconciliation":reconciliation,"posts":false,"approval":approval,"already_imported":false}),
-            context,
-            rows,
+        let review = Reviewed {
+            source: &source,
+            book: &book,
+            opening: &context,
+            input,
+            approval,
+        }
+        .review(json!({"opening_account_classifications":classifications,"classified_opening_accounts":classified.accounts,"rows":rows,"reconciliation":reconciliation}));
+        Ok(Prepared::New(Box::new(Reconciliation {
+            review,
+            opening: context,
+            records: Records { series, rows },
             balances,
-            replaced_accounts,
-            series,
-            existing: None,
-        })
+            replaced,
+        })))
     }
 
-    /// Import a complete, reconciled opening receivables register. No entry or
-    /// tax lines are created. Identical retries return the retained batch.
-    pub async fn import_opening_invoices(
-        &self,
-        db: &mut Db,
-        s: &Scope,
-        company: i64,
-        input: &Value,
-    ) -> Result<Value> {
-        let c = db.get_mut().await.map_err(Error::from)?;
-        let mut tx = self
-            .write(c, s, company, ISSUE, "finance.receivables.opening.import")
-            .await?;
-        let record = self.import_opening_on(&mut tx, s, company, input).await?;
-        tx.commit().await?;
-        Ok(record)
-    }
-    pub(super) async fn import_opening_on(
+    async fn record_opening(
         &self,
         tx: &mut MutationTransaction<'_>,
         s: &Scope,
         company: i64,
         input: &Value,
+        opening: &OpeningContext,
+        records: Records,
     ) -> Result<Value> {
-        let resolved = self.resolve_opening(tx.sql(), s, company, input).await?;
-        let input = &resolved;
-        let p = self.prepare_opening(tx.sql(), s, company, input).await?;
-        if let Some(mut batch) = p.existing {
-            batch["state"] = json!("reconciled");
-            return Ok(batch);
-        }
-        self.ledger
-            .check_approval(
-                tx,
-                s,
-                company,
-                &self
-                    .opening_approval(tx.sql(), s, company, &p.context, input)
-                    .await?,
-            )
-            .await?;
-        let distinct_currencies: BTreeSet<String> = p
-            .rows
+        let Records { series, rows } = records;
+        let distinct_currencies: BTreeSet<String> = rows
             .iter()
             .filter_map(|r| r["currency_code"].as_str().map(str::to_owned))
             .collect();
         for code in &distinct_currencies {
-            self.mark_currency_used(tx, s, code, &p.context.entry.currency_code)
+            self.mark_currency_used(tx, s, code, &opening.entry.currency_code)
                 .await?;
         }
-        let review = p.review.clone();
         let tenant = s.tenant();
         let actor = s.user();
         let imp = s.impersonator().map(|p| p.user());
@@ -737,10 +555,8 @@ impl Receivables {
             .trim()
             .to_owned();
         let csv = input["csv"].clone();
-        let entry = p.context.entry;
-        let series = p.series;
-        let rows = p.rows;
-        let batch=tx.mutate(move |sql|Box::pin(async move {
+        let entry = opening.entry.clone();
+        tx.mutate(move |sql|Box::pin(async move {
             let mut changes=vec![];
             let batch=store::save(sql,BATCH,tenant,company,None,json!({"source_reference":source,"source_csv":csv,"currency_code":entry.currency_code,"conversion_date":entry.entry_date.to_string(),"entry_id":entry.id,"entry_number":entry.entry_number,"series_id":series["id"],"recorded_by_user_id":actor,"recorded_by_impersonator_id":imp}),&mut changes).await?;
             for facts in rows {
@@ -763,35 +579,65 @@ impl Receivables {
                 store::save(sql,ITEM,tenant,company,None,json!({"batch_id":batch["id"],"source_id":facts["source_id"],"document_id":id,"currency_code":facts["currency_code"],"currency_minor_units":facts["currency_minor_units"],"functional_currency_code":entry.currency_code,"exchange_rate":facts["exchange_rate"],"transaction_original_total":facts["original_total"],"transaction_outstanding":facts["outstanding"],"functional_original_total":facts["functional_original_total"],"functional_outstanding":facts["functional_outstanding"],"source_facts":facts}),&mut changes).await?;
             }
             Ok((batch,changes))
-        })).await?;
-        let previous = input["replaces_batch_id"]
-            .as_i64()
-            .map(|id| format!("opening:{id}"));
-        for (control, balance) in p.balances {
-            self.ledger
-                .replace_opening_recognition_on(
-                    tx,
-                    s,
-                    company,
-                    &EntryOwner {
-                        module: MODULE.into(),
-                        record: format!("opening:{}", batch["id"]),
-                    },
-                    if p.replaced_accounts.contains(&control) {
-                        previous.as_deref()
-                    } else {
-                        None
-                    },
-                    control,
-                    balance,
-                )
-                .await?;
-        }
-        self.record_opening_decision(tx, s, company, &batch, input, &review)
+        })).await.map_err(Into::into)
+    }
+}
+
+impl Receivables {
+    /// Retain one immutable source batch. An identical retry is a no-op.
+    pub async fn stage_opening_import(
+        &self,
+        db: &mut Db,
+        s: &Scope,
+        company: i64,
+        input: &Value,
+    ) -> Result<Value> {
+        let c = db.get_mut().await.map_err(Error::from)?;
+        let mut tx = self
+            .write(c, s, company, ISSUE, "finance.receivables.opening.stage")
             .await?;
-        let mut batch = batch;
-        batch["state"] = json!("reconciled");
-        Ok(batch)
+        let result = Conversion(self)
+            .stage_opening_on(&mut tx, s, company, input)
+            .await?;
+        tx.commit().await?;
+        Ok(result)
+    }
+    /// Import a complete, reconciled opening receivables register. No entry or
+    /// tax lines are created. Identical retries return the retained batch.
+    pub async fn import_opening_invoices(
+        &self,
+        db: &mut Db,
+        s: &Scope,
+        company: i64,
+        input: &Value,
+    ) -> Result<Value> {
+        let c = db.get_mut().await.map_err(Error::from)?;
+        let mut tx = self
+            .write(c, s, company, ISSUE, "finance.receivables.opening.import")
+            .await?;
+        let record = Conversion(self)
+            .import_opening_on(&mut tx, s, company, input)
+            .await?;
+        tx.commit().await?;
+        Ok(record)
+    }
+    async fn opening_dependents(
+        &self,
+        c: &dyn OperationClient,
+        s: &Scope,
+        company: i64,
+        batch: i64,
+    ) -> Result<()> {
+        crate::settlements::CREDITS
+            .refuse_settled(c, s, company, batch)
+            .await?;
+        if c.query_opt("SELECT i.id FROM finance_receivables_opening_items i WHERE i.tenant_id=$1 AND i.company_id=$2 AND i.batch_id=$3 AND (
+ EXISTS(SELECT 1 FROM finance_receivables_allocations a JOIN finance_receivables_payments p ON p.id=a.payment_id AND p.tenant_id=$1 AND p.company_id=$2 WHERE a.tenant_id=$1 AND a.company_id=$2 AND a.document_id=i.document_id AND NOT EXISTS(SELECT 1 FROM finance_receivables_payment_reversals r WHERE r.tenant_id=$1 AND r.company_id=$2 AND r.payment_id=p.id))
+ OR EXISTS(SELECT 1 FROM finance_receivables_contra_settlements cs WHERE cs.tenant_id=$1 AND cs.company_id=$2 AND cs.document_id=i.document_id AND NOT EXISTS(SELECT 1 FROM finance_receivables_contra_reversals cr WHERE cr.tenant_id=$1 AND cr.company_id=$2 AND cr.contra_settlement_id=cs.id))
+ OR EXISTS(SELECT 1 FROM finance_receivables_prepayment_allocation_lines pal JOIN finance_receivables_prepayment_allocations pa ON pa.id=pal.allocation_id AND pa.tenant_id=$1 AND pa.company_id=$2 WHERE pal.tenant_id=$1 AND pal.company_id=$2 AND pal.document_id=i.document_id AND NOT EXISTS(SELECT 1 FROM finance_receivables_prepayment_allocation_reversals par WHERE par.tenant_id=$1 AND par.company_id=$2 AND par.allocation_id=pa.id))
+ OR EXISTS(SELECT 1 FROM finance_receivables_documents d WHERE d.tenant_id=$1 AND d.company_id=$2 AND d.credited_document_id=i.document_id AND d.status='issued')
+ OR EXISTS(SELECT 1 FROM finance_receivables_write_offs w WHERE w.tenant_id=$1 AND w.company_id=$2 AND w.document_id=i.document_id AND NOT EXISTS(SELECT 1 FROM finance_receivables_write_off_events e WHERE e.tenant_id=$1 AND e.company_id=$2 AND e.write_off_id=w.id AND e.event IN ('rejected','withdrawn','reversed')))) LIMIT 1",&[&s.tenant(),&company,&batch]).await?.is_some() {return Err(invalid("replaces_batch_id",subledger::DEPENDENTS));}
+        Ok(())
     }
 }
 
@@ -804,7 +650,7 @@ pub(crate) async fn settlement_date(
     document: i64,
     date: jiff::civil::Date,
 ) -> Result<()> {
-    if c.query_opt("SELECT i.id FROM finance_receivables_opening_items i JOIN finance_receivables_opening_decisions d ON d.replaces_batch_id=i.batch_id AND d.tenant_id=$1 AND d.company_id=$2 WHERE i.tenant_id=$1 AND i.company_id=$2 AND i.document_id=$3",&[&s.tenant(),&company,&document]).await?.is_some() {return Err(invalid("document_id","belongs to a replaced opening register; use the replacement record"));}
-    if c.query_opt("SELECT i.id FROM finance_receivables_opening_items i JOIN finance_receivables_opening_batches b ON b.id=i.batch_id AND b.tenant_id=$1 AND b.company_id=$2 WHERE i.tenant_id=$1 AND i.company_id=$2 AND i.document_id=$3 AND b.conversion_date>$4::text::date",&[&s.tenant(),&company,&document,&date.to_string()]).await?.is_some() {return Err(invalid("document_id","cannot be settled before the conversion date"));}
-    Ok(())
+    Ok(REGISTER
+        .check_settlement_date(c, s.tenant(), company, document, date, "document_id")
+        .await?)
 }

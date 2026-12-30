@@ -4,6 +4,7 @@ use crate::{invalid, FieldError, ReceivableError as R, Receivables, Result};
 use bilibi_agent_api::OperationClient;
 use bilibi_currency::{normalize, Unusable};
 use bilibi_database::{Error, MutationTransaction};
+use bilibi_finance_ledger::subledger::{cleared, Uncleared};
 use bilibi_finance_ledger::{
     check_rate, Account, AccountType, LedgerError, LineDimensionTag, MinorUnits, Money, NewLine,
     SPOT_RATE_TYPE,
@@ -160,6 +161,9 @@ pub(crate) fn resolve_fx_posting_account(
     Ok(Some((account_id, money, is_gain)))
 }
 
+const CONVERTS_TO_ZERO: &str =
+    "converts to zero in the book's currency; enter a larger amount or verify the exchange rate";
+
 pub(crate) fn convert_positive(
     txn: Money,
     rate: Decimal,
@@ -169,10 +173,7 @@ pub(crate) fn convert_positive(
     let converted = Money::convert(txn.amount(), rate, book_units)
         .map_err(|e| invalid(field, e.to_string()))?;
     if txn.is_positive() && !converted.is_positive() {
-        return Err(invalid(
-            field,
-            "converts to zero in the book's currency; enter a larger amount or verify the exchange rate",
-        ));
+        return Err(invalid(field, CONVERTS_TO_ZERO));
     }
     Ok(converted)
 }
@@ -266,27 +267,17 @@ pub(crate) fn cleared_functional_amount(
     book_units: MinorUnits,
     field: &str,
 ) -> Result<Money> {
-    if settled_txn.amount() == rem_txn {
-        let cleared =
-            Money::new(rem_func, book_units).map_err(|e| invalid(field, e.to_string()))?;
-        if !cleared.is_positive() {
-            return Err(invalid(field, "exceeds remaining functional balance"));
-        }
-        return Ok(cleared);
-    }
-    let converted = convert_positive(settled_txn, doc_rate, book_units, field)?;
-    let step = Decimal::new(1, u32::from(book_units.get()));
-    if converted.amount() >= rem_func {
-        let clamped = rem_func - step;
-        if clamped <= Decimal::ZERO {
-            return Err(invalid(
-                field,
-                "remaining book-currency balance is too small for a partial settlement; settle the full remaining balance",
-            ));
-        }
-        return Money::new(clamped, book_units).map_err(|e| invalid(field, e.to_string()));
-    }
-    Ok(converted)
+    cleared(settled_txn, rem_txn, rem_func, doc_rate, book_units).map_err(|refused| {
+        invalid(
+            field,
+            match refused {
+                Uncleared::NothingCarried => "exceeds remaining functional balance".to_owned(),
+                Uncleared::ConvertsToZero => CONVERTS_TO_ZERO.to_owned(),
+                Uncleared::LeavesNothing => "remaining book-currency balance is too small for a partial settlement; settle the full remaining balance".to_owned(),
+                Uncleared::Amount(e) => e.to_string(),
+            },
+        )
+    })
 }
 
 /// Builds the AR control line(s) for clearing `settled_txn` (`cleared_func` in

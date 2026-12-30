@@ -1,11 +1,28 @@
 //! Source register state is a prospective opening estimate. Historical cost,
 //! dates and accumulation remain evidence; future runs start at conversion.
+use crate::opening_operations::Conversion;
 use crate::*;
 use bilibi_agent_api::OperationClient;
 use bilibi_database::Db;
-use bilibi_finance_ledger::{EntryOwner, OpeningContext};
+use bilibi_finance_ledger::subledger::{
+    self, Batch, OpeningDesk, Prepared, Reconciliation, Reviewed, Source, Subledger,
+};
+use bilibi_finance_ledger::OpeningContext;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
+
+pub(super) static REGISTER: Subledger = Subledger {
+    module: MODULE,
+    tables: "finance_fixed_assets",
+    audit: "finance.fixed-assets",
+    reviews: "finance.fixed_assets_reviews",
+    control: None,
+    already_imported: "the opening register has already been imported; the same source reference and exact CSV are required for a retry",
+    other_instructions: "already identifies different correction instructions",
+    mixed_headers: MIXED_HEADERS,
+};
+const MIXED_HEADERS: &str =
+    "needs the same header as the batches already staged for this source reference";
 pub(super) const CONVENTION: &str = "Source balances are frozen immediately before the conversion date. Future depreciation starts in the conversion calendar month, including a mid-month cut-off; a full first month is recognized at month-end. No daily proration or historical catch-up charge is inferred.";
 pub(super) const HEADER: &[&str] = &[
     "source_id",
@@ -21,13 +38,6 @@ pub(super) const HEADER: &[&str] = &[
 pub(super) struct PreparedRow {
     facts: Value,
     tags: Vec<LineDimensionTag>,
-}
-pub(super) struct Prepared {
-    pub review: Value,
-    context: OpeningContext,
-    rows: Vec<PreparedRow>,
-    balances: BTreeMap<i64, Money>,
-    existing: Option<Value>,
 }
 impl FixedAssets {
     pub(super) async fn opening_authorize(
@@ -46,7 +56,23 @@ impl FixedAssets {
                 e => FixedAssetsError::Failed(e),
             })
     }
-    pub(super) async fn opening_context(
+}
+
+impl OpeningDesk for Conversion<'_> {
+    const PAGE: &'static str = "/finance/fixed-assets/register?source=opening";
+    type Records = Vec<PreparedRow>;
+
+    async fn authorize_opening(
+        &self,
+        c: &dyn OperationClient,
+        s: &Scope,
+        company: i64,
+    ) -> Result<()> {
+        self.lifecycle_preview_lock(c, s, company, ACQUIRE).await?;
+        self.opening_authorize(c, s, company, ACQUIRE).await
+    }
+
+    async fn opening_context(
         &self,
         c: &dyn OperationClient,
         s: &Scope,
@@ -54,70 +80,111 @@ impl FixedAssets {
         input: &Value,
     ) -> Result<Value> {
         self.opening_authorize(c, s, company, VIEW).await?;
-        let after = input["items_after"].as_i64().unwrap_or(0);
-        let limit = input["limit"].as_i64().unwrap_or(200).clamp(1, 500);
-        let items: Vec<Value> = c.query("SELECT to_jsonb(i) FROM finance_fixed_assets_opening_items i WHERE tenant_id=$1 AND company_id=$2 AND id>$3 ORDER BY id LIMIT $4", &[&s.tenant(), &company, &after, &(limit + 1)]).await?.iter().map(|row| row.get(0)).collect();
-        let more = items.len() as i64 > limit;
-        let items: Vec<Value> = items.into_iter().take(limit as usize).collect();
-        let next = if more {
-            items.last().map(|i| i["id"].clone())
-        } else {
-            None
-        };
-        let total: i64 = c.query_opt("SELECT count(*) FROM finance_fixed_assets_opening_items WHERE tenant_id=$1 AND company_id=$2", &[&s.tenant(), &company]).await?.ok_or(Error::Internal)?.get(0);
         let categories:Vec<Value>=c.query("SELECT to_jsonb(r) || jsonb_build_object('category_name',g.name) FROM finance_fixed_assets_category_revisions r JOIN finance_fixed_assets_categories g ON g.id=r.category_id AND g.tenant_id=r.tenant_id AND g.company_id=r.company_id WHERE r.tenant_id=$1 AND r.company_id=$2 ORDER BY r.id",&[&s.tenant(),&company]).await?.iter().map(|r|r.get(0)).collect();
-        Ok(
-            json!({"opening":self.ledger.opening_context_on(c,s,company).await?,"book":self.ledger.get_book_on(c,s,company).await?,"batch":c.query_opt("SELECT to_jsonb(b) || jsonb_build_object('state','reconciled') FROM finance_fixed_assets_opening_batches b WHERE tenant_id=$1 AND company_id=$2 ORDER BY id DESC LIMIT 1",&[&s.tenant(),&company]).await?.map(|r|r.get::<_,Value>(0)),"category_revisions":categories,"stages":c.query("SELECT to_jsonb(s)-'payload'||jsonb_build_object('part_count',payload->'part_count','csv_bytes',octet_length(payload->>'csv')) FROM finance_fixed_assets_opening_stages s WHERE tenant_id=$1 AND company_id=$2 ORDER BY id",&[&s.tenant(),&company]).await?.iter().map(|r|r.get::<_,Value>(0)).collect::<Vec<_>>(),"decisions":c.query("SELECT to_jsonb(d) FROM finance_fixed_assets_opening_decisions d WHERE tenant_id=$1 AND company_id=$2 ORDER BY id",&[&s.tenant(),&company]).await?.iter().map(|r|r.get::<_,Value>(0)).collect::<Vec<_>>(),"month_convention":CONVENTION,"header":HEADER,"items":items,"item_count":total,"items_next":next}),
-        )
+        let mut context = REGISTER.context(&self.ledger, c, s, company, input).await?;
+        context["category_revisions"] = json!(categories);
+        context["month_convention"] = json!(CONVENTION);
+        context["header"] = json!(HEADER);
+        Ok(context)
     }
-    pub(super) async fn prepare_opening(
+
+    async fn prepare_opening_stage(
         &self,
         c: &dyn OperationClient,
         s: &Scope,
         company: i64,
         input: &Value,
-    ) -> Result<Prepared> {
-        self.lifecycle_preview_lock(c, s, company, ACQUIRE).await?;
-        self.opening_authorize(c, s, company, ACQUIRE).await?;
+    ) -> Result<Value> {
+        self.authorize_opening(c, s, company).await?;
+        let batch = Batch::read(input)?;
+        let rows = &batch.rows;
+        let Some(dim_codes) = rows
+            .first()
+            .and_then(|header| crate::opening_dims::header_dimensions(header))
+        else {
+            return Err(invalid("csv", crate::opening_dims::HEADER_RULE));
+        };
+        batch.check_rows(true)?;
+        let book = self.ledger.get_book_on(c, s, company).await?;
+        let context = self.ledger.opening_context_on(c, s, company).await?;
+        let evidence =
+            crate::opening_evidence::read(input, context.entry.entry_date, book.minor_units)?;
+        let source_ids: BTreeSet<_> = rows.iter().skip(1).map(|row| row[0].trim()).collect();
+        if evidence.keys().any(|id| !source_ids.contains(id.as_str())) {
+            return Err(invalid(
+                "source_evidence",
+                "each evidence record must name an asset in this source batch",
+            ));
+        }
+        subledger::check_currency(input, &book)?;
+        let same_header = |other: &Value| {
+            let header = other["csv"]
+                .as_str()
+                .and_then(|csv| subledger::csv_rows(csv).ok())
+                .and_then(|parsed| parsed.into_iter().next());
+            if header.as_ref() == rows.first() {
+                Ok(())
+            } else {
+                Err(subledger::refuse("csv", MIXED_HEADERS))
+            }
+        };
+        let (mut review, kept) = REGISTER
+            .review_stage(c, s, company, input, &batch, same_header)
+            .await?;
+        if !kept {
+            let catalog =
+                crate::opening_dims::Catalog::load(&self.ledger, c, s, company, &dim_codes).await?;
+            for (index, row) in rows.iter().enumerate().skip(1) {
+                if row.len() != rows[0].len() {
+                    return Err(invalid(
+                        "csv",
+                        format!("row {}: has the wrong number of columns", index + 1),
+                    ));
+                }
+                let trimmed: Vec<&str> = row.iter().map(|v| v.trim()).collect();
+                catalog.parse_row(index + 1, &trimmed[HEADER.len()..])?;
+            }
+            REGISTER
+                .refuse_reconciled(c, s, company, batch.reference)
+                .await?;
+        }
+        review["source_evidence"] = json!(evidence);
+        Ok(review)
+    }
+
+    async fn prepare_opening(
+        &self,
+        c: &dyn OperationClient,
+        s: &Scope,
+        company: i64,
+        input: &Value,
+    ) -> Result<Prepared<Self::Records>> {
+        self.authorize_opening(c, s, company).await?;
         let context = self.ledger.opening_context_on(c, s, company).await?;
         let book = self.ledger.get_book_on(c, s, company).await?;
         let mut evidence =
             crate::opening_evidence::read(input, context.entry.entry_date, book.minor_units)?;
-        let reference = input["source_reference"].as_str().unwrap_or("").trim();
-        if reference.is_empty() || reference.chars().count() > 100 || reference.contains('\0') {
-            return Err(invalid(
-                "source_reference",
-                "must contain 1 to 100 characters without null characters",
-            ));
+        let source = Source::read(input, &book)?;
+        let sent = json!(evidence);
+        let same_evidence = |review: &Value| review["source_evidence"] == sent;
+        if let Some(batch) = REGISTER
+            .retried(c, s, company, &source, input, |_| true, same_evidence)
+            .await?
+        {
+            return Ok(Prepared::Recorded(batch));
         }
-        let csv = input["csv"]
-            .as_str()
-            .ok_or_else(|| invalid("csv", "is required"))?;
-        if csv.contains('\0') {
-            return Err(invalid("csv", "must not contain null characters"));
+        let replacement = REGISTER.replacement(c, s, company, input).await?;
+        if let Some(id) = replacement.as_ref().and_then(|batch| batch["id"].as_i64()) {
+            self.opening_dependents(c, s, company, id).await?;
         }
-        if input["currency_code"] != book.currency_code {
-            return Err(invalid("currency_code", "must match the book's currency"));
-        }
-        if let Some(row)=c.query_opt("SELECT to_jsonb(b) || jsonb_build_object('state','reconciled') FROM finance_fixed_assets_opening_batches b WHERE tenant_id=$1 AND company_id=$2 AND source_reference=$3",&[&s.tenant(),&company,&reference]).await? {
-            let batch:Value=row.get(0);
-            if batch["source_reference"]!=reference || batch["source_csv"]!=csv {return Err(invalid("source_reference","the opening register has already been imported; the same source reference and exact CSV are required for a retry"));}
-            let retained=c.query_opt("SELECT review FROM finance_fixed_assets_opening_decisions WHERE tenant_id=$1 AND company_id=$2 AND batch_id=$3",&[&s.tenant(),&company,&batch["id"].as_i64().ok_or(Error::Invalid)?]).await?;
-            if let Some(row)=retained {let review:Value=row.get(0);if review["replaces_batch_id"]!=input["replaces_batch_id"] || review["reason"]!=input["reason"] || review["source_evidence"]!=json!(evidence) {return Err(invalid("source_reference","already identifies different correction instructions"));}}
-            return Ok(Prepared{review:json!({"state":"reconciled","batch":batch,"already_imported":true,"rows":[],"posts":false}),context,rows:vec![],balances:BTreeMap::new(),existing:Some(batch)});
-        }
-        let replacement = self.opening_replacement(c, s, company, input).await?;
-        let parsed = crate::opening_csv::parse(csv.as_bytes(), ",")
-            .map_err(|e| invalid("csv", format!("cannot read CSV: {e:?}")))?;
+        let parsed = subledger::csv_rows(source.csv)?;
         let Some(dim_codes) = parsed
             .first()
             .and_then(|r| crate::opening_dims::header_dimensions(r))
         else {
             return Err(invalid("csv", crate::opening_dims::HEADER_RULE));
         };
-        if !(2..=10001).contains(&parsed.len())
-            || (input["staged"] != true && (parsed.len() > 501 || csv.len() > 131072))
-        {
+        if !source.fits(input, parsed.len()) {
             return Err(invalid("csv", crate::opening_dims::HEADER_RULE));
         }
         let header_len = parsed[0].len();
@@ -333,25 +400,84 @@ impl FixedAssets {
                 }
             }
         }
+        let approval = REGISTER.approval(c, s, company, &context, input).await?;
         let approval = self
             .ledger
-            .preview_approval_on(
-                c,
-                s,
-                company,
-                &self
-                    .opening_approval(c, s, company, &context, input)
-                    .await?,
-            )
+            .preview_approval_on(c, s, company, &approval)
             .await?;
         let review_rows: Vec<Value> = rows.iter().map(|r| r.facts.clone()).collect();
-        Ok(Prepared {
-            review: json!({"state":"previewed","replaces_batch_id":input["replaces_batch_id"],"reason":input["reason"],"staged":input["staged"]==true,"conversion_date":context.entry.entry_date.to_string(),"entry_id":context.entry.id,"entry_number":context.entry.entry_number,"source_reference":reference,"currency_code":book.currency_code,"minor_units":book.minor_units,"rows":review_rows,"tagged_rows":tagged_rows,"class_totals":class_totals,"source_evidence":evidence,"month_convention":CONVENTION,"reconciliation":reconciliation,"posts":false,"approval":approval,"already_imported":false,"depreciation":"Prospective straight-line depreciation of source carrying value less residual value over the remaining useful life. A full first month is recognized at month-end, including a mid-month cut-off."}),
-            context,
-            rows,
+        let review = Reviewed {
+            source: &source,
+            book: &book,
+            opening: &context,
+            input,
+            approval,
+        }
+        .review(json!({"rows":review_rows,"tagged_rows":tagged_rows,"class_totals":class_totals,"source_evidence":evidence,"month_convention":CONVENTION,"reconciliation":reconciliation,"depreciation":"Prospective straight-line depreciation of source carrying value less residual value over the remaining useful life. A full first month is recognized at month-end, including a mid-month cut-off."}));
+        // A category's accumulated account may have opened with nothing and
+        // explain nothing.
+        balances.retain(|id, balance| !balance.is_zero() || context.balances.contains_key(id));
+        let replaced = balances.keys().copied().collect();
+        Ok(Prepared::New(Box::new(Reconciliation {
+            review,
+            opening: context,
+            records: rows,
             balances,
-            existing: None,
-        })
+            replaced,
+        })))
+    }
+
+    async fn record_opening(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        s: &Scope,
+        company: i64,
+        input: &Value,
+        opening: &OpeningContext,
+        rows: Self::Records,
+    ) -> Result<Value> {
+        let tenant = s.tenant();
+        let actor = s.user();
+        let imp = s.impersonator().map(|p| p.user());
+        let source = input["source_reference"]
+            .as_str()
+            .unwrap_or("")
+            .trim()
+            .to_owned();
+        let csv = input["csv"].clone();
+        let entry = opening.entry.clone();
+        tx.mutate(move |sql|Box::pin(async move {
+            let (batch,change)=store::insert(sql,store::Table::OpeningBatch,json!({"tenant_id":tenant,"company_id":company,"source_reference":source,"source_csv":csv,"currency_code":entry.currency_code,"conversion_date":entry.entry_date.to_string(),"entry_id":entry.id,"entry_number":entry.entry_number,"recorded_by_user_id":actor,"recorded_by_impersonator_id":imp})).await?;
+            let mut changes=vec![change];
+            for row in rows {
+                let facts = row.facts;
+                let (asset,change)=store::insert(sql,store::Table::Asset,json!({"tenant_id":tenant,"company_id":company,"asset_number":1,"category_revision_id":facts["category_revision_id"],"description":facts["description"],"acquisition_date":facts["acquisition_date"],"in_service_date":facts["in_service_date"],"cost":facts["cost"],"residual_value":facts["residual_value"],"method":"straight_line","life_months":facts["remaining_life_months"],"entry_id":entry.id,"entry_number":entry.entry_number,"opening_date":facts["opening_date"],"opening_accumulated":facts["accumulated_depreciation"],"dimensions":row.tags,"recorded_by_user_id":actor,"recorded_by_impersonator_id":imp})).await?;
+                changes.push(change);
+                changes.push(store::insert(sql,store::Table::OpeningItem,json!({"tenant_id":tenant,"company_id":company,"batch_id":batch["id"],"source_id":facts["source_id"],"asset_id":asset["id"],"source_facts":facts})).await?.1);
+            }
+            Ok((batch,changes))
+        })).await.map_err(Into::into)
+    }
+}
+
+impl FixedAssets {
+    /// Retain one immutable source batch. An identical retry is a no-op.
+    pub async fn stage_opening_import(
+        &self,
+        db: &mut Db,
+        s: &Scope,
+        company: i64,
+        input: &Value,
+    ) -> Result<Value> {
+        let c = db.get_mut().await.map_err(Error::from)?;
+        let mut tx = self
+            .write(c, s, company, ACQUIRE, "finance.fixed-assets.opening.stage")
+            .await?;
+        let result = Conversion(self)
+            .stage_opening_on(&mut tx, s, company, input)
+            .await?;
+        tx.commit().await?;
+        Ok(result)
     }
     pub async fn import_opening_register(
         &self,
@@ -370,83 +496,22 @@ impl FixedAssets {
                 "finance.fixed-assets.opening.import",
             )
             .await?;
-        let result = self.import_opening_on(&mut tx, s, company, input).await?;
+        let result = Conversion(self)
+            .import_opening_on(&mut tx, s, company, input)
+            .await?;
         tx.commit().await?;
         Ok(result)
     }
-    pub(super) async fn import_opening_on(
+    async fn opening_dependents(
         &self,
-        tx: &mut MutationTransaction<'_>,
+        c: &dyn OperationClient,
         s: &Scope,
         company: i64,
-        input: &Value,
-    ) -> Result<Value> {
-        let resolved = self.resolve_opening(tx.sql(), s, company, input).await?;
-        let input = &resolved;
-        let p = self.prepare_opening(tx.sql(), s, company, input).await?;
-        if let Some(mut batch) = p.existing {
-            batch["state"] = json!("reconciled");
-            return Ok(batch);
-        }
-        self.ledger
-            .check_approval(
-                tx,
-                s,
-                company,
-                &self
-                    .opening_approval(tx.sql(), s, company, &p.context, input)
-                    .await?,
-            )
-            .await?;
-        let review = p.review.clone();
-        let tenant = s.tenant();
-        let actor = s.user();
-        let imp = s.impersonator().map(|p| p.user());
-        let source = input["source_reference"]
-            .as_str()
-            .unwrap_or("")
-            .trim()
-            .to_owned();
-        let csv = input["csv"].clone();
-        let entry = p.context.entry;
-        let rows = p.rows;
-        let batch=tx.mutate(move |sql|Box::pin(async move {
-            let (batch,change)=store::insert(sql,store::Table::OpeningBatch,json!({"tenant_id":tenant,"company_id":company,"source_reference":source,"source_csv":csv,"currency_code":entry.currency_code,"conversion_date":entry.entry_date.to_string(),"entry_id":entry.id,"entry_number":entry.entry_number,"recorded_by_user_id":actor,"recorded_by_impersonator_id":imp})).await?;
-            let mut changes=vec![change];
-            for row in rows {
-                let facts = row.facts;
-                let (asset,change)=store::insert(sql,store::Table::Asset,json!({"tenant_id":tenant,"company_id":company,"asset_number":1,"category_revision_id":facts["category_revision_id"],"description":facts["description"],"acquisition_date":facts["acquisition_date"],"in_service_date":facts["in_service_date"],"cost":facts["cost"],"residual_value":facts["residual_value"],"method":"straight_line","life_months":facts["remaining_life_months"],"entry_id":entry.id,"entry_number":entry.entry_number,"opening_date":facts["opening_date"],"opening_accumulated":facts["accumulated_depreciation"],"dimensions":row.tags,"recorded_by_user_id":actor,"recorded_by_impersonator_id":imp})).await?;
-                changes.push(change);
-                changes.push(store::insert(sql,store::Table::OpeningItem,json!({"tenant_id":tenant,"company_id":company,"batch_id":batch["id"],"source_id":facts["source_id"],"asset_id":asset["id"],"source_facts":facts})).await?.1);
-            }
-            Ok((batch,changes))
-        })).await?;
-        for (account, balance) in p.balances {
-            if balance.is_zero() && !p.context.balances.contains_key(&account) {
-                continue;
-            }
-            self.ledger
-                .replace_opening_recognition_on(
-                    tx,
-                    s,
-                    company,
-                    &EntryOwner {
-                        module: MODULE.into(),
-                        record: format!("opening:{}", batch["id"]),
-                    },
-                    input["replaces_batch_id"]
-                        .as_i64()
-                        .map(|id| format!("opening:{id}"))
-                        .as_deref(),
-                    account,
-                    balance,
-                )
-                .await?;
-        }
-        self.record_opening_decision(tx, s, company, &batch, input, &review)
-            .await?;
-        let mut batch = batch;
-        batch["state"] = json!("reconciled");
-        Ok(batch)
+        batch: i64,
+    ) -> Result<()> {
+        if c.query_opt("SELECT i.id FROM finance_fixed_assets_opening_items i WHERE i.tenant_id=$1 AND i.company_id=$2 AND i.batch_id=$3 AND (
+ EXISTS(SELECT 1 FROM finance_fixed_assets_run_items r WHERE r.tenant_id=$1 AND r.company_id=$2 AND r.asset_id=i.asset_id AND NOT EXISTS(SELECT 1 FROM finance_fixed_assets_events e WHERE e.tenant_id=$1 AND e.company_id=$2 AND e.run_id=r.run_id AND e.action='run_reversed'))
+ OR EXISTS(SELECT 1 FROM finance_fixed_assets_events e WHERE e.tenant_id=$1 AND e.company_id=$2 AND e.asset_id=i.asset_id AND e.action='disposed' AND NOT EXISTS(SELECT 1 FROM finance_fixed_assets_events r WHERE r.tenant_id=$1 AND r.company_id=$2 AND r.reverses_event_id=e.id))) LIMIT 1",&[&s.tenant(),&company,&batch]).await?.is_some() {return Err(invalid("replaces_batch_id",subledger::DEPENDENTS));}
+        Ok(())
     }
 }

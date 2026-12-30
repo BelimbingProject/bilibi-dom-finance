@@ -146,6 +146,11 @@ pub(crate) async fn refuse_recognized_reversal(
 }
 
 impl OpeningContext {
+    /// What the account opened with; zero when the opening entry left it out.
+    pub fn balance(&self, account: i64) -> Money {
+        self.balances.get(&account).copied().unwrap_or(Money::ZERO)
+    }
+
     /// Import approval approves the source preparer's balances, with the same
     /// impersonation-aware duty separation as the opening journal.
     pub fn approval(&self, module: &str, reason: Option<String>) -> Approval {

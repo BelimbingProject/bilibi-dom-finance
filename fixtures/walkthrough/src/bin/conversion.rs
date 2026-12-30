@@ -100,6 +100,10 @@ async fn setup(db: &mut Db, services: &Services, company: i64) -> Outcome<Value>
             },
         )
         .await?;
+        // An administrator who opens a book may approve their own work; these
+        // proofs need a second person.
+        l.set_duty_separation(db, &admin, company, true, None)
+            .await?;
     }
     let chart = l.list_accounts(db, &admin, company).await?;
     for (code, name, kind, retained) in bilibi_finance_walkthrough_fixture::CHART {
