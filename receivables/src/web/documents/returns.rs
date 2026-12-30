@@ -177,11 +177,10 @@ impl Documents {
                                 .document_reference
                                 .clone()
                                 .unwrap_or_else(|| format!("Invoice #{}", inv.id));
-                            let mut detail = f::Figures::for_currency(
-                                &inv.currency_code,
-                                inv.currency_minor_units,
-                            )
-                            .with_currency(inv.total, &inv.currency_code);
+                            let inv_figures = self
+                                .figures
+                                .for_document(&inv.currency_code, inv.currency_minor_units);
+                            let mut detail = inv_figures.beside(&inv_figures.money(inv.total));
                             if let Some(del) = inv.delivery_number.as_deref() {
                                 detail.push_str(&format!(" · Delivery #{del}"));
                             }

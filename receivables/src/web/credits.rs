@@ -3,7 +3,7 @@ use super::{render, Pages, PAGES};
 use crate::POST_PAYMENTS;
 use bilibi_agent_api::page::Call;
 use bilibi_database::{Error, Result};
-use bilibi_finance_ledger::{MinorUnits, Money};
+use bilibi_finance_ledger::Money;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     Alert, Attrs, BuiltinColumn, Button, ButtonVariant, Card, Cell, Choice, Combobox, Fact, Facts,
@@ -60,9 +60,12 @@ fn fact<'a>(title: &'a str, value: impl AsRef<str>) -> Fact<'a> {
         ..Fact::default()
     }
 }
-fn money(value: &Value, units: MinorUnits) -> String {
+fn money(value: &Value, figures: &super::format::Figures) -> String {
+    let Some(units) = figures.units() else {
+        return "—".into();
+    };
     Money::parse(&text(value), units)
-        .map(|m| m.display(units))
+        .map(|m| figures.beside(&figures.money(m)))
         .unwrap_or_else(|_| "—".into())
 }
 impl Credits {
@@ -149,8 +152,7 @@ impl Credits {
         events: &[Value],
         book_figures: &super::format::Figures,
     ) -> Result<Html> {
-        let txn_units =
-            MinorUnits::new(i64::from(doc_units.max(0))).or_else(|| book_figures.units());
+        let doc_figures = book_figures.for_document(doc_currency, doc_units);
         let is_foreign = super::fx::is_foreign_code(doc_currency, &book_figures.currency);
         let mut actions = Html::EMPTY;
         if kind == "opening_credit" && self.allowed {
@@ -219,24 +221,23 @@ impl Credits {
                     .slot("kind", bilibi_ui::status_badge(kind_tone, kind_text))
                     .cell(
                         "amount",
-                        Cell::text({
-                            let txn_text = text(&e["amount"])
-                                .parse()
-                                .map(|amount| Money::display_decimal(amount, txn_units))
-                                .unwrap_or_else(|_| "—".into());
-                            if is_foreign {
-                                match text(&e["functional_amount"]).parse() {
-                                    Ok(func_amt) => format!(
-                                        "{txn_text} {doc_currency} ({} {})",
-                                        book_figures.decimal(func_amt),
-                                        book_figures.currency
-                                    ),
-                                    Err(_) => format!("{txn_text} {doc_currency}"),
-                                }
-                            } else {
-                                txn_text
-                            }
-                        }),
+                        Cell::text(
+                            text(&e["amount"])
+                                .parse::<rust_decimal::Decimal>()
+                                .map(|amount| {
+                                    let func = text(&e["functional_amount"])
+                                        .parse::<rust_decimal::Decimal>()
+                                        .ok();
+                                    super::fx::dual_decimal_fact_text(
+                                        amount,
+                                        doc_currency,
+                                        doc_units,
+                                        func,
+                                        book_figures,
+                                    )
+                                })
+                                .unwrap_or_else(|_| "—".into()),
+                        ),
                     )
                     .cell("target", Cell::text(text(&e["target_document_id"])))
                     .cell("reference", Cell::text(text(&e["reference"])))
@@ -280,24 +281,16 @@ impl Credits {
                         },
                     ),
                 ];
-                if let Some(units) = txn_units {
-                    let suffix = if is_foreign {
-                        format!(" {doc_currency}")
-                    } else {
-                        String::new()
-                    };
-                    items.push(fact(
-                        "Amount",
-                        format!("{}{suffix}", money(&f["amount"], units)),
-                    ));
+                if doc_figures.units().is_some() {
+                    items.push(fact("Amount", money(&f["amount"], &doc_figures)));
                     items.push(fact(
                         "Available credit",
-                        format!("{}{suffix}", money(&f["available_credit"], units)),
+                        money(&f["available_credit"], &doc_figures),
                     ));
                     if !f["available_target"].is_null() {
                         items.push(fact(
                             "Available invoice or bill",
-                            format!("{}{suffix}", money(&f["available_target"], units)),
+                            money(&f["available_target"], &doc_figures),
                         ));
                     }
                     if is_foreign {
@@ -305,11 +298,7 @@ impl Credits {
                             if !f["functional_amount"].is_null() {
                                 items.push(fact(
                                     "Book amount",
-                                    format!(
-                                        "{} {}",
-                                        money(&f["functional_amount"], book_u),
-                                        book_figures.currency
-                                    ),
+                                    money(&f["functional_amount"], book_figures),
                                 ));
                             }
                             if let Ok(fx_m) =

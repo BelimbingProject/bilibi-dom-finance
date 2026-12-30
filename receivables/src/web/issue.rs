@@ -71,24 +71,12 @@ impl Issue {
             .as_i64()
             .and_then(|u| i16::try_from(u).ok())
             .ok_or(Error::Internal)?;
-        let doc_figures = if super::fx::is_foreign_code(doc_currency, &figures.currency) {
-            f::Figures::for_currency(doc_currency, doc_units)
-        } else {
-            figures.clone()
-        };
+        let doc_figures = figures.for_document(doc_currency, doc_units);
         let total = after["total"]
             .as_str()
             .and_then(|total| total.parse::<rust_decimal::Decimal>().ok())
             .map_or_else(String::new, |total| {
-                format!(
-                    "{}\u{a0}{}",
-                    doc_figures.decimal(total),
-                    if doc_currency.is_empty() {
-                        &figures.currency
-                    } else {
-                        doc_currency
-                    }
-                )
+                doc_figures.beside(&doc_figures.decimal(total))
             });
         let reference = text("document_reference").unwrap_or("its number");
         let detail = match (credit, date("due_date")) {
@@ -126,7 +114,7 @@ impl Issue {
             {
                 items.push(f::fact(
                     "Book total",
-                    &format!("{} {}", figures.decimal(func_total), figures.currency),
+                    &figures.beside(&figures.decimal(func_total)),
                 ));
             }
             if let Some(fx_val) = after["realized_fx_gain_loss"]

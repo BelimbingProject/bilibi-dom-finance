@@ -458,6 +458,20 @@ impl Figures {
         }
     }
 
+    pub(super) fn for_document(&self, currency: &str, minor_units: i16) -> Self {
+        let currency = currency.trim();
+        if currency.is_empty() {
+            self.clone()
+        } else if !self.currency.is_empty() && currency.eq_ignore_ascii_case(&self.currency) {
+            Self {
+                currency: self.currency.clone(),
+                units: MinorUnits::new(i64::from(minor_units.max(0))).or(self.units),
+            }
+        } else {
+            Self::for_currency(currency, minor_units)
+        }
+    }
+
     pub(super) fn decimal(&self, value: Decimal) -> String {
         Money::display_decimal(value, self.units)
     }
@@ -472,20 +486,19 @@ impl Figures {
         value.display(self.units)
     }
 
-    pub(super) fn optional(&self, value: Option<Money>) -> String {
-        value.map_or_else(|| "—".into(), |m| self.money(m))
+    /// The amount with its currency code beside it. The book currency stays
+    /// too: a page is not assumed to be in one currency.
+    pub(super) fn beside(&self, amount: &str) -> String {
+        let currency = self.currency.trim();
+        if currency.is_empty() {
+            amount.to_owned()
+        } else {
+            format!("{amount} {currency}")
+        }
     }
 
-    pub(super) fn with_currency(&self, value: Money, fallback: &str) -> String {
-        format!(
-            "{} {}",
-            self.money(value),
-            if self.currency.is_empty() {
-                fallback
-            } else {
-                &self.currency
-            }
-        )
+    pub(super) fn optional(&self, value: Option<Money>) -> String {
+        value.map_or_else(|| "—".into(), |m| self.money(m))
     }
 }
 

@@ -518,18 +518,14 @@ pub(super) fn dual_money_cell(
     func: Option<Money>,
     book_figures: &Figures,
 ) -> Result<Html> {
+    let txn_fig = book_figures.for_document(txn_currency, txn_units);
+    let primary = txn_fig.beside(&txn_fig.money(txn));
     if !is_foreign_code(txn_currency, &book_figures.currency) {
-        return f::tabular(&book_figures.money(txn));
+        return f::tabular(&primary);
     }
-    let txn_fig = Figures::for_currency(txn_currency, txn_units);
-    let primary = format!("{} {txn_currency}", txn_fig.money(txn));
     match func {
         Some(func_money) => {
-            let secondary = format!(
-                "{} {}",
-                book_figures.money(func_money),
-                book_figures.currency
-            );
+            let secondary = book_figures.beside(&book_figures.money(func_money));
             render(DualCell {
                 primary: &primary,
                 secondary: &secondary,
@@ -546,12 +542,12 @@ pub(super) fn dual_decimal_cell(
     func: Decimal,
     book_figures: &Figures,
 ) -> Result<Html> {
+    let txn_fig = book_figures.for_document(txn_currency, txn_units);
+    let primary = txn_fig.beside(&txn_fig.decimal(txn));
     if !is_foreign_code(txn_currency, &book_figures.currency) {
-        return f::tabular(&book_figures.decimal(txn));
+        return f::tabular(&primary);
     }
-    let txn_fig = Figures::for_currency(txn_currency, txn_units);
-    let primary = format!("{} {txn_currency}", txn_fig.decimal(txn));
-    let secondary = format!("{} {}", book_figures.decimal(func), book_figures.currency);
+    let secondary = book_figures.beside(&book_figures.decimal(func));
     render(DualCell {
         primary: &primary,
         secondary: &secondary,
@@ -565,18 +561,38 @@ pub(super) fn dual_fact_text(
     func: Option<Money>,
     book_figures: &Figures,
 ) -> String {
+    let txn_fig = book_figures.for_document(txn_currency, txn_units);
+    let primary = txn_fig.beside(&txn_fig.money(txn));
     if !is_foreign_code(txn_currency, &book_figures.currency) {
-        return book_figures.with_currency(txn, txn_currency);
+        return primary;
     }
-    let txn_fig = Figures::for_currency(txn_currency, txn_units);
     match func {
         Some(func_money) => format!(
-            "{} {txn_currency} ({} {})",
-            txn_fig.money(txn),
-            book_figures.money(func_money),
-            book_figures.currency
+            "{primary} ({})",
+            book_figures.beside(&book_figures.money(func_money))
         ),
-        None => format!("{} {txn_currency}", txn_fig.money(txn)),
+        None => primary,
+    }
+}
+
+pub(super) fn dual_decimal_fact_text(
+    txn: Decimal,
+    txn_currency: &str,
+    txn_units: i16,
+    func: Option<Decimal>,
+    book_figures: &Figures,
+) -> String {
+    let txn_fig = book_figures.for_document(txn_currency, txn_units);
+    let primary = txn_fig.beside(&txn_fig.decimal(txn));
+    if !is_foreign_code(txn_currency, &book_figures.currency) {
+        return primary;
+    }
+    match func {
+        Some(func_amt) => format!(
+            "{primary} ({})",
+            book_figures.beside(&book_figures.decimal(func_amt))
+        ),
+        None => primary,
     }
 }
 
@@ -595,14 +611,5 @@ pub(super) fn fx_gain_loss_label_value(
     } else {
         "Realized FX loss"
     };
-    let text = if book_figures.currency.is_empty() {
-        abs_money.display(Some(units))
-    } else {
-        format!(
-            "{} {}",
-            abs_money.display(Some(units)),
-            book_figures.currency
-        )
-    };
-    Some((label, text))
+    Some((label, book_figures.beside(&abs_money.display(Some(units)))))
 }
