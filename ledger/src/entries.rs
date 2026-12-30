@@ -437,9 +437,8 @@ fn check_sides(
 ) {
     for (field, amount) in [("debit", debit), ("credit", credit)] {
         if amount.amount().is_sign_negative() && !amount.is_zero() {
-            errors.push(
-                FieldError::new(field, "must be greater than or equal to 0").on_line(number),
-            );
+            errors
+                .push(FieldError::new(field, "must be greater than or equal to 0").on_line(number));
         } else if Money::new(amount.amount(), units).is_err() {
             errors.push(
                 FieldError::new(field, format!("has more than {units} decimal places"))

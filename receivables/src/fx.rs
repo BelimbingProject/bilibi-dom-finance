@@ -895,7 +895,14 @@ mod tests {
     fn a_part_payment_leaves_something_owed_in_the_book_currency() {
         let cleared = |owed, carried| {
             let paid = money("0.99");
-            cleared_functional_amount(paid, amount(owed), amount(carried), Decimal::ONE, cents(), "")
+            cleared_functional_amount(
+                paid,
+                amount(owed),
+                amount(carried),
+                Decimal::ONE,
+                cents(),
+                "",
+            )
         };
         assert_eq!(cleared("1.00", "0.99").unwrap(), money("0.98"));
         assert!(cleared("1.00", "0.01").is_err());
