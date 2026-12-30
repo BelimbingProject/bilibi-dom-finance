@@ -94,6 +94,7 @@ mod facade;
 mod fiscal;
 mod groups;
 mod heap_future;
+pub mod history;
 #[path = "inventory/mod.rs"]
 mod inventory_accounting;
 mod journal_approvals;

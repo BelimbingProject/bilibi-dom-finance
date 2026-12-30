@@ -7,6 +7,7 @@ mod detail;
 mod export;
 mod filing;
 mod format;
+mod history;
 mod mapping;
 mod returns;
 mod setup;

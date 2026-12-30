@@ -4,6 +4,7 @@
 //! own no CSS or JavaScript and compose Base UI's components only.
 mod download;
 mod format;
+mod history;
 mod index;
 mod panel;
 

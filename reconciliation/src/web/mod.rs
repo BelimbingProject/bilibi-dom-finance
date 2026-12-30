@@ -3,6 +3,7 @@
 mod account;
 mod format;
 mod fx;
+mod history;
 mod import;
 mod index;
 mod index_dialogs;

@@ -23,6 +23,7 @@ use std::sync::Arc;
 
 mod elimination_view;
 mod eliminations;
+mod history;
 mod intercompany;
 mod period;
 mod view;

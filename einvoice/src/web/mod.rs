@@ -2,6 +2,7 @@
 mod attention;
 pub(crate) mod control;
 mod detail;
+mod history;
 mod index;
 mod linked_note;
 mod messages;

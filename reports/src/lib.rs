@@ -50,6 +50,7 @@ mod conversion_operations;
 mod conversion_page;
 mod equity;
 mod export;
+mod history;
 mod issued;
 mod layout;
 mod pack_owner;

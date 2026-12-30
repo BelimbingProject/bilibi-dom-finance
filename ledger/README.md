@@ -229,6 +229,18 @@ When the chart compares every company, each account row names its company and cu
 This is a side-by-side operational comparison. Balances are not summed across companies, converted or consolidated. Practitioner validation of the default view and subsequent cross-company queues is tracked in [#103](https://github.com/BelimbingProject/bilibi-dom-finance/issues/103); consolidation scope in [#102](https://github.com/BelimbingProject/bilibi-dom-finance/issues/102), and bulk book opening in [#104](https://github.com/BelimbingProject/bilibi-dom-finance/issues/104).
 
 
+### History of a page
+
+A person who may change a company's records on a page sees the page's changes from **History** on the title row, without the audit permission. Each module names its pages once in `web/history.rs` (Reports in `src/history.rs`) with `bilibi_authz::page_history!`, and answers with an owner from `src/history.rs`:
+
+| Owner | For |
+| --- | --- |
+| `CompanyRecord` | The page of one record. `Changes::Own` reads the record's own changes; `Changes::Parts` also reads rows kept under it, and only for kinds a tenant has few of |
+| `CompanySets` | A page that edits a company's settings or lists in place |
+| `may_edit` and `rows` | An owner that reads titles of its own, such as closed months or budget lines |
+
+Every owner decides per company: the reader opens the page, holds one of the page's write permissions for that company, works there, and the company is not archived. A page with nothing to show gives the reason in `Shows::None`. `cargo run -p bilibi-finance-walkthrough-fixture --bin page-history` proves it on a disposable database.
+
 ## Capabilities
 
 Twelve keys, verbatim from Bilimbi, and three port additions (`.templates.manage`, which publishes reusable charts and sets the starter-chart proposal; `.exchange-rates.manage`, which maintains company exchange rate types and dated exchange rates; and `.dimensions.manage`, which maintains analytical dimensions, values and account rules), under the `finance` domain, all granted to `tenant_owner`: `finance.ledger.view`, `.accounts.manage`, `.exchange-rates.manage`, `.dimensions.manage`, `.templates.manage`, `.entries.post`, `.periods.manage`, `.periods.reopen`, `.periods.lock`, `.duty-separation.manage`, `.controlled-bookkeeping.manage`, `.late-recordings.review`, `.journals.submit`, `.journals.approve` and `.approval-exceptions.review`. The module declares the verbs `post`, `reopen` and `lock` as Bilimbi does, and also `submit` and `review`, which no Bilibi Platform module declares (Bilibi merges verbs across modules).

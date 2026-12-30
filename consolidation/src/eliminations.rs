@@ -647,11 +647,15 @@ impl Consolidation {
             ));
         }
         let before = entry_snapshot(&entry);
-        let after = json!({
-            "id": entry.id, "status": "posted", "posted_by_user_id": user,
-            "posted_by_impersonator_id": impersonator,
-        });
+        let after = stepped(
+            &before,
+            json!({
+                "status": "posted", "posted_by_user_id": user,
+                "posted_by_impersonator_id": impersonator,
+            }),
+        );
         let original = entry.reversal_of_entry_id;
+        let book = entry.book_id;
         tx.mutate(|sql| {
             Box::pin(async move {
                 store::mark_posted(sql, tenant, entry_id, user, impersonator).await?;
@@ -666,8 +670,8 @@ impl Consolidation {
                     changes.push(Change {
                         kind: "finance.consolidation.entry".into(),
                         id: original,
-                        old: json!({"id": original, "status": "posted"}),
-                        new: json!({"id": original, "status": "reversed",
+                        old: json!({"id": original, "book_id": book, "status": "posted"}),
+                        new: json!({"id": original, "book_id": book, "status": "reversed",
                             "reversed_by_entry_id": entry_id}),
                     });
                 }
@@ -802,7 +806,10 @@ impl Consolidation {
         let reason = text("reject_reason", reason, "reason", 240)?;
         let (user, impersonator) = actor(scope);
         let before = entry_snapshot(&entry);
-        let after = json!({"id": entry.id, "status": "discarded", "reject_reason": reason});
+        let after = stepped(
+            &before,
+            json!({"status": "discarded", "reject_reason": reason}),
+        );
         tx.mutate(|sql| {
             Box::pin(async move {
                 store::mark_discarded(sql, tenant, entry_id, &reason, user, impersonator).await?;
@@ -1003,6 +1010,16 @@ fn entry_snapshot(entry: &EntryRow) -> Value {
         "period": period_key(entry.period), "description": entry.description,
         "reversed_by_entry_id": entry.reversed_by_entry_id,
     })
+}
+
+/// The entry after a step: what the step changed over what it left alone, so
+/// the audit does not read as if the rest had been cleared.
+fn stepped(before: &Value, changed: Value) -> Value {
+    let mut after = before.clone();
+    if let (Some(after), Value::Object(changed)) = (after.as_object_mut(), changed) {
+        after.extend(changed);
+    }
+    after
 }
 
 fn entry_view(entry: EntryRow) -> Result<EliminationEntry> {

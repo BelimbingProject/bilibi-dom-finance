@@ -6,11 +6,9 @@ use bilibi_finance_payables::{
     AgingQuery, AllocationInput, DocumentLineInput, NewDocument, NewPayment, Payables,
     PayablesError, Settings, SettingsInput, VendorBankDetails, VendorInput,
 };
-use bilibi_finance_walkthrough_fixture::{install, sign_in, vendors::vendor};
-use bilibi_tenancy::Scope;
-use bilibi_ui::page::{LiveInput, LiveRequest, PageRequest, PageService};
+use bilibi_finance_walkthrough_fixture::{install, page_history, sign_in, vendors::vendor};
+use bilibi_ui::page::PageService;
 use jiff::civil::date;
-use std::collections::HashMap;
 
 // Linked into this binary only: a binary that verifies the composition refuses
 // an Extensions descriptor of no mounted module crate.
@@ -603,37 +601,35 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "history hid a supplier bank number from a viewer who can open the supplier"
         );
     }
-    let path = HashMap::from([
-        ("panel".to_string(), "vendor-bank-history".to_string()),
-        ("kinds".to_string(), "finance.payables.vendor".to_string()),
-        ("id".to_string(), id.to_string()),
-    ]);
-    let history = services.get::<PageService<Scope, Error>>("base/audit_views.history")?;
-    let mut state = history
-        .0
-        .mount(PageRequest {
-            db,
-            operation: "record",
-            scope: Some(&viewer),
-            path: &path,
-            query: &HashMap::new(),
-            body: &[],
-            framed: false,
-        })
-        .await?
-        .ok_or("supplier history did not open")?;
-    let html = state
-        .update(LiveRequest {
-            db,
-            scope: &viewer,
-            credential: "",
-            input: LiveInput::Event(&serde_json::json!({"type": "toggle"})),
-        })
-        .await?
-        .html;
+    // The Suppliers page's History, for whoever may edit suppliers.
+    let editor = page_history::reader(db, services, 1, 1, Some(1)).await?;
+    let html = page_history::panel(
+        db,
+        services,
+        &editor,
+        "finance/payables.pages",
+        "vendors",
+        &serde_json::json!({}),
+    )
+    .await??;
     assert!(
         html.contains(bank_number) && html.contains(changed_number),
-        "history hid a supplier bank number from a viewer who can open the supplier"
+        "history hid a supplier bank number from a person who may edit the supplier"
+    );
+    assert!(
+        matches!(
+            page_history::panel(
+                db,
+                services,
+                &viewer,
+                "finance/payables.pages",
+                "vendors",
+                &serde_json::json!({}),
+            )
+            .await?,
+            Err(bilibi_database::Error::Forbidden | bilibi_database::Error::NotFound)
+        ),
+        "history opened for a person who may only view suppliers"
     );
     let stored: Option<String> = db
         .get()

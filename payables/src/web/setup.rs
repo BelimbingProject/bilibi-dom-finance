@@ -7,9 +7,8 @@
 //! name, rate and account edit in its row and its Active is a toggle, and a
 //! new tax code opens a dialog. Every change calls
 //! `finance.payables.settings.put`, `.bank_account.put`, or `.tax_code.create`
-//! / `.update`, the contracts the agent doors call; setup change history opens
-//! from the standard top-right History header control (`audit.record-history`)
-//! for readers holding `admin.audit.log.list`.
+//! / `.update`, the contracts the agent doors call. The host draws the page's
+//! History (`web/history.rs`).
 mod bank_accounts;
 
 use super::{company, format as f, render, Pages, Written};
@@ -21,20 +20,14 @@ use bilibi_finance_ledger::{Account, AccountName, AccountType};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     error_sentence,
-    page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, PanelSpec},
+    page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     params, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, Cell, Choice, Combobox,
     CommitStates, CommitStatus, ErrorSummary, Facts, Field, FlashMap, FlexRow, FlexTable, Form,
-    Header, Html, InlineChoice, InlineEdit, InlineField, ListColumns, LivePanelAnchor, Modal,
-    ModalWidth, SectionHeading, StatusKind, TableEmpty, Toggle, NO_FLASH,
+    Header, Html, InlineChoice, InlineEdit, InlineField, ListColumns, Modal, ModalWidth,
+    SectionHeading, StatusKind, TableEmpty, Toggle, NO_FLASH,
 };
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
-use std::collections::HashMap;
-
-/// The capability the record-history embed requires.
-const AUDIT_LIST: &str = "admin.audit.log.list";
-/// The element id the standard top-right History control mounts into.
-const HISTORY_PANEL: &str = "payables-settings-history";
 
 /// The New tax code dialog while it is open.
 #[derive(Default)]
@@ -50,13 +43,11 @@ struct TaxDraft {
 pub(super) struct Setup {
     pages: Pages,
     company: String,
-    settings_id: Option<i64>,
     settings: Option<Settings>,
     taxes: Vec<TaxCode>,
     bank_accounts: Vec<PaymentBankAccount>,
     accounts: Vec<Account>,
     can_manage: bool,
-    can_audit: bool,
     statuses: CommitStates,
     tax: Option<TaxDraft>,
     bank_account: Option<BankAccountDraft>,
@@ -125,13 +116,11 @@ impl Setup {
         Ok(Self {
             pages,
             company: String::new(),
-            settings_id: None,
             settings: None,
             taxes: vec![],
             bank_accounts: vec![],
             accounts: vec![],
             can_manage: false,
-            can_audit: false,
             statuses: CommitStates::default(),
             tax: None,
             bank_account: None,
@@ -157,9 +146,7 @@ impl Setup {
         scope: &Scope,
     ) -> Result<()> {
         self.can_manage = self.pages.allowed(db, scope, MANAGE_SETTINGS).await?;
-        self.can_audit = self.pages.holds(db, scope, AUDIT_LIST).await?;
         self.company = self.pages.company_name(db, scope).await;
-        self.settings_id = None;
         self.settings = None;
         self.taxes.clear();
         self.bank_accounts.clear();
@@ -167,13 +154,7 @@ impl Setup {
         let Some(company) = company(scope) else {
             return Ok(());
         };
-        if let Ok((id, settings)) = self
-            .pages
-            .payables
-            .get_settings_with_id(db, scope, company)
-            .await
-        {
-            self.settings_id = Some(id);
+        if let Ok(settings) = self.pages.payables.get_settings(db, scope, company).await {
             self.settings = Some(settings);
         }
         self.taxes = self
@@ -290,11 +271,7 @@ impl Setup {
             title: Html::text("Payables settings"),
             subtitle: &self.company,
             title_actions: Html::EMPTY,
-            actions: if self.can_audit && self.settings_id.is_some() {
-                render(LivePanelAnchor { id: HISTORY_PANEL })?
-            } else {
-                Html::EMPTY
-            },
+            actions: Html::EMPTY,
         })?;
         body.push(&self.settings_card()?);
         body.push(&self.bank_accounts_card()?);
@@ -1062,25 +1039,6 @@ fn commit_status(written: Written, label: &str, shown: &str) -> CommitStatus {
 }
 
 impl LiveState<Scope, Error> for Setup {
-    fn panels(&self) -> Vec<PanelSpec> {
-        if !self.can_audit {
-            return Vec::new();
-        }
-        let Some(id) = self.settings_id else {
-            return Vec::new();
-        };
-        vec![PanelSpec {
-            id: HISTORY_PANEL.into(),
-            embed: "audit.record-history".into(),
-            path: HashMap::from([
-                ("panel".into(), HISTORY_PANEL.into()),
-                ("kinds".into(), "finance.payables.settings".into()),
-                ("id".into(), id.to_string()),
-            ]),
-            query: HashMap::from([("title".into(), "Payables settings history".into())]),
-        }]
-    }
-
     fn update<'a>(&'a mut self, r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             let mut notice = None;

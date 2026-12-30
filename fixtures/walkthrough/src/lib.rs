@@ -32,6 +32,7 @@ pub mod charts;
 pub mod controls;
 pub mod matching;
 pub mod multi_currency_payables;
+pub mod page_history;
 pub mod payables;
 pub mod payment_batches;
 pub mod payment_selection;

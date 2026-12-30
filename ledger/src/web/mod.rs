@@ -13,6 +13,7 @@ mod dimensions;
 mod entry;
 mod exchange_rates;
 mod group;
+mod history;
 mod inventory_postings;
 mod journal;
 mod journal_period;

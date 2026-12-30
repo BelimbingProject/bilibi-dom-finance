@@ -16,6 +16,7 @@ mod document;
 mod documents;
 mod format;
 mod fx;
+mod history;
 mod issue;
 mod lines;
 mod opening;
@@ -295,15 +296,6 @@ impl Pages {
     pub(super) async fn allowed(&self, db: &Db, scope: &Scope, capability: &str) -> Result<bool> {
         let c = db.get().await?;
         Ok(bilibi_authz::decide(&**c, scope, capability).await?.allowed)
-    }
-
-    /// Unlogged capability check for deciding whether to show a control;
-    /// enforcement still happens inside the owner or embed.
-    pub(super) async fn holds(&self, db: &Db, scope: &Scope, capability: &str) -> Result<bool> {
-        let c = db.get().await?;
-        Ok(bilibi_authz::effective_capabilities(&**c, scope)
-            .await?
-            .contains(capability))
     }
 
     /// The name of the current company, so a page can say whose settings it

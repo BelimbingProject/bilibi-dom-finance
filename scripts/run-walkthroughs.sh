@@ -78,6 +78,7 @@ WALKTHROUGHS=(
   'report-controls|report-controls|'
   'reports-ui|reports-ui|'
   'ratios|ratios|'
+  'page-history|page-history|'
   'sst|sst|'
   'vendors|vendors|'
   'einvoice-ui|einvoice-ui|'
