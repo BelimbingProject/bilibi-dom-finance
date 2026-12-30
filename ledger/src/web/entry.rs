@@ -158,8 +158,8 @@ impl Entry {
             notices.push(&render(Alert {
                 id,
                 kind: StatusKind::Info,
-                class: "mb-3",
                 body,
+                ..Alert::default()
             })?);
             Ok(())
         };
@@ -193,8 +193,8 @@ impl Entry {
             notices.push(&render(Alert {
                 id: "ledger-entry-copied",
                 kind: StatusKind::Info,
-                class: "mb-3",
                 body,
+                ..Alert::default()
             })?);
         } else if entry.copied {
             note(
@@ -222,8 +222,8 @@ impl Entry {
                     notices.push(&render(Alert {
                         id: "ledger-entry-owned",
                         kind: StatusKind::Info,
-                        class: "mb-3",
                         body,
+                        ..Alert::default()
                     })?);
                 }
                 None => note(
