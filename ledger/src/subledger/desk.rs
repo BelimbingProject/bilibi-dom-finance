@@ -17,7 +17,10 @@ use std::sync::{Arc, OnceLock};
 pub struct Bound<T>(OnceLock<Arc<T>>);
 
 impl<T> Bound<T> {
-    #[allow(clippy::new_without_default)]
+    #[expect(
+        clippy::new_without_default,
+        reason = "a static needs the const constructor"
+    )]
     pub const fn new() -> Self {
         Self(OnceLock::new())
     }

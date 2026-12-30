@@ -2,7 +2,7 @@
 //! are retained as evidence only: never tax lines, and never a tax calculation
 //! on a residual.
 use crate::{MinorUnits, Money};
-use rust_decimal::{Decimal, RoundingStrategy};
+use rust_decimal::Decimal;
 use serde_json::{json, Value};
 
 /// The facts of one item, or why they do not agree with its `gross` total.
@@ -142,17 +142,14 @@ pub fn source_tax_facts(
                 })
                 .transpose()?;
             if let (Some(taxable), Some(rate), Some(tax_amount)) = (taxable, rate, tax_amount) {
-                let calculated = taxable
+                let exact = taxable
                     .amount()
                     .checked_mul(rate)
                     .and_then(|value| value.checked_div(Decimal::from(100)))
                     .ok_or_else(|| {
                         format!("source tax line {number} rate calculation is too large")
-                    })?
-                    .round_dp_with_strategy(
-                        u32::from(units.get()),
-                        RoundingStrategy::MidpointAwayFromZero,
-                    );
+                    })?;
+                let calculated = bilibi_locale::round_money(exact, u32::from(units.get()));
                 if calculated != tax_amount.amount() {
                     return Err(format!(
                         "source tax line {number}: taxable_amount multiplied by rate must round to tax_amount"

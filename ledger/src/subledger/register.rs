@@ -238,7 +238,6 @@ impl Subledger {
 
     /// Recognizes each opening account as explained by this batch, taking over
     /// from the batch it replaces on the `replaced` accounts.
-    #[allow(clippy::too_many_arguments)]
     pub async fn recognize(
         &self,
         ledger: &Ledger,
