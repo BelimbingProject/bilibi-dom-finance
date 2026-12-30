@@ -178,10 +178,14 @@ impl Vendors {
         )?);
         self.modal(
             "vendor-new-modal",
-            "Add suppliers",
+            if c.chooser.count() <= 1 {
+                "Add supplier"
+            } else {
+                "Add suppliers"
+            },
             body,
             "create_vendor",
-            if c.chooser.count() == 1 {
+            if c.chooser.count() <= 1 {
                 "Add supplier"
             } else {
                 "Add suppliers"

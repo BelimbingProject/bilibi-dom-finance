@@ -319,7 +319,6 @@ inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, Provenance { module: 
         ("withdraw", "finance.ledger.journal.withdraw"),
         ("replace_journal", "finance.ledger.journal.replace"),
         ("open_year", "finance.ledger.fiscal_year.open"),
-        ("confirm_open_year", "finance.ledger.fiscal_year.open"),
         (crate::OPEN_NEXT_YEAR_EVENT, "finance.ledger.fiscal_year.open"),
         ("choose", "finance.ledger.period.close"),
         ("choose", "finance.ledger.period.lock"),

@@ -97,12 +97,16 @@ impl Customers {
             BuiltinColumn::new("terms", "Terms").right(),
             BuiltinColumn::new("status", "Status"),
         ];
+        let mut list_columns = ListColumns::mount("receivables-customers-table", columns)
+            .map_err(|_| Error::Internal)?;
+        list_columns.set_defaults(&[
+            "code", "name", "email", "phone", "owed", "overdue", "held", "terms", "status",
+        ]);
         Ok(Self {
             pages,
             dropped: query.get(bilibi_records::DROP_PARAM).cloned(),
             list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
-            columns: ListColumns::mount("receivables-customers-table", columns)
-                .map_err(|_| Error::Internal)?,
+            columns: list_columns,
             all: CustomerList::default(),
             contacts: None,
             owing: Default::default(),
@@ -406,7 +410,7 @@ impl Customers {
                         format!("{} days", c.payment_terms_days)
                     })?,
                 )
-                .slot("status", bilibi_ui::active_badge(c.active)),
+                .slot("status", customer_status_badge(c)?),
             );
         }
         let mut table = FlexTable::new(
@@ -531,7 +535,7 @@ impl Customers {
                 event: "create_customer",
                 variant: ButtonVariant::Primary,
                 working: "Adding…",
-                body: Html::text(if create.chooser.count() == 1 {
+                body: Html::text(if create.chooser.count() <= 1 {
                     "Add customer"
                 } else {
                     "Add customers"
@@ -550,7 +554,7 @@ impl Customers {
         })?;
         f::modal(
             "receivables-customer-new-modal",
-            if create.chooser.count() == 1 {
+            if create.chooser.count() <= 1 {
                 "Add customer"
             } else {
                 "Add customers"
@@ -844,6 +848,15 @@ pub(super) fn company_badge(c: &Customer) -> Result<Html> {
         "suspended" => Ok(bilibi_ui::status_badge(BadgeKind::Warning, "Suspended")),
         "archived" | "retired" => Ok(bilibi_ui::status_badge(BadgeKind::Neutral, "Unavailable")),
         _ => Ok(bilibi_ui::status_badge(BadgeKind::Neutral, "No access")),
+    }
+}
+fn customer_status_badge(c: &Customer) -> Result<Html> {
+    if !c.active {
+        Ok(bilibi_ui::active_badge(false))
+    } else if c.party.status == "active" {
+        Ok(bilibi_ui::active_badge(true))
+    } else {
+        company_badge(c)
     }
 }
 

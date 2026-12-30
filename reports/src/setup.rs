@@ -154,7 +154,7 @@ impl Reports {
                 false,
                 open_book.clone(),
                 SetupState::NotSetUp,
-                "The book is not open. Choose its currency and decimal places.",
+                "Choose a currency and decimal places.",
             ),
             Err(state) => area(
                 "book",
@@ -216,7 +216,7 @@ impl Reports {
                     false,
                     "/finance/ledger/accounts",
                     SetupState::NotSetUp,
-                    "The chart has no account. Add the company's accounts.",
+                    "Add accounts or apply a starter chart.",
                 ),
                 Ok(Some(accounts)) => {
                     let active = accounts.iter().filter(|a| a.active).count();

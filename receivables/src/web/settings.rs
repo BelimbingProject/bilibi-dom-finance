@@ -347,7 +347,7 @@ impl Settings {
                 .collect();
             if self.accounts.is_empty() {
                 let mut line = Html::text(
-                    "No accounts can be chosen yet: open the company's book and add its chart of accounts first, on ",
+                    "No accounts can be chosen yet: open the company book and add a chart of accounts first, on ",
                 );
                 line.push(&f::link(CHART, "Chart of accounts")?);
                 line.push(&Html::text("."));
