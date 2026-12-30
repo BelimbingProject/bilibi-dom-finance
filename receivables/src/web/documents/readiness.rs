@@ -61,13 +61,13 @@ impl ReadinessPanel {
         self.grants.contains(capability)
     }
 
-    pub(super) fn draft_setup(&self) -> Option<&crate::ReadinessItem> {
+    pub(super) fn draft_setup(&self, kind: &str) -> Option<&crate::ReadinessItem> {
         self.readiness.as_ref()?.items.iter().find(|step| {
             step.status == ReadinessStatus::Missing
-                && matches!(
+                && (matches!(
                     step.key.as_str(),
                     "book" | "chart_of_accounts" | "receivables_setup"
-                )
+                ) || (kind == "invoice" && step.key == "invoice_series"))
         })
     }
 
@@ -100,7 +100,7 @@ impl ReadinessPanel {
             .filter(|i| i.status == ReadinessStatus::Missing)
             .count();
         let description = if self
-            .draft_setup()
+            .draft_setup("invoice")
             .is_some_and(|step| !self.can_set_up(&step.key))
         {
             "Ask your accountant to finish invoice setup.".to_owned()
