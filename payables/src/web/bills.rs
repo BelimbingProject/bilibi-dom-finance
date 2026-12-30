@@ -178,7 +178,7 @@ impl Bills {
         self.can_open = self.pages.allowed(db, scope, VIEW).await?;
         self.can_pay = self.pages.allowed(db, scope, SUBMIT_PAYMENTS).await?;
         if std::mem::take(&mut self.open_opening) && self.can_open {
-            self.opening = Some(Opening::new(self.pages.clone())?);
+            self.opening = Some(Opening::new(self.pages.contracts.clone())?);
         }
         self.documents.clear();
         self.total = 0;
@@ -748,7 +748,7 @@ impl LiveState<Scope, Error> for Bills {
                 }
                 match kind {
                     "open_opening" if self.can_open => {
-                        self.opening = Some(Opening::new(self.pages.clone())?)
+                        self.opening = Some(Opening::new(self.pages.contracts.clone())?)
                     }
                     "close_opening" => self.opening = None,
                     "clear-flash" if self.opening.is_none() => {

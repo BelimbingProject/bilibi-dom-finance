@@ -12,7 +12,7 @@ use crate::{
     Document, PayablesError, APPROVE_DOCUMENTS, APPROVE_MATCH, CREATE_DOCUMENTS, POST_DOCUMENTS,
 };
 use bilibi_database::{Error, Result};
-use bilibi_finance_ledger::{MinorUnits, RecordActions};
+use bilibi_finance_ledger::{subledger::pages::CreditPanel, MinorUnits, RecordActions};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, PanelSpec},
@@ -43,7 +43,7 @@ pub(super) struct Bill {
     dialog: Option<Dialog>,
     /// The Record debit note modal while it is open directly on this bill.
     debit_note: Option<Box<BillForm>>,
-    credit_actions: super::credits::Credits,
+    credit_actions: CreditPanel,
     reason: String,
     flash: Option<(StatusKind, String)>,
     /// The dialog an address asked for (`?do=`), opened once the bill loads.
@@ -67,6 +67,7 @@ impl Bill {
         query: &HashMap<String, String>,
     ) -> Result<Self> {
         Ok(Self {
+            credit_actions: super::credits::panel(&pages)?,
             pages,
             id: params::positive_id(path.get("id").map(String::as_str)).unwrap_or(0),
             balance_input: super::credits::balance_query(query)?,
@@ -78,7 +79,6 @@ impl Bill {
             orders: HashMap::new(),
             dialog: None,
             debit_note: None,
-            credit_actions: super::credits::Credits::new()?,
             reason: String::new(),
             flash: None,
             requested: RecordActions::requested(query),
@@ -180,7 +180,7 @@ impl Bill {
             self.document = Some(serde_json::from_value(result).map_err(|_| Error::Internal)?);
             if historical {
                 self.balance_input = self.balance_pins.clone();
-                self.credit_actions = super::credits::Credits::new()?;
+                self.credit_actions = super::credits::panel(&self.pages)?;
                 self.dialog = None;
                 self.debit_note = None;
             }
@@ -198,7 +198,7 @@ impl Bill {
             self.doc_units = super::fx::minor_units_for(&units_map, self.units, &d.currency_code);
             if !historical {
                 self.credit_actions
-                    .load(db, &self.pages, scope, d.id, &d.document_type)
+                    .load(db, scope, d.id, &d.document_type)
                     .await?;
             }
             self.lines.load(&d.lines, |l| l.id.to_string());
@@ -362,8 +362,13 @@ impl Bill {
         match event {
             "ask_credit_apply" | "ask_credit_refund" | "ask_credit_reverse" | "cancel_credit"
             | "change_credit" | "preview_credit" | "commit_credit" | "credit_grid" => {
+                let today = if CreditPanel::opens(v) {
+                    self.pages.today(db, scope).await?.to_string()
+                } else {
+                    String::new()
+                };
                 self.credit_actions
-                    .event(db, &self.pages, scope, credential, v, self.id)
+                    .event(db, scope, credential, v, self.id, today)
                     .await?;
                 return Ok(true);
             }
