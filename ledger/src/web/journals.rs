@@ -645,7 +645,7 @@ impl Journals {
         }
         let actions = rows.iter().any(|row| !row.actions.is_empty());
         let mut table = FlexTable::new("ledger-journals-table", self.columns.flex_columns(), rows)
-            .phone_columns(&["number", "date", "description", "amount", "status"]);
+            .phone_columns(&["number", "description", "amount", "status"]);
         table.actions = actions;
         table.caption = "Journals";
         table.framed = false;

@@ -491,7 +491,7 @@ impl Bill {
         ];
         if d.currency_code != d.book_currency_code {
             totals.push((
-                "Book total",
+                "Book equivalent",
                 amount(
                     d.functional_total.display(book_units),
                     &d.book_currency_code,

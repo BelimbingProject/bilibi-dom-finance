@@ -8,7 +8,6 @@ mod aging;
 mod company_pick;
 mod credits;
 mod customer;
-mod customer_filter;
 mod customer_list;
 mod customers;
 mod deposit;

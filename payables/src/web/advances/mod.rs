@@ -149,7 +149,7 @@ impl AdvancesTab {
                     ("currency", "Currency"),
                     ("open_count", "Open advances"),
                     ("remaining", "Remaining"),
-                    ("functional", "Book total"),
+                    ("functional", "Book equivalent"),
                 ],
                 &["open_count", "remaining", "functional"],
             )?,

@@ -11,7 +11,6 @@ mod rows;
 
 use super::opening::Opening;
 use super::{
-    customer_filter::{self, InvoiceFilters},
     customer_list::CustomerList,
     format::{self as f, Errors},
     fx, render, Flash, Pages, INVOICES, RECEIPTS,
@@ -469,6 +468,12 @@ impl Documents {
                 ..CreateButton::default()
             })?);
         }
+        let mut customer_choices = vec![Choice::new("All customers", "")];
+        customer_choices.extend(
+            self.customers
+                .iter()
+                .map(|c| Choice::new(&c.name, c.id.to_string())),
+        );
         let mut content = self.readiness.render()?;
         if let Some((message, href, label)) = &self.drop_notice {
             let mut text = Html::text(message);
@@ -482,71 +487,72 @@ impl Documents {
             })?);
         }
         content.push(&self.strips()?);
-        let mut toolbar = FilterToolbar::new(
-            "receivables-invoices-filters",
-            vec![
-                ToolbarControl::search(
-                    "receivables-invoices-search",
-                    "search",
-                    "Search invoices",
-                    &self.list.search,
-                    "Search by number, customer or description…",
-                ),
-                ToolbarControl::select(
-                    "receivables-invoices-kind",
-                    "kind",
-                    "Filter by type",
-                    &self.list.filters["kind"],
-                    [
-                        ("All types", ""),
-                        ("Invoices", "invoice"),
-                        ("Credit notes", "credit_note"),
-                        ("Customer credits", "opening_credit"),
-                    ]
-                    .map(|(l, v)| Choice::new(l, v))
-                    .to_vec(),
-                ),
-                ToolbarControl::select(
-                    "receivables-invoices-source",
-                    "source",
-                    "Filter by source",
-                    &self.list.filters["source"],
-                    [
-                        ("All sources", ""),
-                        ("Ordinary", "ordinary"),
-                        ("Opening", "opening"),
-                        ("Sales order", "sales_order"),
-                    ]
-                    .map(|(l, v)| Choice::new(l, v))
-                    .to_vec(),
-                ),
-                ToolbarControl::select(
-                    "receivables-invoices-status",
-                    "status",
-                    "Filter by status",
-                    &self.list.filters["status"],
-                    [
-                        ("All statuses", ""),
-                        ("Draft", "draft"),
-                        ("Awaiting payment", "unpaid"),
-                        ("Overdue", "overdue"),
-                        ("Paid", "paid"),
-                        ("Issued", "issued"),
-                        ("Discarded", "discarded"),
-                    ]
-                    .map(|(l, v)| Choice::new(l, v))
-                    .to_vec(),
-                ),
-            ],
-        );
-        toolbar.event = "filter";
-        toolbar.class = "min-w-0 flex-1";
-        content.push(&render(InvoiceFilters {
-            toolbar: render(toolbar)?,
-            customer: customer_filter::customer_filter(
-                &self.list.filters["customer"],
-                &self.customers,
-            )?,
+        content.push(&render(FilterToolbar {
+            event: "filter",
+            ..FilterToolbar::new(
+                "receivables-invoices-filters",
+                vec![
+                    ToolbarControl::search(
+                        "receivables-invoices-search",
+                        "search",
+                        "Search invoices",
+                        &self.list.search,
+                        "Search by number, customer or description…",
+                    ),
+                    ToolbarControl::select(
+                        "receivables-invoices-kind",
+                        "kind",
+                        "Filter by type",
+                        &self.list.filters["kind"],
+                        [
+                            ("All types", ""),
+                            ("Invoices", "invoice"),
+                            ("Credit notes", "credit_note"),
+                            ("Customer credits", "opening_credit"),
+                        ]
+                        .map(|(l, v)| Choice::new(l, v))
+                        .to_vec(),
+                    ),
+                    ToolbarControl::select(
+                        "receivables-invoices-source",
+                        "source",
+                        "Filter by source",
+                        &self.list.filters["source"],
+                        [
+                            ("All sources", ""),
+                            ("Ordinary", "ordinary"),
+                            ("Opening", "opening"),
+                            ("Sales order", "sales_order"),
+                        ]
+                        .map(|(l, v)| Choice::new(l, v))
+                        .to_vec(),
+                    ),
+                    ToolbarControl::select(
+                        "receivables-invoices-status",
+                        "status",
+                        "Filter by status",
+                        &self.list.filters["status"],
+                        [
+                            ("All statuses", ""),
+                            ("Draft", "draft"),
+                            ("Awaiting payment", "unpaid"),
+                            ("Overdue", "overdue"),
+                            ("Paid", "paid"),
+                            ("Issued", "issued"),
+                            ("Discarded", "discarded"),
+                        ]
+                        .map(|(l, v)| Choice::new(l, v))
+                        .to_vec(),
+                    ),
+                    ToolbarControl::select(
+                        "receivables-invoices-customer",
+                        "customer",
+                        "Filter by customer",
+                        &self.list.filters["customer"],
+                        customer_choices,
+                    ),
+                ],
+            )
         })?);
         let mut rows = Vec::new();
         for d in &self.documents {

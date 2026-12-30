@@ -638,16 +638,7 @@ impl Accounts {
                 row
             });
         }
-        let any_group = charts
-            .iter()
-            .any(|chart| chart.accounts.iter().any(|account| account.is_group));
-        let mut flex = columns.flex_columns();
-        let mut suggestions = columns.flex_suggestions();
-        if !any_group {
-            flex.retain(|column| column.id != "group" && column.id != "total");
-            suggestions.retain(|column| column.id != "group" && column.id != "total");
-        }
-        let mut table = FlexTable::new(&columns.id, flex, rows)
+        let mut table = FlexTable::new(&columns.id, columns.flex_columns(), rows)
             .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
             .pagination(Pagination::new(
                 "ledger-accounts-pagination",
@@ -657,7 +648,7 @@ impl Accounts {
         table.caption = "Chart of accounts";
         table.framed = false;
         table.zoom = columns.zoom;
-        table.suggestions = suggestions;
+        table.suggestions = columns.flex_suggestions();
         table.empty = Some(TableEmpty::Content(Html::text(
             "Change the filters, or add an account.",
         )));

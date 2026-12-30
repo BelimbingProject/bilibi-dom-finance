@@ -320,7 +320,7 @@ impl BillForm {
                             "exchange_rate",
                         ) {
                             items.push(plain(
-                                "Book total",
+                                "Book equivalent",
                                 &format!("{} {}", func.display(book_units), self.currency),
                             ));
                         }

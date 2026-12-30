@@ -756,7 +756,7 @@ impl PaymentForm {
                             "exchange_rate",
                         ) {
                             items.push(f::fact(
-                                "Book total",
+                                "Book equivalent",
                                 &format!("{} {}", func_total.display(units), self.currency),
                             ));
                             if let Some(party) = self.party() {
