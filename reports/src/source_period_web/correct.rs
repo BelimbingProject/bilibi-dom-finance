@@ -9,13 +9,14 @@ use crate::source_period::{REPLACE, WITHDRAW};
 
 /// The typed fields the dialogs show beside themselves; any other refusal
 /// is said in the dialog's own alert.
-const FIELDS: [&str; 6] = [
+const FIELDS: [&str; 7] = [
     "source_reference",
     "source_system",
     "period_start",
     "period_end",
     "accounting_timezone",
     "reason",
+    "note",
 ];
 
 /// A retained schedule's rows as a pasted table with a heading row, which
@@ -155,7 +156,7 @@ impl State {
     /// Keeps a valid review, or puts each refusal beside its field, a row's
     /// refusal under the pasted row it came from, and the rest in the
     /// dialog's alert.
-    async fn reviewed(
+    pub(super) async fn reviewed(
         &mut self,
         db: &mut bilibi_database::Db,
         call: &Call<'_>,
@@ -233,6 +234,7 @@ impl State {
                         review.facts["source_reference"].as_str().unwrap_or("The correction")
                     ),
                     WITHDRAW => "The schedule was withdrawn. It stays here as evidence and no longer counts.".into(),
+                    ACKNOWLEDGE => "Your acknowledgement check was recorded.".into(),
                     _ => "The source schedule was retained. Open it to attach its supporting report.".into(),
                 });
                 self.values.clear();
@@ -241,6 +243,7 @@ impl State {
                 self.adding = false;
                 self.replacing = None;
                 self.withdrawing = false;
+                self.checking = false;
             }
             Err(_) => self.dialog_message = Some("Schedule changed, so preview it again.".into()),
         }

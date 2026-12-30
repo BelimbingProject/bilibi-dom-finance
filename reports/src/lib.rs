@@ -51,6 +51,7 @@ mod conversion_page;
 mod equity;
 mod export;
 mod history;
+mod imported_filings;
 mod issued;
 mod layout;
 mod pack_owner;
@@ -118,7 +119,7 @@ pub const VIEW: &str = "finance.ledger.view";
 
 /// Bump whenever the interpretation of issued content or a report's
 /// calculation changes.
-const IMPLEMENTATION_VERSION: &str = "3";
+const IMPLEMENTATION_VERSION: &str = "4";
 /// A report reads one to four columns.
 const MAX_COLUMNS: usize = 4;
 
@@ -141,6 +142,7 @@ inventory::submit! {
             ("finance-reports-003-conversion-signoff-attestation", include_str!("../migrations/003-conversion-signoff-attestation.sql")),
             ("finance-reports-004-source-period-corrections", include_str!("../migrations/004-source-period-corrections.sql")),
             ("finance-reports-005-budgets", include_str!("../migrations/005-budgets.sql")),
+            ("finance-reports-006-source-period-acknowledgements", include_str!("../migrations/006-source-period-acknowledgements.sql")),
         ],
         services: &[Service { id: SERVICE, factory: |services| { let reports = Arc::new(Reports {
             mutations: services.get("base/database.mutations")?,
@@ -189,6 +191,9 @@ inventory::submit! {
         } }, Service { id: source_period_web::PAGES, factory: |services| {
             Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(source_period_web::Pages {
                 contracts: services.get(bilibi_agent_api::page::SERVICE)?,
+                directory: services.get(bilibi_finance_ledger::PEOPLE)?,
+                display: services.get("base/datetime.display")?,
+                locales: services.get("base/locale.locales")?,
             }))))
         } }, Service { id: setup_page::PAGES, factory: |services| {
             Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(setup_page::Pages {
@@ -806,7 +811,11 @@ impl Reports {
         issued::DATASETS
             .iter()
             .copied()
-            .chain(["source_period", "source_period_correction"])
+            .chain([
+                "source_period",
+                "source_period_correction",
+                "source_period_acknowledgement",
+            ])
             .collect()
     }
 
@@ -840,7 +849,10 @@ impl Reports {
         after: Option<i64>,
     ) -> Result<EvidencePage> {
         authorize(client, scope, company_id, VIEW).await?;
-        if matches!(dataset, "source_period" | "source_period_correction") {
+        if matches!(
+            dataset,
+            "source_period" | "source_period_correction" | "source_period_acknowledgement"
+        ) {
             authorize(client, scope, company_id, bilibi_finance_sst::VIEW).await?;
             authorize(client, scope, company_id, bilibi_finance_payroll::VIEW).await?;
             return source_period::evidence(client, scope, company_id, dataset, limit, after).await;

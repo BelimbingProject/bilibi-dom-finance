@@ -15,6 +15,7 @@ use bilibi_ui::{
 };
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, sync::Arc};
+mod filings;
 pub(crate) const SERVICE: &str = "finance/reports.conversion-pages";
 const PATH: &str = "/finance/reports/conversions";
 const PREVIEW: &str = "finance.reports.conversion.preview";
@@ -86,6 +87,7 @@ struct State {
     list_after: i64,
     list_columns: ListColumns,
     account_columns: ListColumns,
+    filing_columns: ListColumns,
     /// The "+ Report" dialog (the reporting date to preview) is open.
     choosing: bool,
 }
@@ -145,6 +147,16 @@ impl State {
                 ],
             )
             .expect("conversion account columns"),
+            // no table: imported SST and payroll filings read from the conversion report snapshot
+            filing_columns: ListColumns::mount(
+                "conversion-filings",
+                vec![
+                    BuiltinColumn::new("schedule", "Schedule"),
+                    BuiltinColumn::new("period", "Period"),
+                    BuiltinColumn::new("status", "Status"),
+                ],
+            )
+            .expect("conversion filing columns"),
         }
     }
     fn reset_company(&mut self, company: Option<i64>) {
@@ -352,8 +364,15 @@ impl State {
         let selected = &entries[self.offset..end.max(self.offset)];
         self.columns.load(selected, |r| r.0.clone());
         let mut rows = Vec::new();
+        // A retained schedule's status is only what its source system said.
+        let in_schedules = self.path.iter().any(|k| k == "source_period");
         for (index, (key, v)) in selected.iter().enumerate() {
-            let mut row = FlexRow::new(key.clone()).cell("name", Cell::text(label(key)));
+            let name = if in_schedules && key == "status" {
+                "Status reported by source".into()
+            } else {
+                label(key)
+            };
+            let mut row = FlexRow::new(key.clone()).cell("name", Cell::text(name));
             let value = match v {
                 Value::Object(o) => format!("{} fields", o.len()),
                 Value::Array(a) => format!("{} records", a.len()),
@@ -560,6 +579,9 @@ impl State {
                             )),
                             ..Alert::default()
                         })?);
+                    }
+                    if self.path.is_empty() {
+                        body.push(&self.filings()?);
                     }
                     body.push(&render(Button {
                         event: "accounts",
@@ -810,6 +832,7 @@ impl LiveState<Scope, Error> for State {
                         self.columns.handle(&values);
                         self.list_columns.handle(&values);
                         self.account_columns.handle(&values);
+                        self.filing_columns.handle(&values);
                     }
                     "accounts" => {
                         self.path = if self.id.is_some() {

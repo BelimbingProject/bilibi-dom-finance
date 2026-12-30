@@ -848,7 +848,9 @@ impl Attachments {
             .await
     }
 
-    pub(crate) async fn list_attachments_on(
+    /// [`Attachments::list_attachments`] on the caller's connection, for a
+    /// write that depends on a record's documents.
+    pub async fn list_attachments_on(
         &self,
         client: &(impl GenericClient + Sync),
         scope: &Scope,

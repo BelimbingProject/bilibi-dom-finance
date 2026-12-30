@@ -35,7 +35,7 @@ Resolve the `Attachments` service (`finance/attachments.attachments`) and call i
 | `extend_retention` | `retention.manage` + `view` | Moves one attachment's retain-until later, with a reason |
 | `place_hold` / `release_hold` | `retention.manage` + `view` | A legal hold on the bytes, with a reason |
 | `refresh_retention` | none (the source's own read) | Queues the retention refresh for a record that has just become final |
-| `list_attachments`, `list_company_attachments`, `list_sources`, `get_attachment`, `read_attachment` | `view` + all of the source's view capabilities | The reads; a source the caller cannot read is left out of every list |
+| `list_attachments`, `list_attachments_on`, `list_company_attachments`, `list_sources`, `get_attachment`, `read_attachment` | `view` + all of the source's view capabilities | The reads (`list_attachments_on` uses the caller's connection); a source the caller cannot read is left out of every list |
 | `evidence_page` | `view` | One ID-ordered page of the `attachment`, `attachment_event` and `retention_change` datasets for the auditor's pack |
 
 Capabilities are `finance.attachments.view`, `.create`, `.delete` and `.retention.manage`, verbatim from Bilimbi, all granted to `tenant_owner`. The module declares no verb. Every call authorizes the capability for the scope's actor and the target company when it runs; a write holds the company's row lock in an audited `MutationBoundary` transaction. Errors are `AttachmentError` variants with Bilimbi's refusal names (`Unauthorized`, `CompanyNotFound`, `CompanyArchived`, `DocumentFinal`, `AttachmentNotStanding`, `RetentionNotExtended`, `AlreadyOnHold`, ...); refused values come back as `Invalid(Vec<FieldError>)`.

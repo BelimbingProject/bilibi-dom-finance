@@ -32,7 +32,7 @@ fn reason(input: &Value) -> bilibi_agent_api::Result<String> {
 /// The schedule being corrected: one of this company and kind that no
 /// correction names yet. Locked, so a racing correction waits and then sees
 /// this one's.
-async fn target(
+pub(super) async fn target(
     client: &dyn OperationClient,
     scope: &Scope,
     company: i64,

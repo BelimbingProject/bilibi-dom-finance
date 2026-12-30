@@ -1,7 +1,9 @@
 //! Retained conversion evidence. These records are source summaries, never
 //! ledger entries, tax returns, submissions, payroll runs or remittances.
+mod acknowledgements;
 mod bridge;
 mod corrections;
+pub(crate) use acknowledgements::ACKNOWLEDGE;
 pub(crate) use bridge::BRIDGE;
 pub(crate) use corrections::{REPLACE, WITHDRAW};
 
@@ -385,9 +387,10 @@ impl ReadHandler for List {
             // corrected schedule for the current one.
             let rows = client.query("SELECT s.id,s.source_reference,s.source_system,s.currency_code,s.accounting_timezone,s.conversion_date::text,s.opening_entry_id,s.period_start::text,s.period_end::text,s.facts,s.recorded_by_user_id,s.recorded_by_impersonator_id,to_char(s.recorded_at,'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'), \
                 (SELECT json_build_object('replacement_id',c.replacement_id,'replacement_reference',p.source_reference,'reason',c.reason,'recorded_by_user_id',c.recorded_by_user_id,'recorded_by_impersonator_id',c.recorded_by_impersonator_id,'recorded_at',to_char(c.recorded_at,'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')) FROM finance_reports_source_period_corrections c LEFT JOIN finance_reports_source_periods p ON p.id=c.replacement_id WHERE c.tenant_id=s.tenant_id AND c.company_id=s.company_id AND c.schedule_id=s.id), \
-                (SELECT json_build_object('id',c.schedule_id,'source_reference',o.source_reference,'reason',c.reason) FROM finance_reports_source_period_corrections c JOIN finance_reports_source_periods o ON o.id=c.schedule_id WHERE c.tenant_id=s.tenant_id AND c.company_id=s.company_id AND c.replacement_id=s.id) \
+                (SELECT json_build_object('id',c.schedule_id,'source_reference',o.source_reference,'reason',c.reason) FROM finance_reports_source_period_corrections c JOIN finance_reports_source_periods o ON o.id=c.schedule_id WHERE c.tenant_id=s.tenant_id AND c.company_id=s.company_id AND c.replacement_id=s.id), \
+                (SELECT json_build_object('note',a.note,'checked_by_user_id',a.checked_by_user_id,'checked_by_impersonator_id',a.checked_by_impersonator_id,'checked_at',to_char(a.checked_at,'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')) FROM finance_reports_source_period_acknowledgements a WHERE a.tenant_id=s.tenant_id AND a.company_id=s.company_id AND a.schedule_id=s.id) \
                 FROM finance_reports_source_periods s WHERE s.tenant_id=$1 AND s.company_id=$2 AND s.kind=$3 AND s.id>$4 AND ($5::bigint IS NULL OR s.id=$5) ORDER BY s.id LIMIT 100", &[&scope.tenant(), &company, &kind, &after, &id]).await?;
-            let records: Vec<Value> = rows.iter().map(|r| json!({"id":r.get::<_,i64>(0),"kind":kind,"source_reference":r.get::<_,String>(1),"source_system":r.get::<_,String>(2),"currency_code":r.get::<_,String>(3),"accounting_timezone":r.get::<_,String>(4),"conversion_date":r.get::<_,String>(5),"opening_entry_id":r.get::<_,i64>(6),"period_start":r.get::<_,String>(7),"period_end":r.get::<_,String>(8),"rows":r.get::<_,Value>(9),"recorded_by_user_id":r.get::<_,i64>(10),"recorded_by_impersonator_id":r.get::<_,Option<i64>>(11),"recorded_at":r.get::<_,String>(12),"correction":r.get::<_,Option<Value>>(13),"replaces":r.get::<_,Option<Value>>(14)})).collect();
+            let records: Vec<Value> = rows.iter().map(|r| json!({"id":r.get::<_,i64>(0),"kind":kind,"source_reference":r.get::<_,String>(1),"source_system":r.get::<_,String>(2),"currency_code":r.get::<_,String>(3),"accounting_timezone":r.get::<_,String>(4),"conversion_date":r.get::<_,String>(5),"opening_entry_id":r.get::<_,i64>(6),"period_start":r.get::<_,String>(7),"period_end":r.get::<_,String>(8),"rows":r.get::<_,Value>(9),"recorded_by_user_id":r.get::<_,i64>(10),"recorded_by_impersonator_id":r.get::<_,Option<i64>>(11),"recorded_at":r.get::<_,String>(12),"correction":r.get::<_,Option<Value>>(13),"replaces":r.get::<_,Option<Value>>(14),"acknowledgement":r.get::<_,Option<Value>>(15)})).collect();
             let next = (records.len() == 100)
                 .then(|| records.last().and_then(|v| v["id"].as_i64()))
                 .flatten();
@@ -434,8 +437,9 @@ fn output() -> Value {
 }
 inventory::submit! { Contribution::new(DEFINITIONS,"finance/reports.source-period-operations",Provenance {module:MODULE,source:file!(),line:line!()}, &Definitions {
     operations: &[
-        Operation {key:"finance.reports.source_period.list",title:"Read source-period schedules",summary:"Read retained source schedules by kind; these are evidence, not historical transactions or submissions.",keywords:&["conversion","history"],capability:VIEW,input:read_schema,output,handler:Handler::Read(&List),channels:Channels::Every,step_up:&[]},
+        Operation {key:"finance.reports.source_period.list",title:"Read source-period schedules",summary:"Read retained source schedules by kind; these are evidence, not historical transactions or submissions. An SST or payroll row status is only what the source system reports, unless the schedule carries an acknowledgement check.",keywords:&["conversion","history"],capability:VIEW,input:read_schema,output,handler:Handler::Read(&List),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.reports.source_period.import",title:"Retain a source-period schedule",summary:"Review and retain one source schedule without creating postings, returns or remittances.",keywords:&["conversion","history"],capability:MANAGE,input:write_schema,output,handler:Handler::SafeWrite(&Import),channels:Channels::Every,step_up:&[]},
+        Operation {key:ACKNOWLEDGE,title:"Record an acknowledgement check",summary:"Accountant records that they checked the authority's acknowledgement attached to an SST or payroll schedule, so its reported status reads as verified. Needs the attached document; cannot be undone.",keywords:&["conversion","sst","payroll","verify"],capability:crate::SIGN_OFF,input:acknowledgements::schema,output,handler:Handler::SafeWrite(&acknowledgements::Acknowledge),channels:Channels::Every,step_up:&[]},
     ], guides:&[],
 }) }
 
@@ -518,8 +522,9 @@ source!(
     &[VIEW, bilibi_finance_payroll::VIEW]
 );
 
-/// One page of the schedules (`source_period`) or their corrections
-/// (`source_period_correction`) dataset.
+/// One page of the schedules (`source_period`), their corrections
+/// (`source_period_correction`) or their acknowledgement checks
+/// (`source_period_acknowledgement`).
 pub(crate) async fn evidence(
     client: &(impl tokio_postgres::GenericClient + Sync),
     scope: &Scope,
@@ -529,10 +534,14 @@ pub(crate) async fn evidence(
     after: Option<i64>,
 ) -> crate::Result<crate::EvidencePage> {
     let tenant = scope.tenant();
-    if dataset == "source_period_correction" {
-        correction_evidence_page(client, tenant, company, limit, after).await
-    } else {
-        evidence_page(client, tenant, company, limit, after).await
+    match dataset {
+        "source_period_acknowledgement" => {
+            acknowledgements::evidence_page(client, tenant, company, limit, after).await
+        }
+        "source_period_correction" => {
+            correction_evidence_page(client, tenant, company, limit, after).await
+        }
+        _ => evidence_page(client, tenant, company, limit, after).await,
     }
 }
 
