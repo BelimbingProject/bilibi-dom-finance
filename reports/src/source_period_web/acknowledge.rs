@@ -51,7 +51,6 @@ impl State {
             body: render(Form {
                 id: "source-period-check-form",
                 event: "preview_check",
-                class: "mt-4",
                 body: fields,
                 actions: render(Actions { buttons })?,
                 ..Form::default()

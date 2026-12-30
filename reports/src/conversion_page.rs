@@ -147,6 +147,7 @@ impl State {
                 ],
             )
             .expect("conversion account columns"),
+            // no table: imported SST and payroll filings read from the conversion report snapshot
             filing_columns: ListColumns::mount(
                 "conversion-filings",
                 vec![
