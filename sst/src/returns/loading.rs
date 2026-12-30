@@ -114,7 +114,9 @@ impl Sst {
                 .map(|f| box_differences(&f.boxes, &previous.boxes))
                 .unwrap_or_default(),
         });
+        let filings = super::filing::filings(&**c, tenant, company, loaded.tax_return.id).await?;
         Ok(ReturnReport {
+            filings,
             registration_number: registration
                 .as_ref()
                 .and_then(|r| r.number(loaded.tax_return.tax_type))

@@ -5,6 +5,7 @@
 mod blockers;
 mod detail;
 mod export;
+mod filing;
 mod format;
 mod mapping;
 mod returns;
@@ -79,6 +80,9 @@ fn known_field(field: &str) -> Option<&'static str> {
         "tax_amount" => "tax_amount",
         "description" => "description",
         "reference" => "reference",
+        "filed_as" => "filed_as",
+        "filed_on" => "filed_on",
+        "acknowledgement" => "acknowledgement",
         _ => return None,
     })
 }
@@ -374,6 +378,19 @@ fn table_with(
     empty: Option<EmptyState>,
     actions: bool,
 ) -> Result<Html> {
+    render(flex_table(columns, event, caption, rows, empty, actions))
+}
+
+/// The table [`table_with`] draws, for a list that also says how it reads on a
+/// phone.
+fn flex_table<'a>(
+    columns: &'a ListColumns,
+    event: &'a str,
+    caption: &'a str,
+    rows: Vec<FlexRow>,
+    empty: Option<EmptyState>,
+    actions: bool,
+) -> FlexTable<'a> {
     let mut table = FlexTable::new(&columns.id, columns.flex_columns(), rows);
     table.event = event;
     table.caption = caption;
@@ -382,7 +399,7 @@ fn table_with(
     table.suggestions = columns.flex_suggestions();
     table.actions = actions;
     table.empty = empty.map(TableEmpty::State);
-    render(table)
+    table
 }
 
 /// A dialog's actions: Cancel, then the one primary verb at the end of the
@@ -441,6 +458,7 @@ inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_reg
         ("submit_reason", "finance.sst.return.amend"),
         ("submit_reason", "finance.sst.adjustment.withdraw"),
         ("add_adjustment", "finance.sst.adjustment.add"),
+        ("record_filing", "finance.sst.filing.record"),
     ],
     pending: bilibi_module_registry::contributions::Pending::None,
 }) }

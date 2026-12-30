@@ -313,6 +313,62 @@ async fn main() -> Outcome<()> {
         "return page: snapshot shown; amend refused without a reason, dialog kept, nothing opened"
     );
 
+    // Filing on the page: the dialog keeps a refusal beside its field, the
+    // record then shows on the page, and the agent operation reads the same way.
+    assert!(!render(db, &pages, &viewer, "return", &path)
+        .await?
+        .contains("id=\"sst-filing-new\""));
+    let mut state = mount(db, &pages, &manager, "return", &path).await?;
+    event(
+        db,
+        &mut state,
+        &manager,
+        serde_json::json!({"type": "new_filing"}),
+    )
+    .await?;
+    let filed_as = if finalised.amends_return_id.is_some() {
+        "amendment"
+    } else {
+        "original"
+    };
+    let body = event(
+        db,
+        &mut state,
+        &manager,
+        serde_json::json!({"type": "record_filing", "filing[filed_as]": filed_as, "filing[filed_on]": "", "filing[acknowledgement]": "ACK-PAGE-1"}),
+    )
+    .await?;
+    assert!(body.html.contains("sst-filing-modal") && body.html.contains("is required"));
+    let body = event(
+        db,
+        &mut state,
+        &manager,
+        serde_json::json!({"type": "record_filing", "filing[filed_as]": filed_as, "filing[filed_on]": "2026-04-02", "filing[acknowledgement]": "ACK-PAGE-1"}),
+    )
+    .await?;
+    assert!(!body.html.contains("sst-filing-modal"));
+    assert!(body.html.contains("Filing recorded for version") && body.html.contains("ACK-PAGE-1"));
+    let filed = bilibi_finance_walkthrough_fixture::commit_write_operation(
+        db,
+        services,
+        &manager,
+        "finance.sst.filing.record",
+        &serde_json::json!({
+            "company_id": COMPANY,
+            "return_id": finalised.id,
+            "filed_as": filed_as,
+            "filed_on": "2026-04-03",
+            "acknowledgement": "ACK-AGENT-1",
+        }),
+    )
+    .await?;
+    assert!(filed["result"]["record"]
+        .get("recorded_by_user_id")
+        .is_none());
+    let html = render(db, &pages, &viewer, "return", &path).await?;
+    assert!(html.contains("ACK-AGENT-1") && html.contains("ACK-PAGE-1"));
+    println!("filing: recorded from the page and from the agent operation; a reader sees both and no add control");
+
     // Downloads: every request asks the facade again.
     let files = services.get::<DownloadService<Scope, Error>>("finance/sst.files")?;
     let csv = download(db, &files, &manager, "csv", finalised.id).await?;

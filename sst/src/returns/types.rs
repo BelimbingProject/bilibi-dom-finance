@@ -68,7 +68,10 @@ pub struct TaxReturn {
     pub events: Vec<ReturnEvent>,
 }
 
-fn as_text<S: serde::Serializer>(date: &Date, s: S) -> std::result::Result<S::Ok, S::Error> {
+pub(super) fn as_text<S: serde::Serializer>(
+    date: &Date,
+    s: S,
+) -> std::result::Result<S::Ok, S::Error> {
     s.collect_str(date)
 }
 
@@ -169,7 +172,8 @@ pub struct Amends {
     pub boxes: Vec<BoxChange>,
 }
 
-/// One return with its registration version, adjustments and figures: an
+/// One return with its registration version, adjustments, filing records (its
+/// own and those of the versions it amends, newest first) and figures: an
 /// open one's read now, a finalised one's as stored, a discarded one's none.
 /// A finalised return also shows `posted_since` (`None` when the actor may
 /// not read the documents) and an amendment the return it `amends`.
@@ -179,6 +183,7 @@ pub struct ReturnReport {
     pub registration: Option<Registration>,
     pub registration_number: Option<String>,
     pub adjustments: Vec<ReturnAdjustment>,
+    pub filings: Vec<Filing>,
     pub period_ended: bool,
     pub figures: Option<Figures>,
     pub posted_since: Option<PostedSince>,

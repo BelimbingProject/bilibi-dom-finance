@@ -8,7 +8,7 @@ use bilibi_authz::grants::Grants;
 use bilibi_database::Db;
 use bilibi_finance_receivables::Receivables;
 use bilibi_finance_sst::{
-    AdjustmentInput, ExportFormat, MappingInput, RegistrationInput, ReturnStatus, Sst,
+    AdjustmentInput, ExportFormat, FilingInput, MappingInput, RegistrationInput, ReturnStatus, Sst,
     SstError as E, TaxType,
 };
 use bilibi_finance_walkthrough_fixture::{sign_in, COMPANY};
@@ -780,6 +780,79 @@ pub(crate) async fn run(
         amendment.return_number
     );
 
+    // Filing: each version keeps its own acknowledgements, added and never edited.
+    let filing = |filed_as: &str, filed_on: &str, acknowledgement: &str| FilingInput {
+        filed_as: Some(filed_as.into()),
+        filed_on: Some(filed_on.into()),
+        acknowledgement: Some(acknowledgement.into()),
+    };
+    field(
+        "a filing without its acknowledgement number",
+        sst.record_filing(
+            db,
+            &manager,
+            COMPANY,
+            id,
+            &filing("original", "2026-03-20", " "),
+        )
+        .await,
+        "acknowledgement",
+        "can't be blank",
+    )?;
+    refused(
+        "a filing of a return that was not finalised",
+        sst.record_filing(
+            db,
+            &manager,
+            COMPANY,
+            running.id,
+            &filing("original", "2026-03-20", "ACK-0000"),
+        )
+        .await,
+        |e| matches!(e, E::FilingNotFinalised),
+    )?;
+    withhold(db, bilibi_finance_sst::FINALISE_RETURNS).await?;
+    let denied = sst
+        .record_filing(
+            db,
+            &manager,
+            COMPANY,
+            id,
+            &filing("original", "2026-03-20", "ACK-0000"),
+        )
+        .await;
+    restore(db, bilibi_finance_sst::FINALISE_RETURNS).await?;
+    refused("a filing without the finalise grant", denied, |e| {
+        matches!(e, E::Unauthorized)
+    })?;
+    // Version 1 was filed before it was amended; its proof is recorded late.
+    for (return_id, input) in [
+        (id, filing("original", "2026-03-20", "ACK-0001")),
+        (amendment.id, filing("amendment", "2026-03-30", "ACK-OO02")),
+        (amendment.id, filing("amendment", "2026-03-30", "ACK-0002")),
+    ] {
+        sst.record_filing(db, &manager, COMPANY, return_id, &input)
+            .await?;
+    }
+    for (return_id, kept) in [
+        (id, vec![(1, "ACK-0001")]),
+        (
+            amendment.id,
+            vec![(2, "ACK-0002"), (2, "ACK-OO02"), (1, "ACK-0001")],
+        ),
+    ] {
+        let report = sst.get_return(db, &manager, COMPANY, return_id).await?;
+        assert_eq!(
+            report
+                .filings
+                .iter()
+                .map(|f| (f.version, f.acknowledgement.as_str()))
+                .collect::<Vec<_>>(),
+            kept
+        );
+    }
+    println!("filing: version 1's acknowledgement recorded as the original and version 2's as an amendment, then corrected; the earlier records are kept");
+
     // Two sessions finalise the same service tax return at once.
     let service = sst
         .open_return(db, &manager, COMPANY, TaxType::ServiceTax, jan)
@@ -1101,6 +1174,7 @@ pub(crate) async fn run(
             "return_account",
             "return_box",
             "return_event",
+            "return_filing",
             "return_source"
         ]
     );
@@ -1183,6 +1257,7 @@ pub(crate) async fn run(
         ("finance_sst_return_boxes", "return_box"),
         ("finance_sst_return_sources", "return_source"),
         ("finance_sst_return_accounts", "return_account"),
+        ("finance_sst_return_filings", "return_filing"),
     ] {
         let (rows, missing): (i64, i64) = {
             let r = raw
@@ -1203,6 +1278,13 @@ pub(crate) async fn run(
         raw,
         "update a return event",
         "UPDATE finance_sst_return_events SET reason='edited'",
+        "UPDATE is refused",
+    )
+    .await?;
+    db_refuses(
+        raw,
+        "rewrite a recorded filing",
+        "UPDATE finance_sst_return_filings SET acknowledgement='edited'",
         "UPDATE is refused",
     )
     .await?;

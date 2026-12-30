@@ -14,6 +14,7 @@ pub(crate) enum Table {
     ReturnBox,
     ReturnSource,
     ReturnAccount,
+    Filing,
 }
 impl Table {
     fn name(self) -> &'static str {
@@ -26,6 +27,7 @@ impl Table {
             Self::ReturnBox => "finance_sst_return_boxes",
             Self::ReturnSource => "finance_sst_return_sources",
             Self::ReturnAccount => "finance_sst_return_accounts",
+            Self::Filing => "finance_sst_return_filings",
         }
     }
     fn kind(self) -> &'static str {
@@ -38,6 +40,7 @@ impl Table {
             Self::ReturnBox => "finance.sst.return_box",
             Self::ReturnSource => "finance.sst.return_source",
             Self::ReturnAccount => "finance.sst.return_account",
+            Self::Filing => "finance.sst.return_filing",
         }
     }
 }

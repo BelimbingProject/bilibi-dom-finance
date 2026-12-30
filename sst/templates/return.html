@@ -17,6 +17,12 @@
 {{ r.particulars|safe }}
 {{ r.controls|safe }}
 {% endcall %}
+{% if let Some(filing) = r.filing %}
+{% call ui::card(id="sst-return-filings", role="region", labelledby="sst-return-filings-heading") %}
+{% call ui::section_heading(id="sst-return-filings-heading", title="Filing", description="File in MySST first, then record its acknowledgement here.", actions=filing.add) %}{% endcall %}
+{{ filing.table }}
+{% endcall %}
+{% endif %}
 {% if let Some(blockers) = r.blockers %}
 {% call ui::card(id="sst-return-blockers", inner_class="p-5 sm:p-6", role="region", labelledby="sst-return-blockers-heading") %}
 {% call ui::section_heading(id="sst-return-blockers-heading", title="Before it can be finalised") %}{% endcall %}
@@ -73,6 +79,14 @@
 {% call ui::button(id="sst-reason-submit", button_type="submit", variant=bilibi_ui::ButtonVariant::Primary, working="Confirming…") %}Confirm{% endcall %}
 </div>
 </form>
+{% endcall %}
+{% endif %}
+{% if let Some(d) = r.filing_dialog %}
+{% call dialog::modal(id="sst-filing-modal", title="Record filing", cancel_event="close_filing", description=d.description) %}
+{% call form::form(id="sst-filing-form", event="filing_change", change=true, submit_event="record_filing", actions=d.actions) %}
+{% if let Some(alert) = d.alert %}{{ alert }}{% endif %}
+{% for field in d.fields %}{{ field }}{% endfor %}
+{% endcall %}
 {% endcall %}
 {% endif %}
 {% if let Some(a) = r.adjustment %}

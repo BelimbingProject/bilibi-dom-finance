@@ -1,9 +1,9 @@
 //! Shared browser and AI Connect write operations for SST registration,
 //! tax-code mapping, returns, and adjustments.
 use crate::{
-    authorize, Adjustment, AdjustmentInput, Mapping, MappingInput, Registration, RegistrationInput,
-    Sst, SstError, TaxReturn, TaxType, AMEND_RETURNS, FINALISE_RETURNS, MANAGE_SETTINGS, MODULE,
-    PREPARE_RETURNS, VIEW,
+    authorize, Adjustment, AdjustmentInput, Filing, FilingInput, Mapping, MappingInput,
+    Registration, RegistrationInput, Sst, SstError, TaxReturn, TaxType, AMEND_RETURNS,
+    FINALISE_RETURNS, MANAGE_SETTINGS, MODULE, PREPARE_RETURNS, VIEW,
 };
 use bilibi_agent_api::{
     Channels, CreatedRecord, Definitions, Handler, Operation, OperationClient, OperationFuture,
@@ -198,6 +198,19 @@ fn adjustment_view(a: &Adjustment) -> Value {
     })
 }
 
+fn filing_view(f: &Filing) -> Value {
+    json!({
+        "id": f.id,
+        "return_id": f.return_id,
+        "return_number": f.return_number,
+        "version": f.version,
+        "filed_as": f.filed_as,
+        "filed_on": f.filed_on.to_string(),
+        "acknowledgement": f.acknowledgement,
+        "recorded_at": f.recorded_at,
+    })
+}
+
 fn opt_str(input: &Value, key: &'static str) -> crate::Result<Option<String>> {
     match input.get(key) {
         None | Some(Value::Null) => Ok(None),
@@ -276,6 +289,14 @@ fn parse_prepare(input: &Value) -> crate::Result<(TaxType, Date)> {
     Ok((tax_type, period_start))
 }
 
+fn parse_filing_input(input: &Value) -> crate::Result<FilingInput> {
+    Ok(FilingInput {
+        filed_as: opt_str(input, "filed_as")?,
+        filed_on: opt_str(input, "filed_on")?,
+        acknowledgement: opt_str(input, "acknowledgement")?,
+    })
+}
+
 fn parse_adjustment_input(input: &Value) -> crate::Result<AdjustmentInput> {
     let box_key = input["box"].as_str().unwrap_or_default().to_owned();
     Ok(AdjustmentInput {
@@ -293,7 +314,7 @@ mod returns;
 
 use adjustments::{AddAdjustment, WithdrawAdjustment};
 use registration::{SetMapping, SetRegistration};
-use returns::{AmendReturn, DiscardReturn, FinaliseReturn, PrepareReturn};
+use returns::{AmendReturn, DiscardReturn, FinaliseReturn, PrepareReturn, RecordFiling};
 fn object(required: &[&str], properties: Value) -> Value {
     // company_id defaults to the connection's work company, so it is offered
     // but never required.
@@ -362,6 +383,24 @@ fn reason_return_schema() -> Value {
         }),
     )
 }
+fn record_filing_schema() -> Value {
+    object(
+        &[
+            "company_id",
+            "return_id",
+            "filed_as",
+            "filed_on",
+            "acknowledgement",
+        ],
+        json!({
+            "company_id": identifier(),
+            "return_id": identifier(),
+            "filed_as": {"type": "string", "enum": ["original", "amendment"]},
+            "filed_on": {"type": "string", "format": "date"},
+            "acknowledgement": {"type": "string", "maxLength": 100},
+        }),
+    )
+}
 fn add_adjustment_schema() -> Value {
     object(
         &["company_id", "return_id", "box", "description"],
@@ -387,7 +426,7 @@ fn withdraw_adjustment_schema() -> Value {
     )
 }
 fn output() -> Value {
-    json!({"type": "object", "description": "Redacted SST registration, tax-code mapping, return summary, or adjustment record without raw actor identifiers."})
+    json!({"type": "object", "description": "Redacted SST registration, tax-code mapping, return summary, filing, or adjustment record without raw actor identifiers."})
 }
 
 inventory::submit! { Contribution::new(DEFINITIONS, "finance/sst.operations", Provenance { module: MODULE, source: file!(), line: line!() }, &Definitions {
@@ -461,6 +500,18 @@ inventory::submit! { Contribution::new(DEFINITIONS, "finance/sst.operations", Pr
             input: reason_return_schema,
             output,
             handler: Handler::SafeWrite(&AmendReturn),
+            channels: Channels::Every,
+            step_up: &[],
+        },
+        Operation {
+            key: "finance.sst.filing.record",
+            title: "Record an SST return filing",
+            summary: "Record the acknowledgement number and filing date of a finalised SST return, filed as the original or an amendment. Does not file the return or pay tax.",
+            keywords: &["sst", "return", "filing", "acknowledgement", "mysst"],
+            capability: FINALISE_RETURNS,
+            input: record_filing_schema,
+            output,
+            handler: Handler::SafeWrite(&RecordFiling),
             channels: Channels::Every,
             step_up: &[],
         },

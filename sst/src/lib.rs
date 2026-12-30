@@ -7,7 +7,8 @@
 //! accounts' ledger postings; and the returns of each tax for each taxable
 //! period, adjusted while open, finalised into a stored snapshot that never
 //! changes, discarded, amended by a new return for the same period, read
-//! again at their recorded numbers, exported, and listed as evidence; and
+//! again at their recorded numbers, exported, listed as evidence, and marked
+//! with the acknowledgement of each filing; and
 //! the Returns, Return and Setup pages with the CSV download and print page
 //! (`web`).
 //!
@@ -50,8 +51,8 @@ use jiff::civil::Date;
 pub use mappings::{Mapping, MappingInput, TaxCodeMapping};
 pub use registrations::{Registration, RegistrationInput};
 pub use returns::{
-    Adjustment, AdjustmentInput, Amends, BoxChange, PostedSince, Reproduction, ReturnAdjustment,
-    ReturnEvent, ReturnReport, ReturnStatus, TaxReturn, Withdrawal,
+    Adjustment, AdjustmentInput, Amends, BoxChange, FiledAs, Filing, FilingInput, PostedSince,
+    Reproduction, ReturnAdjustment, ReturnEvent, ReturnReport, ReturnStatus, TaxReturn, Withdrawal,
 };
 use serde::Serialize;
 use std::{fmt, str::FromStr, sync::Arc};
@@ -62,7 +63,7 @@ pub const SERVICE: &str = "finance/sst.sst";
 inventory::submit! { Module {
     id: MODULE, layer: Layer::Domains,
     dependencies: &["base/agent_api", "base/audit", "base/authz", "base/database", "base/datetime", "base/locale", "base/menu", "base/principal_directory", "base/tenancy", "base/ui", "core/company", "finance/ledger", "finance/payables", "finance/receivables"],
-    migrations: &[("finance-sst-001-sst", include_str!("../migrations/001-sst.sql")), ("finance-sst-002-signed-adjustments", include_str!("../migrations/002-signed-adjustments.sql"))],
+    migrations: &[("finance-sst-001-sst", include_str!("../migrations/001-sst.sql")), ("finance-sst-002-signed-adjustments", include_str!("../migrations/002-signed-adjustments.sql")), ("finance-sst-003-filings", include_str!("../migrations/003-filings.sql"))],
     services: &[Service { id: SERVICE, factory: |s| {
         let sst = Arc::new(Sst {
             ledger: s.get(bilibi_finance_ledger::SERVICE)?,
@@ -117,6 +118,8 @@ pub enum SstError {
     ReturnDiscarded,
     #[error("The return no longer exists.")]
     ReturnNotFound,
+    #[error("Only a finalised return is filed. Finalise it first.")]
+    FilingNotFinalised,
     #[error("Only a finalised return is amended.")]
     ReturnNotFinalised,
     #[error("A later finalised version amends that return; amend the latest one.")]

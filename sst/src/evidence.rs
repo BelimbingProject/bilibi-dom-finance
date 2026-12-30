@@ -146,6 +146,23 @@ const DATASETS: &[(&str, &str, &[&str])] = &[
         ],
     ),
     (
+        "return_filing",
+        "finance_sst_return_filings",
+        &[
+            "id",
+            "tenant_id",
+            "company_id",
+            "filing_number",
+            "return_id",
+            "filed_as",
+            "filed_on",
+            "acknowledgement",
+            "recorded_by_user_id",
+            "recorded_by_impersonator_id",
+            "recorded_at",
+        ],
+    ),
+    (
         "return_source",
         "finance_sst_return_sources",
         &[
@@ -186,7 +203,9 @@ fn column(field: &str) -> String {
         f if f.ends_with("_at") => {
             format!("to_char(r.{f},'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')")
         }
-        "period_start" | "period_end" | "due_date" => format!("to_char(r.{field},'YYYY-MM-DD')"),
+        "period_start" | "period_end" | "due_date" | "filed_on" => {
+            format!("to_char(r.{field},'YYYY-MM-DD')")
+        }
         "taxable_amount" | "tax_amount" | "tax_payable" | "rate" | "ledger_debits"
         | "ledger_credits" | "document_debits" | "document_credits" | "difference" => {
             format!("r.{field}::text")
