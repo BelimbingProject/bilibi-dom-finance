@@ -35,7 +35,6 @@ struct Options {
 struct Proposed {
     code: String,
     minor_units: u32,
-    source: String,
 }
 #[derive(Deserialize)]
 struct Listed {
@@ -76,7 +75,7 @@ pub(super) struct Book {
 
 /// A same-site Finance path from `?next=`, or nothing.
 pub(super) fn safe_next(query: &std::collections::HashMap<String, String>) -> Option<String> {
-    let value = query.get("next")?;
+    let value = query.get("next").or_else(|| query.get("return_to"))?;
     if value.starts_with("/finance/")
         && value.len() <= 200
         && !value.contains("//")
@@ -318,17 +317,6 @@ impl Book {
         }
         let chosen = self.options.find(&self.currency);
         if self.options.listed() {
-            let hint = match (&self.options.proposed, chosen) {
-                (Some(proposed), Some(c)) if proposed.code == c.code => format!(
-                    "Proposed from the {} base currency. You cannot change it later.",
-                    if proposed.source == "company" {
-                        "company's"
-                    } else {
-                        "organisation's"
-                    }
-                ),
-                _ => "Search by code or name. You cannot change it later.".into(),
-            };
             body.push(&render(
                 Combobox::new("ledger-book-currency-code", "book[currency_code]")
                     .label("Currency")
@@ -342,7 +330,6 @@ impl Book {
                             .collect(),
                     )
                     .placeholder("Search currencies")
-                    .hint(hint)
                     .errors(errors("currency_code"))
                     .attrs(Attrs {
                         required: true,
@@ -362,21 +349,12 @@ impl Book {
                     .attr("data-debounce", "300"),
             )?);
         }
-        let units_hint = match chosen {
-            Some(c) if self.units.parse::<u32>().ok() != Some(c.minor_units) => format!(
-                "Nonstandard: ISO 4217 uses {} for {}. You cannot change it later.",
-                c.minor_units, c.code
-            ),
-            Some(c) => format!(
-                "ISO 4217 standard for {}. You cannot change it later.",
-                c.code
-            ),
-            None if self.options.listed() => {
-                "Choose a currency to see its standard decimal places.".into()
-            }
-            None => "How many digits follow the point in an amount: 2 for 12.50. You cannot change it later.".into(),
-        };
-        body.push(&render(
+        let mut options = Html::EMPTY;
+        let units_hint = chosen
+            .filter(|c| self.units.parse::<u32>().ok() != Some(c.minor_units))
+            .map(|c| format!("{} normally uses {} decimal places.", c.code, c.minor_units))
+            .unwrap_or_default();
+        options.push(&render(
             Field::in_form("book", "minor_units")
                 .id("ledger-book-minor-units")
                 .label("Decimal places")
@@ -401,7 +379,7 @@ impl Book {
                 (Some(_), false) => ". This is the company's saved setting.",
                 (None, _) => "",
             };
-            body.push(&render(Facts {
+            options.push(&render(Facts {
                 id: "ledger-book-approver-saved",
                 items: vec![Fact {
                     title: "Finance approvals",
@@ -410,7 +388,7 @@ impl Book {
                 }],
             })?);
         } else {
-            body.push(&render(
+            options.push(&render(
                 Field::in_form("book", "approver")
                     .id("ledger-book-approver")
                     .label("Finance approvals")
@@ -423,6 +401,13 @@ impl Book {
                     .hint("Applies to bills, payments and Finance records (manual journals use separate rules)."),
             )?);
         }
+        body.push(&render(bilibi_ui::Fold {
+            id: "ledger-book-options",
+            title: "Book options",
+            summary: "Decimal places and approvals",
+            body: options,
+            open: !errors("minor_units").is_empty() || !errors("separation_required").is_empty(),
+        })?);
         let actions = render(Button {
             id: "ledger-book-open",
             button_type: "button",

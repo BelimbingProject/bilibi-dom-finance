@@ -127,7 +127,7 @@ impl NextYearNotice {
             })?);
         }
         render_html(Alert {
-            kind: StatusKind::Warning,
+            kind: StatusKind::Info,
             id,
             class: "",
             body: render_html(Cluster { parts })?,

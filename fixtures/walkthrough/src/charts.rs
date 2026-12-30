@@ -319,7 +319,7 @@ pub async fn run(db: &mut Db, services: &Services) -> Outcome<()> {
     let account = |code: &str| chart.iter().find(|a| a.code == code).map(|a| a.id).unwrap();
     let setup = receivables.get_setup(db, &manager, COMPANY).await?;
     assert_eq!(setup.receivable_account_id, account("1130"));
-    assert_eq!(setup.income_account_id, account("4200"));
+    assert_eq!(setup.income_account_id, account("4100"));
     let series = receivables.list_series(db, &manager, COMPANY).await?;
     for kind in ["invoice", "credit_note", "payment"] {
         assert!(
@@ -330,7 +330,7 @@ pub async fn run(db: &mut Db, services: &Services) -> Outcome<()> {
     let settings = payables.get_settings(db, &manager, COMPANY).await?;
     assert_eq!(settings.payable_account_id, account("2110"));
     println!(
-        "starter chart wired the defaults: Receivables 1130/4200 with {} active series, Payables 2110",
+        "starter chart wired the defaults: Receivables 1130/4100 with {} active series, Payables 2110",
         series.iter().filter(|s| s.active).count()
     );
     show(

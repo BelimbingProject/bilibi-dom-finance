@@ -168,7 +168,12 @@ pub(super) async fn check_issue(
                 &[&tenant, &company, &draft.source_id],
             )
             .await?
-            .ok_or_else(|| invalid("base", "Try again when the sales order appears in Finance."))?;
+            .ok_or_else(|| {
+                invalid(
+                    "base",
+                    "Ask the salesperson to check that the sales order is confirmed in Commerce.",
+                )
+            })?;
         if order.get::<_, &str>(0) == "cancelled" {
             return Err(invalid(
                 "base",

@@ -27,6 +27,34 @@ impl Documents {
             self.flash.set(StatusKind::Error, crate::web::denied());
             return Ok(false);
         }
+        if let Some(step) = self.readiness.draft_setup(kind) {
+            self.flash.set(
+                StatusKind::Warning,
+                format!(
+                    "Ask your accountant to finish {} in Finance.",
+                    step.title.to_lowercase()
+                ),
+            );
+            return Ok(false);
+        }
+        if !self
+            .series
+            .iter()
+            .any(|series| series.active && series.kind == kind)
+        {
+            let name = if kind == "credit_note" {
+                "credit note"
+            } else {
+                "invoice"
+            };
+            self.flash.set(
+                StatusKind::Warning,
+                format!(
+                    "Ask your accountant to add a {name} numbering series in Receivables settings."
+                ),
+            );
+            return Ok(false);
+        }
         self.opening = None;
         if kind == "credit_note" {
             self.credit_invoices = self

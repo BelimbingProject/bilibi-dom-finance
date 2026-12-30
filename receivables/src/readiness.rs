@@ -425,7 +425,7 @@ impl Receivables {
                 "customer",
                 "Active customer",
                 ReadinessStatus::Missing,
-                "Add an active customer before creating an invoice.",
+                "Choose a customer on the invoice or add one in Customers.",
                 customers_href,
                 "finance.receivables.customer.create",
             )

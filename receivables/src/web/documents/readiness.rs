@@ -16,12 +16,14 @@ use serde_json::{json, Value};
 pub(super) struct ReadinessPanel {
     readiness: Option<InvoicingReadiness>,
     columns: ListColumns,
+    grants: std::collections::BTreeSet<&'static str>,
 }
 
 impl ReadinessPanel {
     pub(super) fn new() -> Result<Self> {
         Ok(Self {
             readiness: None,
+            grants: Default::default(),
             columns: f::columns(
                 "receivables-readiness-table",
                 &[
@@ -35,6 +37,7 @@ impl ReadinessPanel {
     }
 
     pub(super) async fn load(&mut self, db: &mut Db, pages: &Pages, scope: &Scope) -> Result<()> {
+        self.grants = bilibi_authz::effective_capabilities(&**db.get().await?, scope).await?;
         self.readiness = pages
             .read(
                 db,
@@ -46,6 +49,26 @@ impl ReadinessPanel {
             .ok()
             .and_then(|value| serde_json::from_value::<InvoicingReadiness>(value).ok());
         Ok(())
+    }
+
+    pub(super) fn can_set_up(&self, key: &str) -> bool {
+        let capability = match key {
+            "book" | "chart_of_accounts" => bilibi_finance_ledger::MANAGE_ACCOUNTS,
+            "open_period" => bilibi_finance_ledger::MANAGE_PERIODS,
+            "customer" => crate::MANAGE_CUSTOMERS,
+            _ => crate::MANAGE_SETUP,
+        };
+        self.grants.contains(capability)
+    }
+
+    pub(super) fn draft_setup(&self, kind: &str) -> Option<&crate::ReadinessItem> {
+        self.readiness.as_ref()?.items.iter().find(|step| {
+            step.status == ReadinessStatus::Missing
+                && (matches!(
+                    step.key.as_str(),
+                    "book" | "chart_of_accounts" | "receivables_setup"
+                ) || (kind == "invoice" && step.key == "invoice_series"))
+        })
     }
 
     pub(super) fn grid(&mut self, v: &Value) -> Result<()> {
@@ -76,10 +99,15 @@ impl ReadinessPanel {
             .iter()
             .filter(|i| i.status == ReadinessStatus::Missing)
             .count();
-        let description = if missing == 1 {
-            "1 setup step remaining before you can create and issue an invoice.".to_owned()
+        let description = if self
+            .draft_setup("invoice")
+            .is_some_and(|step| !self.can_set_up(&step.key))
+        {
+            "Ask your accountant to finish invoice setup.".to_owned()
+        } else if missing == 1 {
+            "1 step remaining.".to_owned()
         } else {
-            format!("{missing} setup steps remaining before you can create and issue an invoice.")
+            format!("{missing} steps remaining.")
         };
         let mut rows = Vec::with_capacity(readiness.items.len());
         for item in &readiness.items {
@@ -91,14 +119,21 @@ impl ReadinessPanel {
             let mut row = FlexRow::new(item.key.clone())
                 .slot(
                     "step",
-                    render(RecordLink {
-                        workspace: false,
-                        kind: "",
-                        record_id: "",
-                        href: &item.href,
-                        class: "font-medium text-action hover:underline",
-                        body: Html::text(&item.title),
-                    })?,
+                    if self.can_set_up(&item.key) {
+                        render(RecordLink {
+                            workspace: false,
+                            kind: "",
+                            record_id: "",
+                            href: &format!(
+                                "{}?return_to=%2Ffinance%2Freceivables%2Finvoices",
+                                item.href
+                            ),
+                            class: "font-medium text-action hover:underline",
+                            body: Html::text(&item.title),
+                        })?
+                    } else {
+                        Html::text(&item.title)
+                    },
                 )
                 .slot("status", render(Badge::status(kind, label))?)
                 .slot("detail", Html::text(&item.detail));
@@ -108,7 +143,7 @@ impl ReadinessPanel {
         let mut table = FlexTable::new(&self.columns.id, self.columns.flex_columns(), rows)
             .phone_columns(&["step", "status", "detail"]);
         table.event = "readiness_grid";
-        table.caption = "First-invoice setup checklist";
+        table.caption = "Invoice setup checklist";
         table.framed = false;
         self.columns.apply_to(&mut table);
         table.empty = Some(TableEmpty::Content(Html::text(
@@ -116,7 +151,7 @@ impl ReadinessPanel {
         )));
         body.push(&render(SectionHeading {
             id: "receivables-readiness-heading",
-            title: "Before your first invoice",
+            title: "Invoice setup",
             description: &description,
             ..SectionHeading::default()
         })?);

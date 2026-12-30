@@ -260,7 +260,10 @@ impl Documents {
         };
         let mut empty = EmptyState::missing(title, reason);
         empty.id = "receivables-invoices-empty".into();
-        if !self.list.has_filters() && self.can_add {
+        if !self.list.has_filters()
+            && self.can_add
+            && self.readiness.draft_setup("invoice").is_none()
+        {
             empty.action = render(CreateButton {
                 noun: "Invoice",
                 id: "receivables-invoices-empty-add",
@@ -425,7 +428,13 @@ impl Documents {
                 ..Button::default()
             })?);
         }
-        if self.can_add {
+        if self.can_add
+            && self.readiness.draft_setup("credit_note").is_none()
+            && self
+                .series
+                .iter()
+                .any(|series| series.active && series.kind == "credit_note")
+        {
             actions.push(&render(Button {
                 id: "receivables-credit-notes-add",
                 button_type: "button",
@@ -433,6 +442,25 @@ impl Documents {
                 body: Html::text("New credit note"),
                 ..Button::default()
             })?);
+        }
+        if let Some(step) = self
+            .readiness
+            .draft_setup("invoice")
+            .filter(|_| self.can_add)
+        {
+            if self.readiness.can_set_up(&step.key) {
+                actions.push(&render(Button {
+                    id: "receivables-invoice-next-step",
+                    href: &format!(
+                        "{}?return_to=%2Ffinance%2Freceivables%2Finvoices",
+                        step.href
+                    ),
+                    body: Html::text(&step.title),
+                    variant: bilibi_ui::ButtonVariant::Primary,
+                    ..Button::default()
+                })?);
+            }
+        } else if self.can_add {
             actions.push(&render(CreateButton {
                 noun: "Invoice",
                 id: "receivables-invoices-add",

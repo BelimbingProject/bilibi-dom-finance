@@ -204,7 +204,26 @@ impl Handler for CommerceInvoice {
                 Err(R::Invalid(fields)) if fields.iter().any(|f| f.field == "deliveries") => {
                     Outcome::Cancel("partial_delivery")
                 }
-                Err(R::Invalid(_) | R::InvalidOption) => Outcome::Cancel("invoice_request_refused"),
+                Err(R::Ledger(bilibi_finance_ledger::LedgerError::BookNotOpen)) => {
+                    Outcome::Cancel("book_missing")
+                }
+                Err(R::NotConfigured) => Outcome::Cancel("receivables_setup_missing"),
+                Err(R::SeriesNotFound) => Outcome::Cancel("invoice_series_missing"),
+                Err(R::CustomerNotFound) => Outcome::Cancel("customer_missing"),
+                Err(R::TaxCodeNotFound) => Outcome::Cancel("tax_code_missing"),
+                Err(R::Invalid(fields)) => {
+                    Outcome::Cancel(match fields.first().map(|field| field.field.as_str()) {
+                        Some("series_id") => "invoice_series_missing",
+                        Some("customer_id" | "record_id" | "customer_record_id") => {
+                            "customer_missing"
+                        }
+                        Some("account_id" | "income_account_id") => "receivables_setup_missing",
+                        Some("tax_code" | "tax_code_id" | "tax_rate") => "tax_code_missing",
+                        Some("exchange_rate" | "rate_type" | "currency_code") => "invoice_currency",
+                        _ => "invoice_request_refused",
+                    })
+                }
+                Err(R::InvalidOption) => Outcome::Cancel("invoice_request_refused"),
                 Err(_) => Outcome::Retry("commerce_invoice_failed"),
             }
         })
