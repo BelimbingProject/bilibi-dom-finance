@@ -170,7 +170,9 @@ impl Document {
         if d.status != "issued" || d.kind != "invoice" {
             return Ok(None);
         }
-        let doc_figures = f::Figures::for_currency(&d.currency_code, d.currency_minor_units);
+        let doc_figures = self
+            .figures
+            .for_document(&d.currency_code, d.currency_minor_units);
         let mut applied = Vec::new();
         for p in &self.receipts {
             let allocated = p

@@ -15,7 +15,8 @@ impl Document {
         )?;
         let (doc_figures, rate) = match &self.record {
             Some(d) => (
-                f::Figures::for_currency(&d.currency_code, d.currency_minor_units),
+                self.figures
+                    .for_document(&d.currency_code, d.currency_minor_units),
                 d.exchange_rate,
             ),
             None => (self.figures.clone(), None),

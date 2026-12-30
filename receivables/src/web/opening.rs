@@ -374,6 +374,7 @@ impl Opening {
                     .as_i64()
                     .and_then(bilibi_finance_ledger::MinorUnits::new)
                     .ok_or(Error::Internal)?;
+                let book_figures = super::format::Figures::book(currency, u32::from(units.get()));
                 let selected_classifications =
                     if matches!(self.values["mode"].as_str(), Some("stage" | "reconcile")) {
                         retained_classifications(
@@ -412,7 +413,7 @@ impl Opening {
                     let opening_balance = account["opening_balance"]
                         .as_str()
                         .and_then(|value| bilibi_finance_ledger::Money::parse(value, units).ok())
-                        .map(|value| value.display(units))
+                        .map(|value| book_figures.beside(&book_figures.money(value)))
                         .ok_or(Error::Internal)?;
                     let options = match account["account_type"].as_str() {
                         Some("asset") => vec![

@@ -104,12 +104,13 @@ impl Document {
         })?);
 
         for p in &self.deposits {
-            let figures = f::Figures::for_currency(&p.currency_code, p.currency_minor_units);
+            let figures = self
+                .figures
+                .for_document(&p.currency_code, p.currency_minor_units);
             let mut parts = vec![Html::text(&format!(
-                "Deposit {} has {} {} left.",
+                "Deposit {} has {} left.",
                 p.prepayment_reference,
-                figures.money(p.remaining_amount),
-                p.currency_code
+                figures.beside(&figures.money(p.remaining_amount)),
             ))];
             let href = format!("{}/{}", crate::web::DEPOSITS, p.id);
             parts.push(if self.can_receive {
@@ -617,7 +618,6 @@ impl Document {
 
     fn opening_facts(&self, d: &crate::Document, opening: &Value) -> Vec<bilibi_ui::Fact<'static>> {
         let text = |key: &str| opening[key].as_str().unwrap_or("").to_owned();
-        let doc_figures = f::Figures::for_currency(&d.currency_code, d.currency_minor_units);
         let mut items = vec![
             f::fact(
                 "Opening item",
@@ -635,23 +635,16 @@ impl Document {
             .as_str()
             .and_then(|v| v.parse::<rust_decimal::Decimal>().ok())
         {
-            let orig_text = if fx::is_foreign_code(&d.currency_code, &self.figures.currency) {
-                match opening["functional_original_total"]
-                    .as_str()
-                    .and_then(|v| v.parse::<rust_decimal::Decimal>().ok())
-                {
-                    Some(func) => format!(
-                        "{} {} ({} {})",
-                        doc_figures.decimal(value),
-                        d.currency_code,
-                        self.figures.decimal(func),
-                        self.figures.currency
-                    ),
-                    None => format!("{} {}", doc_figures.decimal(value), d.currency_code),
-                }
-            } else {
-                doc_figures.beside(&doc_figures.decimal(value))
-            };
+            let func = opening["functional_original_total"]
+                .as_str()
+                .and_then(|v| v.parse::<rust_decimal::Decimal>().ok());
+            let orig_text = fx::dual_decimal_fact_text(
+                value,
+                &d.currency_code,
+                d.currency_minor_units,
+                func,
+                &self.figures,
+            );
             items.push(f::fact("Original total", &orig_text));
         }
         if let Some(batch) = opening["replaced_by_batch_id"].as_i64() {
@@ -665,7 +658,9 @@ impl Document {
 
     /// The lines, the tax summary and the totals, as one part of the document.
     fn lines_card(&mut self, d: &crate::Document) -> Result<Html> {
-        let doc_figures = f::Figures::for_currency(&d.currency_code, d.currency_minor_units);
+        let doc_figures = self
+            .figures
+            .for_document(&d.currency_code, d.currency_minor_units);
         let is_foreign = fx::is_foreign_code(&d.currency_code, &self.figures.currency);
         self.lines_cols
             .load(&d.lines, |l| l.line_number.to_string());

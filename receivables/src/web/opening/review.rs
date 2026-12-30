@@ -80,10 +80,11 @@ impl Opening {
             .or_else(|| context["book"]["minor_units"].as_i64())
             .and_then(MinorUnits::new)
             .ok_or(Error::Internal)?;
+        let book_figures = f::Figures::book(book_currency, u32::from(units.get()));
         let money = |v: &Value| {
             v.as_str()
                 .and_then(|s| Money::parse(s, units).ok())
-                .map(|m| m.display(units))
+                .map(|m| book_figures.beside(&book_figures.money(m)))
                 .unwrap_or_default()
         };
         let mut rows = vec![];
@@ -94,16 +95,11 @@ impl Opening {
                 .as_i64()
                 .and_then(MinorUnits::new)
                 .ok_or(Error::Internal)?;
+            let row_figures = book_figures.for_document(row_cur, i16::from(row_units.get()));
             let row_money = |v: &Value| {
                 v.as_str()
                     .and_then(|s| Money::parse(s, row_units).ok())
-                    .map(|m| {
-                        if fx::is_foreign_code(row_cur, book_currency) {
-                            format!("{} {row_cur}", m.display(row_units))
-                        } else {
-                            m.display(row_units)
-                        }
-                    })
+                    .map(|m| row_figures.beside(&row_figures.money(m)))
                     .unwrap_or_default()
             };
             let rate_text = if fx::is_foreign_code(row_cur, book_currency) {

@@ -105,15 +105,7 @@ impl Documents {
         }) else {
             return Ok(Html::EMPTY);
         };
-        let amount = |tally: &Tally| {
-            format!(
-                "{} {}",
-                self.figures.decimal(tally.amount),
-                self.figures.currency
-            )
-            .trim_end()
-            .to_owned()
-        };
+        let amount = |tally: &Tally| self.figures.beside(&self.figures.decimal(tally.amount));
         let count = |tally: &Tally| OwedSummary::counted(tally.count, "invoice", "invoices");
         OwedSummary::strips(
             "receivables-invoices-summary",
