@@ -125,10 +125,9 @@ mod year_notice;
 
 pub use errors::{FieldError, LedgerError, Result};
 use facade::{
-    join, lock, prepare_post, prepare_reverse, preview_lock, reverse, submitted_journal,
-    withdrawable_journal,
+    join, lock, prepare_reverse, preview_lock, reverse, submitted_journal, withdrawable_journal,
 };
-pub(crate) use records::{as_decimal_text, as_text};
+pub(crate) use records::{as_decimal_text, as_optional_text, as_text};
 pub use records::{
     Account, AccountChange, AccountGroupChange, AccountTotal, AccountTotals, AccountType, Approval,
     ApprovalException, ApprovalExceptionQuery, ApprovalExceptionReview, Book, BookFigures,
@@ -203,14 +202,13 @@ pub use year_notice::{
 };
 
 use bilibi_company::WriteError;
-use bilibi_database::{Change, Db, Error, MutationBoundary, MutationTransaction};
+use bilibi_database::{Change, Error, MutationBoundary, MutationTransaction};
 use bilibi_module_registry::{Layer, Module, Service};
 use bilibi_tenancy::Scope;
-use jiff::{civil::Date, Timestamp};
-use serde::{Deserialize, Serialize};
+use jiff::civil::Date;
+use serde::Serialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
-use tokio_postgres::GenericClient;
 
 /// The descriptor id, which later versions record as the owner of entries.
 pub const MODULE: &str = "finance/ledger";

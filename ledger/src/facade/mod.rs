@@ -11,5 +11,5 @@ mod posting;
 mod write;
 
 pub(crate) use journals::{submitted_journal, withdrawable_journal};
-pub(crate) use posting::{prepare_post, prepare_reverse, reverse};
+pub(crate) use posting::{prepare_reverse, reverse};
 pub(crate) use write::{join, lock, preview_lock};

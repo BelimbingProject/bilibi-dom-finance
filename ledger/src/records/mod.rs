@@ -43,7 +43,7 @@ pub(crate) fn as_decimal_text<S: serde::Serializer>(
 ) -> std::result::Result<S::Ok, S::Error> {
     serializer.collect_str(&value.normalize())
 }
-pub(super) fn as_optional_text<T: std::fmt::Display, S: serde::Serializer>(
+pub(crate) fn as_optional_text<T: std::fmt::Display, S: serde::Serializer>(
     value: &Option<T>,
     serializer: S,
 ) -> std::result::Result<S::Ok, S::Error> {
