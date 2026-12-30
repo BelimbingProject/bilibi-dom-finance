@@ -201,7 +201,7 @@ impl Index {
             && self.kind == Kind::Register
             && self.pages.allowed(db, s, VIEW).await?
         {
-            self.opening = Some(super::opening::Opening::new(self.pages.clone())?);
+            self.opening = Some(super::opening::Opening::new(self.pages.contracts.clone())?);
         }
         if self.query.get("new").map(String::as_str) == Some("1") {
             self.query.remove("new");
@@ -937,7 +937,8 @@ impl LiveState<Scope, Error> for Index {
                         if self.kind == Kind::Register
                             && self.pages.allowed(r.db, r.scope, VIEW).await? =>
                     {
-                        self.opening = Some(super::opening::Opening::new(self.pages.clone())?)
+                        self.opening =
+                            Some(super::opening::Opening::new(self.pages.contracts.clone())?)
                     }
                     "close_opening" => self.opening = None,
                     event
