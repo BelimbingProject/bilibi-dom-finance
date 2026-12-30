@@ -232,7 +232,10 @@ async fn main() -> Outcome<()> {
     assert!(html.contains("Before your first invoice"));
     for item in &initial.items {
         assert!(
-            html.contains(&format!("href=\"{}\"", item.href)),
+            html.contains(&format!(
+                "href=\"{}?return_to=%2Ffinance%2Freceivables%2Finvoices\"",
+                item.href
+            )),
             "missing link {} in invoices page",
             item.href
         );

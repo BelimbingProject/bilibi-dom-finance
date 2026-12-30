@@ -11,7 +11,7 @@
   ],
   "defaults": {
     "trade_receivables": "1130",
-    "sales_income": "4200",
+    "sales_income": "4100",
     "trade_payables": "2110"
   },
   "sections": [

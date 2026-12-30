@@ -502,27 +502,17 @@ impl Document {
                 self.series.as_ref().map_or("—", |s| s.name.as_str()),
             ));
         }
-        if let (Some(kind), Some(source_id)) = (d.source_kind.as_deref(), d.source_id) {
-            let href = match kind {
-                "commerce/quotation" => format!("/commerce/quotations/{source_id}"),
-                "commerce/sales_order" => format!("/commerce/sales-orders/{source_id}"),
-                _ => String::new(),
+        if let Some(source) = &self.source {
+            let title = if d.source_kind.as_deref() == Some("commerce/sales_order") {
+                "Sales order"
+            } else {
+                "Quotation"
             };
-            if !href.is_empty() {
-                // TODO(copy): use the quotation or sales order number when Commerce sends one. The link shows the source id.
-                let title = if kind == "commerce/sales_order" {
-                    "Sales order"
-                } else {
-                    "Quotation"
-                };
-                let link = render(Button {
-                    id: "receivables-invoice-source",
-                    href: &href,
-                    body: Html::text(&format!("#{source_id}")),
-                    ..Button::default()
-                })?;
-                items.push(f::fact_html(title, link));
-            }
+            let link = match (&source.path, &source.label) {
+                (Some(path), Some(number)) => f::link(path, &format!("#{number}"))?,
+                _ => Html::text("Unavailable"),
+            };
+            items.push(f::fact_html(title, link));
         }
         if let Some(order) = &d.sales_order {
             items.push(f::fact("Sales order", &order.order_number));

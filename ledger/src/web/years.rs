@@ -185,6 +185,8 @@ pub(super) struct Years {
     pick: Pick,
     choice: Option<Chosen>,
     opening: Option<Opening>,
+    next: Option<String>,
+    destination: Option<String>,
     close_block: Option<(i64, String, &'static str, &'static str)>,
 }
 
@@ -204,6 +206,8 @@ impl Years {
             },
             choice: None,
             opening: None,
+            next: super::book::safe_next(query),
+            destination: None,
             close_block: None,
         })
     }
@@ -457,8 +461,15 @@ impl Years {
         }
         Ok(LiveBody {
             html: shell("ledger-years", PageVariant::List, &self.flash, page)?,
+            redirect: self.destination.take(),
             rows: shown,
-            query: self.list.to_params(),
+            query: {
+                let mut query = self.list.to_params();
+                if let Some(next) = &self.next {
+                    query.insert("return_to".into(), next.clone());
+                }
+                query
+            },
             ..LiveBody::default()
         })
     }
@@ -643,20 +654,13 @@ impl Years {
                 })?);
                 Ok(())
             };
-            match period.status.as_str() {
-                // The last period of a year closes with the year.
-                "open" if manage && close_id == Some(period.id) && Some(period.id) != last => {
-                    button("close_period", "check-circle", "Close", false)?
+            if period.status == "closed" {
+                if reopen && !closed && reopen_id == Some(period.id) {
+                    button("reopen_period", "arrow-uturn-left", "Reopen", false)?;
                 }
-                "closed" => {
-                    if reopen && !closed && reopen_id == Some(period.id) {
-                        button("reopen_period", "arrow-uturn-left", "Reopen", false)?;
-                    }
-                    if lock && lock_id == Some(period.id) {
-                        button("lock_period", "lock-closed", "Lock for good", true)?;
-                    }
+                if lock && lock_id == Some(period.id) {
+                    button("lock_period", "lock-closed", "Lock for good", true)?;
                 }
-                _ => {}
             }
             let mut row = FlexRow::new(period.id.to_string())
                 .cell("month", Cell::text(&label))
@@ -1345,6 +1349,7 @@ impl Years {
         {
             Ok(_) => {
                 self.opening = None;
+                self.destination = self.next.take();
                 let name = self.named(db, scope, company).await?.map(|c| c.name);
                 self.flash.success(match name {
                     Some(name) => format!("The fiscal year of {name} is open."),
@@ -1481,30 +1486,13 @@ fn start_hint(opening: &Opening) -> String {
 }
 
 fn end_hint(opening: &Opening) -> String {
-    if opening.calculated_end.is_empty() {
-        "Set from the first day: twelve months, ending on a month-end.".to_owned()
-    } else if opening.end.trim().is_empty() {
+    if opening.end.trim().is_empty() && !opening.calculated_end.is_empty() {
         format!(
-            "Left empty, the year ends twelve months after the first day: {}.",
+            "Defaults to {}.",
             crate::dates::display_text(&opening.calculated_end)
         )
-    } else if opening.end == opening.calculated_end {
-        "Calculated: twelve months from the first day. Choose another month-end for a short or extended year."
-            .to_owned()
     } else {
-        let months = months_between(&opening.start, &opening.end);
-        match months {
-            Some(months) => format!(
-                "Chosen by you: {months} {}, a {} year. The calculated last day is {}. The ledger accepts 1 to 24 months; confirm your company may use this length.",
-                if months == 1 { "month" } else { "months" },
-                if months < 12 { "short" } else { "extended" },
-                crate::dates::display_text(&opening.calculated_end)
-            ),
-            None => format!(
-                "Chosen by you. The calculated last day is {}.",
-                crate::dates::display_text(&opening.calculated_end)
-            ),
-        }
+        String::new()
     }
 }
 

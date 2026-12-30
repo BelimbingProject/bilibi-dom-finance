@@ -87,7 +87,10 @@ impl Document {
                     "Journal",
                     EntryLink::html(d.ledger_entry_id, d.ledger_entry_number)?,
                 ));
-                if let Some(id) = d.receivable_account_id {
+                if let Some(id) = d
+                    .receivable_account_id
+                    .filter(|_| !self.accounts.is_empty())
+                {
                     items.push(f::fact_html(
                         "Receivable account",
                         account_html(&self.accounts, id)?,

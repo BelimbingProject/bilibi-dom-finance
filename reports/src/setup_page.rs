@@ -101,7 +101,8 @@ impl Setup {
             (SetupState::Incomplete, _) => Badge::status(BadgeKind::Warning, "Incomplete"),
             (SetupState::NoAccess, _) => Badge::status(BadgeKind::Neutral, "No access"),
             (SetupState::Unavailable, _) => Badge::status(BadgeKind::Neutral, "Could not be read"),
-            (SetupState::NotTracked, _) => return Ok(Html::EMPTY),
+            (SetupState::NotTracked, true) => Badge::status(BadgeKind::Neutral, "Optional"),
+            (SetupState::NotTracked, false) => return Ok(Html::EMPTY),
         })
     }
 
@@ -238,6 +239,37 @@ impl Setup {
             Err(_) => (None, String::new()),
         };
         let mut body = Html::EMPTY;
+        if let Ok(answer) = self
+            .pages
+            .contracts
+            .read(
+                db,
+                scope,
+                "finance.receivables.invoicing.readiness",
+                &json!({"company_id": company}),
+            )
+            .await
+        {
+            if let Ok(readiness) = serde_json::from_value::<
+                bilibi_finance_receivables::InvoicingReadiness,
+            >(answer["result"].clone())
+            {
+                if let Some(step) = readiness.items.iter().find(|step| {
+                    step.status == bilibi_finance_receivables::ReadinessStatus::Missing
+                }) {
+                    body.push(&render(Card {
+                        id: "home-invoice-setup",
+                        title: "Before your first invoice",
+                        body: render(Button {
+                            href: "/finance/receivables/invoices",
+                            body: Html::text(&format!("Invoice setup · {}", step.title)),
+                            ..Button::default()
+                        })?,
+                        ..Card::default()
+                    })?);
+                }
+            }
+        }
         for (id, heading, contract, path, singular, plural) in [
             (
                 "home-receivables",

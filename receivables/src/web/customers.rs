@@ -74,6 +74,7 @@ pub(super) struct Customers {
     /// The search and the customers whose email or phone has it.
     contacts: Option<(String, HashSet<i64>)>,
     owing: super::owing::Owing,
+    from_invoices: bool,
     can_add: bool,
     /// Each row's actions menu: what other pages offer for its party.
     actions: Actions,
@@ -105,12 +106,23 @@ impl Customers {
             all: CustomerList::default(),
             contacts: None,
             owing: Default::default(),
+            from_invoices: query
+                .get("return_to")
+                .is_some_and(|path| path == super::INVOICES),
             can_add: false,
             actions: Actions::default(),
             create: None,
             flash: Flash::default(),
             framed,
         })
+    }
+
+    fn query(&self) -> HashMap<String, String> {
+        let mut query = self.list.to_params();
+        if self.from_invoices {
+            query.insert("return_to".into(), super::INVOICES.into());
+        }
+        query
     }
 
     pub(super) async fn first(
@@ -689,6 +701,9 @@ impl Customers {
                     "Customers added."
                 },
             );
+            if self.from_invoices {
+                return Ok(Some(super::INVOICES.into()));
+            }
             on_heap(|| self.load(db, scope)).await?;
         } else if added > 0 {
             self.flash.set(
@@ -803,7 +818,7 @@ impl Customers {
         self.show(db, scope).await?;
         Ok(LiveBody {
             html: self.body()?,
-            query: self.list.to_params(),
+            query: self.query(),
             notice: self.flash.take_notice(),
             redirect,
             flash,
@@ -849,7 +864,7 @@ impl LiveState<Scope, Error> for Customers {
             }
             Ok(LiveBody {
                 html: self.body()?,
-                query: self.list.to_params(),
+                query: self.query(),
                 notice: self.flash.take_notice(),
                 ..LiveBody::default()
             })

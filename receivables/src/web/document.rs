@@ -44,6 +44,7 @@ pub(super) struct Document {
     balance_input: Value,
     balance_pins: Value,
     record: Option<Record>,
+    source: Option<bilibi_records::Resolved>,
     mail_status: Option<String>,
     customer: Option<Customer>,
     series: Option<Series>,
@@ -101,6 +102,7 @@ impl Document {
             balance_input: super::credits::balance_query(query)?,
             balance_pins: Value::Null,
             record: None,
+            source: None,
             mail_status: None,
             customer: None,
             series: None,
@@ -381,7 +383,39 @@ impl Document {
                 ("after_code", "next_after_code"),
             )
             .await?;
-        self.accounts = self.pages.accounts(db, scope).await;
+        self.source = match (d.source_kind.as_deref(), d.source_id) {
+            (Some("commerce/quotation" | "commerce/sales_order"), Some(id)) => {
+                let kind = if d.source_kind.as_deref() == Some("commerce/quotation") {
+                    "commerce.sales.quotation"
+                } else {
+                    "commerce.sales.order"
+                };
+                self.pages
+                    .records
+                    .resolve(
+                        db,
+                        scope,
+                        &[bilibi_records::Reference::new(kind, id.to_string())],
+                    )
+                    .await?
+                    .pop()
+            }
+            _ => None,
+        };
+        let chart = self.pages.chart(db, scope).await;
+        let has_chart = chart.is_some();
+        self.lines_cols.set_available(
+            &[bilibi_ui::RecordField::new(
+                "account",
+                "Account",
+                bilibi_ui::RecordFieldType::Integer,
+            )],
+            |_| has_chart,
+        );
+        self.accounts = chart.unwrap_or_default();
+        if d.source_kind.is_some() && !has_chart {
+            self.can_manage = false;
+        }
         self.credited = match credited {
             Some(id) => self
                 .pages

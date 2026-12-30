@@ -27,6 +27,16 @@ impl Documents {
             self.flash.set(StatusKind::Error, crate::web::denied());
             return Ok(false);
         }
+        if let Some(step) = self.readiness.draft_setup() {
+            self.flash.set(
+                StatusKind::Warning,
+                format!(
+                    "Ask your accountant to finish {} in Finance.",
+                    step.title.to_lowercase()
+                ),
+            );
+            return Ok(false);
+        }
         self.opening = None;
         if kind == "credit_note" {
             self.credit_invoices = self

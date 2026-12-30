@@ -90,6 +90,8 @@ struct Chart {
 }
 
 pub(super) struct Accounts {
+    next: Option<String>,
+    destination: Option<String>,
     pages: Pages,
     list: ListState,
     columns: ListColumns,
@@ -145,6 +147,8 @@ impl Accounts {
             BuiltinColumn::new("retained", "Retained earnings"),
         ];
         Ok(Self {
+            next: super::book::safe_next(query),
+            destination: None,
             pages,
             list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
             columns: ListColumns::mount("ledger-accounts-table", columns())
@@ -425,6 +429,9 @@ impl Accounts {
         page.push(&self.group_dialog(&draft_chart, &subtitle, editable)?);
         page.push(&self.publication_dialog()?);
         let mut query = self.list.to_params();
+        if let Some(next) = &self.next {
+            query.insert("return_to".into(), next.clone());
+        }
         if self.draft.is_some() {
             query.insert("new".into(), "1".into());
         }
@@ -434,6 +441,7 @@ impl Accounts {
         Ok(LiveBody {
             html: shell("ledger-accounts", PageVariant::List, &self.flash, page)?,
             query,
+            redirect: self.destination.take(),
             rows: rows_shown,
             ..LiveBody::default()
         })
@@ -959,10 +967,23 @@ impl Accounts {
             title: &preview.name,
             ..SectionHeading::default()
         })?;
-        body.push(&render(Note {
-            id: "ledger-preview-note",
-            text: "Review every group and account below. The core chart is always created; tick the optional sections that apply to this business and the list shows exactly what would be created. Nothing is ticked to start. Applying creates them as this company's own chart, with the retained earnings account marked. It also sets up the Finance modules that keep their own settings above the ledger from the accounts this chart names, only where they have none yet; the list below says what would be applied or skipped. The chart is never changed once it has accounts.",
+        let mut actions = render(Button {
+            id: "ledger-preview-cancel",
+            button_type: "button",
+            event: "cancel_template",
+            body: Html::text("Start empty instead"),
+            ..Button::default()
+        })?;
+        actions.push(&render(Button {
+            id: "ledger-preview-apply",
+            button_type: "button",
+            event: "review_template",
+            variant: ButtonVariant::Primary,
+            working: "Applying…",
+            body: Html::text("Apply this chart"),
+            ..Button::default()
         })?);
+        body.push(&render(Actions { buttons: actions })?);
         if !preview.sections.is_empty() {
             let mut choices = Html::EMPTY;
             for section in &preview.sections {
@@ -1008,23 +1029,6 @@ impl Accounts {
                 text: note,
             })?);
         }
-        let mut actions = render(Button {
-            id: "ledger-preview-cancel",
-            button_type: "button",
-            event: "cancel_template",
-            body: Html::text("Start empty instead"),
-            ..Button::default()
-        })?;
-        actions.push(&render(Button {
-            id: "ledger-preview-apply",
-            button_type: "button",
-            event: "review_template",
-            variant: ButtonVariant::Primary,
-            working: "Applying…",
-            body: Html::text("Apply this chart"),
-            ..Button::default()
-        })?);
-        body.push(&render(Actions { buttons: actions })?);
         let mut html = render(Card {
             id: "ledger-preview-card",
             inner_class: "p-5 sm:p-6",
@@ -1144,6 +1148,7 @@ impl Accounts {
                     }
                 }
                 self.flash.success(message);
+                self.destination = self.next.take();
             }
             Err(failure) => self.flash.error(failure.text("The starter chart")),
         }

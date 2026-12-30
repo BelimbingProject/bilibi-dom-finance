@@ -143,7 +143,7 @@ impl Reports {
                 book_page.clone(),
                 SetupState::SetUp,
                 format!(
-                    "Currency {}, {} decimal places. Chosen when the book was opened; it cannot be changed.",
+                    "{} · {} decimal places",
                     book.currency_code,
                     book.minor_units.get()
                 ),
@@ -331,7 +331,6 @@ impl Reports {
 
         // Journals already has a Bookkeeping menu item. Setup links to it, and
         // the closed book goes to the page that opens it.
-        // TODO(copy): this step has no sentence of its own.
         areas.push(if book_open {
             area(
                 "journals",
@@ -339,7 +338,7 @@ impl Reports {
                 true,
                 "/finance/ledger/journals",
                 SetupState::NotTracked,
-                "",
+                "Record a journal entry.",
             )
         } else {
             area(
@@ -505,7 +504,7 @@ impl Reports {
                         SetupState::NotSetUp
                     },
                     if ready {
-                        String::new()
+                        format!("{} active series.", series.iter().filter(|row| row.active).count())
                     } else if any {
                         "Invoices, credit notes and receipts each need one.".to_owned()
                     } else {
