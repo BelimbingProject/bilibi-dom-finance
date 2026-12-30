@@ -1,7 +1,7 @@
 //! Bilimbi.Finance.Sst.Returns: a company's SST returns. Opening one for a
 //! taxable period, adjusting it while open, finalising it into a stored
-//! snapshot, discarding it, and amending a finalised one with a new return
-//! for the same period, and recording the acknowledgement of a filed one.
+//! snapshot, discarding it, amending a finalised one with a new return for
+//! the same period, and recording the acknowledgement of a filed one.
 //! Nothing is updated or deleted: a return's status is its events', and an
 //! adjustment is withdrawn by an appended row.
 use crate::figures::Period;

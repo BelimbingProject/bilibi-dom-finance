@@ -1,5 +1,5 @@
 //! Shared browser and AI Connect write operations for SST registration,
-//! tax-code mapping, returns, and adjustments.
+//! tax-code mapping, returns, filings, and adjustments.
 use crate::{
     authorize, Adjustment, AdjustmentInput, Filing, FilingInput, Mapping, MappingInput,
     Registration, RegistrationInput, Sst, SstError, TaxReturn, TaxType, AMEND_RETURNS,
