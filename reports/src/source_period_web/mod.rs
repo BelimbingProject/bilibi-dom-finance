@@ -1,4 +1,5 @@
 //! Reviewed source-period schedules, shared with the agent contract.
+use crate::source_period::ACKNOWLEDGE;
 use crate::{MODULE, VIEW};
 use askama::Template;
 use bilibi_agent_api::{
@@ -22,6 +23,7 @@ use std::{
     sync::Arc,
 };
 
+mod acknowledge;
 mod bridge;
 mod correct;
 mod detail;
@@ -45,7 +47,7 @@ const KINDS: [(&str, &str, &str); 4] = [
     ),
     (
         "sst",
-        "Filed SST",
+        "SST returns",
         "/finance/reports/source-periods?kind=sst",
     ),
     (
@@ -69,7 +71,7 @@ bilibi_menu::contribute!(
     .requires(bilibi_menu::Requirement::Capability(VIEW))
     .order(65)
 );
-inventory::submit! { Contribution::new(PAGE_WRITES,PAGES,Provenance {module:MODULE,source:file!(),line:line!()}, &PageWrites {service:PAGES,contracts:&[("preview",IMPORT),("do_confirm",IMPORT),("preview_correction",crate::source_period::REPLACE),("do_correct",crate::source_period::REPLACE),("preview_withdraw",crate::source_period::WITHDRAW),("do_withdraw",crate::source_period::WITHDRAW)],pending:Pending::None}) }
+inventory::submit! { Contribution::new(PAGE_WRITES,PAGES,Provenance {module:MODULE,source:file!(),line:line!()}, &PageWrites {service:PAGES,contracts:&[("preview",IMPORT),("do_confirm",IMPORT),("preview_correction",crate::source_period::REPLACE),("do_correct",crate::source_period::REPLACE),("preview_withdraw",crate::source_period::WITHDRAW),("do_withdraw",crate::source_period::WITHDRAW),("preview_check",ACKNOWLEDGE),("do_check",ACKNOWLEDGE)],pending:Pending::None}) }
 fn render(t: impl Template) -> Result<Html> {
     Html::render(&t).map_err(|_| Error::Internal)
 }
@@ -109,6 +111,9 @@ struct AttachmentSlot;
 #[derive(Clone)]
 pub(crate) struct Pages {
     pub contracts: Arc<PageContracts>,
+    pub directory: Arc<bilibi_principal_directory::PrincipalDirectory>,
+    pub display: Arc<bilibi_datetime::DisplayPolicy>,
+    pub locales: Arc<bilibi_locale::Locales>,
 }
 struct Review {
     input: Value,
@@ -147,6 +152,8 @@ struct State {
     replacing: Option<(i64, String)>,
     /// The withdraw dialog is open.
     withdrawing: bool,
+    /// The acknowledgement check dialog is open.
+    checking: bool,
 }
 impl State {
     fn query(&self) -> HashMap<String, String> {
@@ -166,6 +173,15 @@ impl State {
         .unwrap_or("comparative");
         if !KINDS.iter().any(|(k, _, _)| *k == selected) {
             return Err(Error::NotFound);
+        }
+        let mut columns = vec![
+            BuiltinColumn::new("source", "Source reference"),
+            BuiltinColumn::new("period", "Period"),
+            BuiltinColumn::new("system", "Source system"),
+            BuiltinColumn::new("status", "Status"),
+        ];
+        if selected == "sst" || selected == "payroll" {
+            columns.push(BuiltinColumn::new("check", "Acknowledgement"));
         }
         Ok(Self {
             pages,
@@ -197,16 +213,8 @@ impl State {
             dialog_message: None,
             replacing: None,
             withdrawing: false,
-            columns: ListColumns::mount(
-                "source-periods",
-                vec![
-                    BuiltinColumn::new("source", "Source reference"),
-                    BuiltinColumn::new("period", "Period"),
-                    BuiltinColumn::new("system", "Source system"),
-                    BuiltinColumn::new("status", "Status"),
-                ],
-            )
-            .map_err(|_| Error::Internal)?,
+            checking: false,
+            columns: ListColumns::mount("source-periods", columns).map_err(|_| Error::Internal)?,
         })
     }
     fn company(scope: &Scope) -> Result<i64> {
@@ -313,6 +321,7 @@ impl State {
                 tabs,
                 ..Tabs::default()
             })?);
+            let statutory = self.statutory();
             let rows = self
                 .records
                 .iter()
@@ -363,14 +372,30 @@ impl State {
                         }
                         None => (BadgeKind::Success, "Current".to_owned()),
                     };
-                    row.cell("status", Cell::text(&status)).slot(
+                    let row = row.cell("status", Cell::text(&status)).slot(
                         "status",
                         render(Badge::status(kind, &status)).unwrap_or(Html::EMPTY),
+                    );
+                    if !statutory {
+                        return row;
+                    }
+                    let (kind, check) = if r["acknowledgement"].is_null() {
+                        (BadgeKind::Warning, "Not checked")
+                    } else {
+                        (BadgeKind::Success, "Checked")
+                    };
+                    row.cell("check", Cell::text(check)).slot(
+                        "check",
+                        render(Badge::status(kind, check)).unwrap_or(Html::EMPTY),
                     )
                 })
                 .collect();
             let mut table = FlexTable::new("source-periods", self.columns.flex_columns(), rows);
             table.caption = "Source-period schedules";
+            // A phone shows whether a filing is checked, not only that it is current.
+            if self.statutory() {
+                table = table.phone_columns(&["source", "status", "check", "period", "system"]);
+            }
             table.event = "grid";
             table.empty = Some(TableEmpty::State(
                 EmptyState::missing("No schedules of this kind yet", "")
@@ -416,9 +441,14 @@ impl State {
         if self.withdrawing && self.review.is_none() {
             body.push(&self.withdraw_modal()?);
         }
+        if self.checking && self.review.is_none() {
+            body.push(&self.check_modal()?);
+        }
         if let Some(review) = &self.review {
             body.push(&if review.contract == crate::source_period::WITHDRAW {
                 self.withdraw_review_modal(review)?
+            } else if review.contract == ACKNOWLEDGE {
+                self.check_review_modal(review)?
             } else {
                 self.review_modal(review)?
             });
@@ -488,7 +518,21 @@ impl LiveState<Scope, Error> for State {
                             .clone()
                             .map(|text| (StatusKind::Error, text));
                     }
-                    "do_confirm" | "do_correct" | "do_withdraw" => {
+                    "preview_check" => {
+                        self.preview_check(&mut r, value).await?;
+                        notice = self
+                            .dialog_message
+                            .clone()
+                            .map(|text| (StatusKind::Error, text));
+                    }
+                    "check_acknowledgement" | "close_check" => {
+                        self.checking = value["type"] == "check_acknowledgement";
+                        self.values.clear();
+                        self.errors.clear();
+                        self.message = None;
+                        self.dialog_message = None;
+                    }
+                    "do_confirm" | "do_correct" | "do_withdraw" | "do_check" => {
                         let event = value["type"].as_str().unwrap_or("");
                         self.commit(&mut r, event).await?;
                         notice = self

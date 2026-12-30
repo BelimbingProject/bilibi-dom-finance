@@ -349,6 +349,108 @@ pub async fn before(db: &mut Db, services: &Services) -> Outcome<Kept> {
         preview["bank_bridges"][0]["source_activity_after_finalisation"],
         false
     );
+    // An imported status is only what the source system reports, until an
+    // accountant checks the attached acknowledgement.
+    let unchecked = |report: &Value| -> Vec<String> {
+        report["unresolved_differences"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|row| row["kind"] == "acknowledgement_not_checked")
+            .filter_map(|row| row["source_reference"].as_str().map(str::to_owned))
+            .collect()
+    };
+    assert_eq!(unchecked(&preview), ["HISTORY-sst", "HISTORY-payroll"]);
+    let sst_schedule = schedules
+        .iter()
+        .find(|row| row["kind"] == "sst")
+        .and_then(|row| row["id"].as_i64())
+        .ok_or("retained SST schedule")?;
+    for cap in VIEWS.iter().chain([&bilibi_finance_attachments::VIEW]) {
+        grants
+            .set_direct(
+                db,
+                &s,
+                3,
+                cap,
+                Some(bilibi_authz::grants::Direct::Allow(
+                    bilibi_authz::Reach::All,
+                )),
+            )
+            .await?;
+    }
+    let accountant = Authority {
+        authentication: services.get::<Authentication>("base/tenancy.authentication")?,
+        user: 3,
+    };
+    let accountant_scope = crate::in_company(db, services, 3, COMPANY).await?;
+    let check = [PlannedOperation {
+        key: "finance.reports.source_period.acknowledge".into(),
+        input: json!({"company_id":COMPANY,"kind":"sst","id":sst_schedule,"note":"Acknowledgement FILED-1 matches the retained return."}),
+    }];
+    let refused = plans.preview(db, &accountant, &check).await?;
+    assert_eq!(
+        refused["valid"], false,
+        "verified with no document: {refused}"
+    );
+    assert!(
+        refused.to_string().contains("Attach the authority"),
+        "{refused}"
+    );
+    services
+        .get::<bilibi_finance_attachments::Attachments>(bilibi_finance_attachments::SERVICE)?
+        .attach(
+            db,
+            &s,
+            COMPANY,
+            "finance/reports/source_sst",
+            sst_schedule,
+            &NewFile {
+                file_name: "sst-acknowledgement.csv".into(),
+                content: b"Reference,Filed on,Amount\nFILED-1,2026-05-15,10.00\n".to_vec(),
+                content_type: Some("text/csv".into()),
+            },
+        )
+        .await?;
+    let refused = plans.preview(db, &authority, &check).await?;
+    assert_eq!(
+        refused["valid"], false,
+        "checked own retained schedule: {refused}"
+    );
+    assert!(refused.to_string().contains("someone else"), "{refused}");
+    let review = plans.preview(db, &accountant, &check).await?;
+    assert_eq!(review["valid"], true, "{review}");
+    plans
+        .commit(db, &accountant_scope, &accountant, &check)
+        .await?;
+    assert_eq!(
+        plans.preview(db, &accountant, &check).await?["valid"],
+        false,
+        "second acknowledgement check accepted"
+    );
+    let listed = registry
+        .read(
+            db,
+            &s,
+            "finance.reports.source_period.list",
+            &json!({"company_id":COMPANY,"kind":"sst","id":sst_schedule}),
+        )
+        .await?;
+    assert_eq!(
+        listed["result"]["records"][0]["acknowledgement"]["checked_by_user_id"],
+        3
+    );
+    let checked = registry
+        .read(
+            db,
+            &s,
+            "finance.reports.conversion.preview",
+            &json!({"company_id":COMPANY,"as_of":"2026-08-01"}),
+        )
+        .await?["result"]
+        .clone();
+    assert_eq!(unchecked(&checked), ["HISTORY-payroll"]);
+    println!("PASS imported filings: reported by the source until an independent accountant checks the attached acknowledgement");
     let op = [issue()];
     let review = plans.preview(db, &authority, &op).await?;
     assert_eq!(review["valid"], true, "{review}");
@@ -387,7 +489,7 @@ pub async fn before(db: &mut Db, services: &Services) -> Outcome<Kept> {
                 &json!({"company_id":COMPANY,"as_of":"2026-08-01"}),
             )
             .await?["result"]["version"],
-        3
+        4
     );
     assert_eq!(
         reports

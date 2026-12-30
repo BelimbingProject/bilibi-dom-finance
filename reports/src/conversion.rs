@@ -323,7 +323,11 @@ impl Reports {
         retain!(
             "reports",
             self,
-            ["source_period", "source_period_correction"]
+            [
+                "source_period",
+                "source_period_correction",
+                "source_period_acknowledgement"
+            ]
         );
         let mut register_coverage = serde_json::Map::new();
         let mut pending_sources = Vec::new();
@@ -488,7 +492,12 @@ impl Reports {
         for area in ["bank", "tax", "payroll"] {
             differences.push(json!({"area":area,"kind":"schedule_assessment","reason":"The accountant has not assessed this schedule's applicability or completeness."}));
         }
-        let report = json!({"pins":ConversionPins{through_entry_number:Some(through),receivables_opening_batch_id:Some(ar.through_opening_batch_id),receivables_settlement_number:Some(ar.through_settlement_number),payables_opening_batch_id:Some(ap.through_opening_batch_id),payables_settlement_number:Some(ap.through_settlement_number)},"version":3,"company_id":company,"as_of":as_of.to_string(),"conversion_date":opening.entry.entry_date.to_string(),"currency_code":target.currency_code,"minor_units":target.minor_units,"through_entry_number":through,
+        for filing in crate::imported_filings::read(&evidence) {
+            if !filing.verified {
+                differences.push(json!({"area":filing.area(),"kind":"acknowledgement_not_checked","schedule_id":filing.id,"source_reference":filing.source_reference,"reason":format!("{} reports {} as {}. Its acknowledgement has not been checked.", filing.source_system, filing.source_reference, filing.status())}));
+            }
+        }
+        let report = json!({"pins":ConversionPins{through_entry_number:Some(through),receivables_opening_batch_id:Some(ar.through_opening_batch_id),receivables_settlement_number:Some(ar.through_settlement_number),payables_opening_batch_id:Some(ap.through_opening_batch_id),payables_settlement_number:Some(ap.through_settlement_number)},"version":4,"company_id":company,"as_of":as_of.to_string(),"conversion_date":opening.entry.entry_date.to_string(),"currency_code":target.currency_code,"minor_units":target.minor_units,"through_entry_number":through,
             "opening":opening,"source_trial_balance":{"rows":comparisons,"basis":"Approved source opening journal only; signed debit less credit balances."},"target_trial_balance":target,"postings_by_owner":owners,
             "receivables":{"detail":ar_detail,"control":ar},"payables":{"detail":ap_detail,"control":ap},"assets":asset_snapshot,"bank_bridges":bank_bridges,"sources":evidence,
             "unresolved_differences":differences,"register_coverage":register_coverage,
@@ -521,7 +530,7 @@ impl Reports {
             tenant_id: s.tenant(),
             company_id: company,
             kind: KIND,
-            implementation_version: "conversion-3",
+            implementation_version: "conversion-4",
             through_entry_number: content["through_entry_number"]
                 .as_i64()
                 .ok_or(Error::Internal)?,

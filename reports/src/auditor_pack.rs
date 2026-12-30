@@ -371,6 +371,10 @@ impl Reports {
                     "source_period_correction",
                     "reports-source-period-correction.csv",
                 ),
+                (
+                    "source_period_acknowledgement",
+                    "reports-source-period-acknowledgement.csv",
+                ),
             ] {
                 let mut writer = files.csv_writer(file)?;
                 let mut after = None;
@@ -420,14 +424,14 @@ impl Reports {
         }
         files.finish_sources()?;
         Ok(json!({
-            "generator":"finance/reports/auditor-pack", "generator_version":"11",
+            "generator":"finance/reports/auditor-pack", "generator_version":"12",
             "tenant_id":scope.tenant(), "company_id":company,
             "currency_code":totals.currency_code, "minor_units":totals.minor_units,
             "generated_by_user_id":scope.user(), "generated_by_impersonator_id":scope.impersonator().map(|a|a.user()),
             "captured_at":snapshot.get::<_,String>(1), "timezone":"Etc/UTC", "database_snapshot":snapshot.get::<_,String>(0),
             "through_entry_number":through, "balance_pins":balance_pins,
             "coverage": if coverage == Coverage::All { "all-finance" } else { "ledger-and-reports" },
-            "excluded_sources": if coverage == Coverage::All { Vec::<&str>::new() } else { vec!["receivables", "payables", "reconciliation", "einvoice", "payroll", "sst", "fixed_assets", "attachments", "revaluation", "reports.source_period", "reports.source_period_correction", "conversion reports and sign-offs"] },
+            "excluded_sources": if coverage == Coverage::All { Vec::<&str>::new() } else { vec!["receivables", "payables", "reconciliation", "einvoice", "payroll", "sst", "fixed_assets", "attachments", "revaluation", "reports.source_period", "reports.source_period_correction", "reports.source_period_acknowledgement", "conversion reports and sign-offs"] },
             "coverage_notice": if coverage == Coverage::All {
                 "All Finance source datasets are included."
             } else {

@@ -1,8 +1,11 @@
 //! A retained schedule's record page: its facts and rows, whether it was
 //! withdrawn or replaced (and by which schedule), and its local actions,
-//! Correct and Withdraw, as icon buttons beside Back.
+//! Correct and Withdraw, as icon buttons beside Back. An SST or payroll status
+//! reads as reported by the source until an accountant checks the authority's
+//! acknowledgement, the page's one primary verb.
 use super::*;
-use bilibi_ui::{BackLink, IconButton};
+use bilibi_finance_ledger::People;
+use bilibi_ui::{BackLink, IconButton, Instant, InstantView};
 
 /// A sentence naming another schedule, with a link to it.
 #[derive(Template)]
@@ -50,6 +53,11 @@ impl State {
             .records
             .first()
             .is_some_and(|r| r["correction"].is_null());
+        let unchecked = self.statutory()
+            && self
+                .records
+                .first()
+                .is_some_and(|r| r["acknowledgement"].is_null());
         if current {
             actions.push(&render(IconButton {
                 id: "source-period-correct",
@@ -63,6 +71,16 @@ impl State {
                 button_type: "button",
                 ..IconButton::new("x-circle", "Withdraw this schedule")
             })?);
+            if unchecked {
+                actions.push(&render(Button {
+                    id: "source-period-check",
+                    event: "check_acknowledgement",
+                    button_type: "button",
+                    variant: ButtonVariant::Primary,
+                    body: Html::text("Check acknowledgement"),
+                    ..Button::default()
+                })?);
+            }
         }
         Ok(actions)
     }
@@ -114,6 +132,66 @@ impl State {
                 id: "source-period-correction",
                 kind: StatusKind::Warning,
                 body: text,
+                ..Alert::default()
+            })?);
+        }
+        let statutory = self.statutory();
+        let acknowledgement = &record["acknowledgement"];
+        let verified = !acknowledgement.is_null();
+        let system = record["source_system"].as_str().unwrap_or("");
+        if statutory && verified {
+            let user = acknowledgement["checked_by_user_id"].as_i64();
+            let by = acknowledgement["checked_by_impersonator_id"].as_i64();
+            let client = db.get().await?;
+            let people = People::read(&self.pages.directory, &**client, scope, [user, by]).await;
+            // The check is an instant, so it reads on the reader's display
+            // clock, not as the stored UTC day.
+            let locale = self
+                .pages
+                .locales
+                .resolve(&**client, scope, None)
+                .await?
+                .locale;
+            let target = bilibi_party_ids::OrganisationId::new(company).ok();
+            let display = self
+                .pages
+                .display
+                .display(&**client, scope, target, locale)
+                .await?;
+            let checked_at: jiff::Timestamp = acknowledgement["checked_at"]
+                .as_str()
+                .and_then(|at| at.parse().ok())
+                .ok_or(Error::Internal)?;
+            let on = display.render(
+                checked_at,
+                bilibi_datetime::Format::DateTime,
+                bilibi_datetime::Precision::Minute,
+            );
+            let mut text = Html::text(&format!(
+                "Verified. {} checked the acknowledgement on ",
+                people.who(user, by)
+            ));
+            text.push(&render(InstantView {
+                id: "source-period-checked-at",
+                instant: &Instant::new(&on.iso, &on.text, &on.company, &on.utc, on.mode.as_str()),
+            })?);
+            text.push(&Html::text(&format!(
+                ": {}",
+                acknowledgement["note"].as_str().unwrap_or("")
+            )));
+            body.push(&render(Alert {
+                id: "source-period-verification",
+                kind: StatusKind::Success,
+                body: text,
+                ..Alert::default()
+            })?);
+        } else if statutory && correction.is_null() {
+            body.push(&render(Alert {
+                id: "source-period-verification",
+                kind: StatusKind::Warning,
+                body: Html::text(&format!(
+                    "Not verified. The status below is what {system} reports. Attach the authority's acknowledgement under Source documents, then an accountant checks it."
+                )),
                 ..Alert::default()
             })?);
         }
@@ -178,7 +256,6 @@ impl State {
             .as_i64()
             .and_then(bilibi_finance_ledger::MinorUnits::new)
             .ok_or(Error::Internal)?;
-        let statutory = self.kind == "sst" || self.kind == "payroll";
         let mut detail_columns = vec![
             BuiltinColumn::new("source", "Source ID"),
             BuiltinColumn::new("item", "Account or reference"),
@@ -216,6 +293,12 @@ impl State {
                     .cell("item", Cell::text(item))
                     .cell("side", Cell::text(side));
                 if statutory {
+                    let reported = r["status"].as_str().unwrap_or("");
+                    let status = if verified {
+                        format!("Verified {reported}")
+                    } else {
+                        format!("Reported {reported} by source")
+                    };
                     row = row
                         .cell(
                             "event_date",
@@ -223,13 +306,17 @@ impl State {
                                 r["event_date"].as_str().unwrap_or(""),
                             )),
                         )
-                        .cell("status", Cell::text(r["status"].as_str().unwrap_or("")));
+                        .cell("status", Cell::text(status));
                 }
                 row.cell("amount", Cell::text(amount))
             })
             .collect();
         let mut table = FlexTable::new("source-period-detail-rows", columns.flex_columns(), rows)
-            .phone_columns(&["item", "side", "amount", "source"]);
+            .phone_columns(if statutory {
+                &["item", "side", "amount", "status"]
+            } else {
+                &["item", "side", "amount", "source"]
+            });
         table.caption = "Retained source rows";
         body.push(&render(table)?);
         body.push(&render(AttachmentSlot)?);
