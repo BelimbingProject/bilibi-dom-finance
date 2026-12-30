@@ -379,15 +379,20 @@ impl State {
                     if !statutory {
                         return row;
                     }
-                    let (kind, check) = if r["acknowledgement"].is_null() {
-                        (BadgeKind::Warning, "Not checked")
+                    let check = if !r["acknowledgement"].is_null() {
+                        Some((BadgeKind::Success, "Checked"))
+                    } else if r["correction"].is_null() {
+                        Some((BadgeKind::Warning, "Not checked"))
                     } else {
-                        (BadgeKind::Success, "Checked")
+                        None
                     };
-                    row.cell("check", Cell::text(check)).slot(
-                        "check",
-                        render(Badge::status(kind, check)).unwrap_or(Html::EMPTY),
-                    )
+                    match check {
+                        Some((kind, check)) => row.cell("check", Cell::text(check)).slot(
+                            "check",
+                            render(Badge::status(kind, check)).unwrap_or(Html::EMPTY),
+                        ),
+                        None => row.cell("check", Cell::text("—")),
+                    }
                 })
                 .collect();
             let mut table = FlexTable::new("source-periods", self.columns.flex_columns(), rows);
