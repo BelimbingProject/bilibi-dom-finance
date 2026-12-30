@@ -501,6 +501,40 @@ async fn push_document(
     .await
 }
 
+/// An open item's foreign and carried amounts on the debit side, and the
+/// difference still to book.
+struct Restated {
+    foreign: Decimal,
+    carrying: Money,
+    gain_loss: Money,
+}
+
+/// What an open item is worth at `rate`, less what the books carry for it and
+/// what earlier runs booked. `None` when the worth is out of range.
+fn restate(
+    outstanding: Decimal,
+    carrying: Money,
+    prior: Money,
+    rate: Decimal,
+    asset_side: bool,
+    units: MinorUnits,
+) -> Option<Restated> {
+    // Apply the normal side once. A negative residual reverses that
+    // side, even when the other currency has already cleared.
+    let foreign = if asset_side {
+        outstanding
+    } else {
+        -outstanding
+    };
+    let carrying = if asset_side { carrying } else { -carrying };
+    let revalued = Money::convert(foreign, rate, units).ok()?;
+    Some(Restated {
+        foreign,
+        carrying,
+        gain_loss: revalued - carrying - prior,
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn push_money(
     revaluation: &Revaluation,
@@ -549,14 +583,6 @@ async fn push_money(
     else {
         return Ok(());
     };
-    // Apply the normal side once. A negative residual reverses that
-    // side, even when the other currency has already cleared.
-    let foreign = if asset_side {
-        outstanding
-    } else {
-        -outstanding
-    };
-    let carrying = if asset_side { carrying } else { -carrying };
     let Ok(prior) = crate::money_of(prior, book.minor_units) else {
         refusals.push(FieldError::new(
             "base",
@@ -564,14 +590,25 @@ async fn push_money(
         ));
         return Ok(());
     };
-    let Ok(revalued) = Money::convert(foreign, priced.rate, book.minor_units) else {
+    let Some(Restated {
+        foreign,
+        carrying,
+        gain_loss,
+    }) = restate(
+        outstanding,
+        carrying,
+        prior,
+        priced.rate,
+        asset_side,
+        book.minor_units,
+    )
+    else {
         refusals.push(FieldError::new(
             "base",
             "An amount is finer than the book's currency allows.",
         ));
         return Ok(());
     };
-    let gain_loss = revalued - carrying - prior;
     if gain_loss.is_zero() {
         return Ok(());
     }
@@ -800,5 +837,35 @@ fn clip(text: &str) -> String {
         "Open balance".into()
     } else {
         short
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_weaker_book_currency_gains_on_money_owed_to_us_and_loses_on_money_we_owe() {
+        let units = MinorUnits::new(2).unwrap();
+        let money = |text: &str| Money::parse(text, units).unwrap();
+        // USD 100 carried at 4.50 is worth 4.70 today.
+        let gain_loss = |prior, asset_side| {
+            let rate = Decimal::new(470, 2);
+            restate(
+                Decimal::from(100),
+                money("450"),
+                money(prior),
+                rate,
+                asset_side,
+                units,
+            )
+            .unwrap()
+            .gain_loss
+        };
+        assert_eq!(gain_loss("0", true), money("20"));
+        assert_eq!(gain_loss("0", false), money("-20"));
+        // Only what an earlier run has not already booked.
+        assert_eq!(gain_loss("12", true), money("8"));
+        assert_eq!(gain_loss("-20", false), money("0"));
     }
 }

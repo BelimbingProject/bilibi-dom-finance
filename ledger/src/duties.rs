@@ -210,12 +210,21 @@ pub(crate) async fn decide(
     approver: (i64, Option<i64>),
     approval: &Approval,
 ) -> std::result::Result<Option<NewException>, LedgerError> {
+    let latest = latest_change(client, tenant, company_id).await?;
+    judge(latest, approver, approval)
+}
+
+/// [`decide`] under the company's latest separation setting.
+fn judge(
+    latest: Option<DutySeparationChange>,
+    approver: (i64, Option<i64>),
+    approval: &Approval,
+) -> std::result::Result<Option<NewException>, LedgerError> {
     let overlapping = approval
         .prepared_by
         .iter()
         .find(|preparer| same_person((preparer.user_id, preparer.impersonator_id), approver));
     let overrides = approval.override_reason.is_some();
-    let latest = latest_change(client, tenant, company_id).await?;
     if overlapping.is_some() && required(latest.as_ref()) {
         return Err(LedgerError::SamePerson);
     }
@@ -566,4 +575,83 @@ fn too_long(field: &'static str) -> FieldError {
 
 fn parse<T: std::str::FromStr>(text: String) -> Result<T> {
     text.parse().map_err(|_| bilibi_database::Error::Internal)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Preparer;
+
+    const AMINAH: i64 = 1;
+    const BEN: i64 = 2;
+    const OPERATOR: i64 = 9;
+
+    fn prepared_by(user_id: i64, impersonator_id: Option<i64>) -> Approval {
+        Approval {
+            source: "finance/ledger".into(),
+            action: "approve".into(),
+            subject_type: "journal".into(),
+            subject_id: 7,
+            subject: "Journal 7".into(),
+            prepared_by: vec![Preparer {
+                user_id,
+                impersonator_id,
+            }],
+            override_reason: None,
+        }
+    }
+
+    fn separation(required: bool, reason: &str) -> Option<DutySeparationChange> {
+        Some(DutySeparationChange {
+            id: 3,
+            change_number: 1,
+            required,
+            reason: Some(reason.into()),
+            changed_by_user_id: AMINAH,
+            changed_by_impersonator_id: None,
+            changed_at: Default::default(),
+        })
+    }
+
+    #[test]
+    fn nobody_approves_their_own_work_even_through_impersonation() {
+        // No saved setting means a second person must approve.
+        for (approver, approval) in [
+            ((AMINAH, None), prepared_by(AMINAH, None)),
+            ((BEN, Some(AMINAH)), prepared_by(AMINAH, None)),
+            ((AMINAH, None), prepared_by(BEN, Some(AMINAH))),
+            ((BEN, Some(OPERATOR)), prepared_by(AMINAH, Some(OPERATOR))),
+        ] {
+            assert!(matches!(
+                judge(None, approver, &approval),
+                Err(LedgerError::SamePerson)
+            ));
+        }
+        assert!(matches!(
+            judge(None, (BEN, None), &prepared_by(AMINAH, None)),
+            Ok(None)
+        ));
+    }
+
+    #[test]
+    fn self_approval_and_overrides_are_left_for_a_reviewer() {
+        let off = separation(false, "One person runs the books");
+        let own = judge(off, (AMINAH, None), &prepared_by(AMINAH, None))
+            .unwrap()
+            .unwrap();
+        assert!(own.same_person && !own.overrides);
+        assert_eq!(own.reason, "One person runs the books");
+        assert_eq!(own.separation_change_id, Some(3));
+
+        let mut approval = prepared_by(AMINAH, None);
+        approval.override_reason = Some("Over the budget, agreed".into());
+        let overridden = judge(None, (BEN, None), &approval).unwrap().unwrap();
+        assert!(overridden.overrides && !overridden.same_person);
+        assert_eq!(overridden.reason, "Over the budget, agreed");
+        // An override never lets the preparer approve while two people are required.
+        assert!(matches!(
+            judge(None, (AMINAH, None), &approval),
+            Err(LedgerError::SamePerson)
+        ));
+    }
 }
