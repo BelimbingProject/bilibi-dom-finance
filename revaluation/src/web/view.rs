@@ -146,7 +146,7 @@ impl Screen {
             body.push(&render(
                 EmptyState::missing(
                     "The book is not open yet",
-                    "Open the company's book before revaluing foreign balances.",
+                    "Open the company book before revaluing foreign balances.",
                 )
                 .id("revaluation-no-book")
                 .action(render(Button {

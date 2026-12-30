@@ -116,14 +116,14 @@ bilibi_menu::contribute!(
         .order(15)
 );
 macro_rules! menu {
-    ($id:literal, $label:literal, $path:expr, $icon:literal, $order:literal) => {
+    ($id:literal, $label:literal, $path:expr, $icon:literal, $order:literal, $req:expr) => {
         bilibi_menu::contribute!(
             "finance/receivables",
             bilibi_menu::MenuItem::page($id, $label, $path)
                 .company_scoped()
                 .icon($icon)
                 .under("finance.group.receivables")
-                .requires(bilibi_menu::Requirement::Capability(VIEW))
+                .requires($req)
                 .order($order)
         );
     };
@@ -133,35 +133,40 @@ menu!(
     "Customers",
     CUSTOMERS,
     "iconoir-receive-dollars",
-    10
+    10,
+    bilibi_menu::Requirement::Capability(VIEW)
 );
 menu!(
     "finance.receivables.invoices",
     "Invoices",
     INVOICES,
     "vaadin-invoice",
-    20
+    20,
+    bilibi_menu::Requirement::Capability(VIEW)
 );
 menu!(
     "finance.receivables.receipts",
     "Receipts",
     RECEIPTS,
     "iconoir-receive-dollars",
-    30
+    30,
+    bilibi_menu::Requirement::AnyOf(&[crate::POST_PAYMENTS, bilibi_finance_ledger::VIEW])
 );
 menu!(
     "finance.receivables.aging",
     "Ageing",
     AGING,
     "iconoir-receive-dollars",
-    40
+    40,
+    bilibi_menu::Requirement::Capability(bilibi_finance_ledger::VIEW)
 );
 menu!(
     "finance.receivables.settings",
     "Receivables settings",
     SETTINGS,
     "iconoir-receive-dollars",
-    50
+    50,
+    bilibi_menu::Requirement::AnyOf(&[crate::MANAGE_SETUP, bilibi_finance_ledger::VIEW])
 );
 
 macro_rules! route {

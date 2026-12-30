@@ -94,7 +94,6 @@ pub(crate) struct TemplateSummary {
     pub key: String,
     pub name: String,
     pub description: String,
-    pub sections: Vec<TemplateSection>,
     pub groups: usize,
     pub accounts: usize,
     pub applicable: bool,

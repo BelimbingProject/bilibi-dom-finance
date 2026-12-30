@@ -133,13 +133,15 @@ struct Chosen {
 struct Opening {
     company: i64,
     start: String,
+    /// The initial start date proposed for this company, so switching companies
+    /// replaces an untouched default while preserving a date the person typed.
+    proposed_start: String,
     /// The day after the company's previous year ends; empty for its first year.
     follows: String,
     /// The last day of the company's previous year; empty for its first year.
     previous_end: String,
     end: String,
     calculated_end: String,
-    review: Option<Review>,
     refusal: Refusal,
     notice: String,
 }
@@ -234,17 +236,13 @@ impl Years {
 
     /// The company filter: every company the person may work in, the
     /// session's current one marked, and all of them together.
-    fn filter(&self, scope: &Scope, companies: &[Company], listed: &[&Company]) -> Result<Html> {
-        let current = Pages::company(scope);
+    fn filter(&self, companies: &[Company], listed: &[&Company]) -> Result<Html> {
         let mut options = vec![Choice::new("All companies", ALL_COMPANIES)];
-        options.extend(companies.iter().map(|c| {
-            let choice = Choice::new(&c.name, c.id.to_string());
-            if Some(c.id) == current {
-                choice.detail("current company")
-            } else {
-                choice
-            }
-        }));
+        options.extend(
+            companies
+                .iter()
+                .map(|c| Choice::new(&c.name, c.id.to_string())),
+        );
         let value = match (self.pick, listed) {
             (Pick::All, _) => ALL_COMPANIES.to_owned(),
             (_, [one]) => one.id.to_string(),
@@ -318,7 +316,7 @@ impl Years {
         if companies.is_empty() {
             body.push(&no_company("ledger-years-no-company")?);
         } else {
-            body.push(&self.filter(scope, &companies, &listed)?);
+            body.push(&self.filter(&companies, &listed)?);
             if let Some((hold_company, hold_msg, hold_href, hold_label)) = &self.close_block {
                 let mut hold_body = Html::text(hold_msg);
                 if Pages::company(scope) == Some(*hold_company) {
@@ -399,59 +397,14 @@ impl Years {
                     .iter()
                     .find(|c| c.id == opening.company)
                     .map_or("Company unavailable", |c| c.name.as_str());
-                let reviewing = opening.review.is_some();
-                let year_title = if reviewing {
-                    format!("Open fiscal year for {name}?")
-                } else {
-                    format!("Open a fiscal year for {name}")
-                };
-                let year_description = if reviewing {
-                    opening
-                        .review
-                        .as_ref()
-                        .map(review_detail)
-                        .unwrap_or_default()
-                } else {
-                    "Years run in whole calendar months and follow one another without gaps."
-                        .to_owned()
-                };
+                let year_title = format!("Open a fiscal year for {name}");
                 page.push(&render(Modal {
                     id: "ledger-year-modal",
                     title: &year_title,
-                    cancel_event: if reviewing {
-                        "cancel_open_review"
-                    } else {
-                        "close_dialog"
-                    },
-                    description: &year_description,
-                    body: if reviewing {
-                        let mut actions = render(Button {
-                            id: "ledger-year-review-cancel",
-                            button_type: "button",
-                            event: "cancel_open_review",
-                            body: Html::text("Cancel"),
-                            ..Button::default()
-                        })?;
-                        actions.push(&render(Button {
-                            id: "ledger-year-review-open",
-                            button_type: "button",
-                            event: "confirm_open_year",
-                            variant: ButtonVariant::Primary,
-                            working: "Opening…",
-                            body: Html::text("Open fiscal year"),
-                            ..Button::default()
-                        })?);
-                        render(Form {
-                            id: "ledger-year-review-form",
-                            event: "validate",
-                            change: false,
-                            class: "mt-4",
-                            body: Html::EMPTY,
-                            actions: dialog_actions(actions)?,
-                        })?
-                    } else {
-                        self.open_form(scope, &companies, opening)?
-                    },
+                    cancel_event: "close_dialog",
+                    description:
+                        "Years run in whole calendar months and follow one another without gaps.",
+                    body: self.open_form(scope, &companies, opening)?,
                     ..Modal::default()
                 })?);
             }
@@ -508,7 +461,7 @@ impl Years {
                 out.push(&render(
                     EmptyState::missing(
                         "The book is not open yet",
-                        "Open the company's book first. Then open its first fiscal year.",
+                        "Open the company book first, then open the first fiscal year.",
                     )
                     .id(id("no-book"))
                     .action(render(Button {
@@ -775,7 +728,7 @@ impl Years {
         })
     }
 
-    fn open_form(&self, scope: &Scope, companies: &[Company], opening: &Opening) -> Result<Html> {
+    fn open_form(&self, _scope: &Scope, companies: &[Company], opening: &Opening) -> Result<Html> {
         let errors = |name: &str| -> Vec<String> {
             opening
                 .refusal
@@ -800,17 +753,9 @@ impl Years {
                 body: Html::text(&messages.join(" ")),
             })?);
         }
-        let current = Pages::company(scope);
         let options: Vec<Choice> = companies
             .iter()
-            .map(|c| {
-                let choice = Choice::new(&c.name, c.id.to_string());
-                if Some(c.id) == current {
-                    choice.detail("current company")
-                } else {
-                    choice
-                }
-            })
+            .map(|c| Choice::new(&c.name, c.id.to_string()))
             .collect();
         // A required combobox draws no mark of its own (Platform follow-up),
         // so the label carries it and the plain name goes to assistive text.
@@ -849,19 +794,19 @@ impl Years {
             })?);
         }
         let mut actions = render(Button {
-            id: "ledger-year-cancel",
-            button_type: "button",
-            event: "close_dialog",
-            body: Html::text("Cancel"),
-            ..Button::default()
-        })?;
-        actions.push(&render(Button {
             id: "ledger-year-open",
             button_type: "button",
             event: "open_year",
             variant: ButtonVariant::Primary,
             working: "Opening…",
-            body: Html::text("Review fiscal year"),
+            body: Html::text("Open fiscal year"),
+            ..Button::default()
+        })?;
+        actions.push(&render(Button {
+            id: "ledger-year-cancel",
+            button_type: "button",
+            event: "close_dialog",
+            body: Html::text("Cancel"),
             ..Button::default()
         })?);
         render(Form {
@@ -1251,8 +1196,8 @@ impl Years {
     }
 
     /// Point the dialog at `company`, proposing the dates that follow its
-    /// previous year. A first day or last day the person already chose for
-    /// the old proposal is kept as typed.
+    /// previous year, or 1 Jan of the company's current year when it has none.
+    /// A first day or last day the person already chose is kept as typed.
     async fn aim(
         &self,
         db: &mut bilibi_database::Db,
@@ -1260,22 +1205,37 @@ impl Years {
         opening: &mut Opening,
         company: i64,
     ) -> Result<()> {
-        let start_was_proposed = opening.start == opening.follows;
+        let start_was_proposed = opening.start == opening.proposed_start;
         let end_was_calculated = opening.end == opening.calculated_end;
         opening.company = company;
         let follow = self.follow_on(db, scope, company).await?;
+        let proposed = match follow {
+            Some((start, _)) => start.to_string(),
+            None => {
+                let year = if let Ok(org) = bilibi_party_ids::OrganisationId::new(company) {
+                    bilibi_datetime::company_today(&**db.get().await?, scope, Some(org))
+                        .await?
+                        .year()
+                } else {
+                    bilibi_datetime::company_today(&**db.get().await?, scope, None)
+                        .await?
+                        .year()
+                };
+                format!("{year:04}-01-01")
+            }
+        };
         opening.follows = follow
             .map(|(start, _)| start.to_string())
             .unwrap_or_default();
         opening.previous_end = follow.map(|(_, end)| end.to_string()).unwrap_or_default();
+        opening.proposed_start = proposed;
         if start_was_proposed {
-            opening.start = opening.follows.clone();
+            opening.start = opening.proposed_start.clone();
         }
         opening.calculated_end = default_end(&opening.start);
         if start_was_proposed && end_was_calculated {
             opening.end = opening.calculated_end.clone();
         }
-        opening.review = None;
         opening.refusal = Refusal::default();
         opening.notice.clear();
         Ok(())
@@ -1290,6 +1250,7 @@ impl Years {
         let Some(mut opening) = self.opening.take() else {
             return Ok(());
         };
+        let company = opening.company;
         let mut input = json!({});
         if !opening.start.trim().is_empty() {
             input["start_date"] = json!(opening.start.trim());
@@ -1297,12 +1258,13 @@ impl Years {
         if !opening.end.trim().is_empty() {
             input["end_date"] = json!(opening.end.trim());
         }
+        // The contract proves the company's reach and the capability again.
         match self
             .pages
-            .review_in(
+            .submit_in(
                 db,
                 scope,
-                opening.company,
+                company,
                 credential,
                 "open_year",
                 "finance.ledger.fiscal_year.open",
@@ -1310,45 +1272,7 @@ impl Years {
             )
             .await?
         {
-            Ok(review) => opening.review = Some(review),
-            Err(Failure::Refused(refusal)) => {
-                opening.refusal = refusal;
-                opening.notice.clear();
-            }
-            Err(failure) => opening.notice = failure.text("The fiscal year"),
-        }
-        self.opening = Some(opening);
-        Ok(())
-    }
-
-    async fn confirm_open_year(
-        &mut self,
-        db: &mut bilibi_database::Db,
-        scope: &Scope,
-        credential: &str,
-    ) -> Result<()> {
-        let Some(opening) = &mut self.opening else {
-            return Ok(());
-        };
-        let Some(review) = opening.review.take() else {
-            return Ok(());
-        };
-        let company = opening.company;
-        // The contract proves the company's reach and the capability again.
-        match self
-            .pages
-            .commit(
-                db,
-                scope,
-                credential,
-                "confirm_open_year",
-                "finance.ledger.fiscal_year.open",
-                review,
-            )
-            .await?
-        {
             Ok(_) => {
-                self.opening = None;
                 self.destination = self.next.take();
                 let name = self.named(db, scope, company).await?.map(|c| c.name);
                 self.flash.success(match name {
@@ -1359,8 +1283,12 @@ impl Years {
             Err(Failure::Refused(refusal)) => {
                 opening.refusal = refusal;
                 opening.notice.clear();
+                self.opening = Some(opening);
             }
-            Err(failure) => opening.notice = failure.text("The fiscal year"),
+            Err(failure) => {
+                opening.notice = failure.text("The fiscal year");
+                self.opening = Some(opening);
+            }
         }
         Ok(())
     }
@@ -1426,7 +1354,6 @@ impl Years {
                     }
                 }
             }
-            opening.review = None;
             opening.refusal = Refusal::default();
             opening.notice.clear();
             self.opening = Some(opening);
@@ -1469,8 +1396,7 @@ impl Opening {
 
 fn start_hint(opening: &Opening) -> String {
     if opening.previous_end.is_empty() {
-        "Required for the company's first fiscal year. Start on the first day of a month."
-            .to_owned()
+        "Start on the first day of a month.".to_owned()
     } else if opening.start == opening.follows {
         format!(
             "Follows the previous year, which ends {}.",
@@ -1496,21 +1422,6 @@ fn end_hint(opening: &Opening) -> String {
     }
 }
 
-/// Whole calendar months from a first day to a last day, when the dates run
-/// from the first of a month to the end of a month.
-fn months_between(start: &str, end: &str) -> Option<i32> {
-    let start: Date = start.parse().ok()?;
-    let end: Date = end.parse().ok()?;
-    if start.day() != 1 || end != end.last_of_month() || end < start {
-        return None;
-    }
-    Some(
-        (i32::from(end.year()) - i32::from(start.year())) * 12 + i32::from(end.month())
-            - i32::from(start.month())
-            + 1,
-    )
-}
-
 fn default_end(start: &str) -> String {
     start
         .parse::<Date>()
@@ -1519,26 +1430,6 @@ fn default_end(start: &str) -> String {
         .and_then(|date| date.yesterday().ok())
         .map(|date| date.to_string())
         .unwrap_or_default()
-}
-
-/// What the confirmation shows of the ledger's review: the dates it will
-/// open, and the number of monthly periods that makes.
-fn review_detail(review: &Review) -> String {
-    let start = review.facts["start_date"].as_str().unwrap_or("");
-    let end = review.facts["end_date"].as_str().unwrap_or("");
-    let months = months_between(start, end);
-    match months {
-        Some(months) => format!(
-            "{}: {months} {}, all open.",
-            crate::dates::months_text(start, end),
-            if months == 1 { "month" } else { "months" }
-        ),
-        None => format!(
-            "{} to {}",
-            crate::dates::display_text(start),
-            crate::dates::display_text(end)
-        ),
-    }
 }
 
 fn close_period_detail(month: &str, review: Option<&Review>) -> String {
@@ -1628,23 +1519,14 @@ impl LiveState<Scope, Error> for Years {
                     "use_calculated_end" => {
                         if let Some(opening) = &mut self.opening {
                             opening.end = opening.calculated_end.clone();
-                            opening.review = None;
                             opening.refusal = Refusal::default();
                         }
                     }
                     "open_year" => self.open_year(r.db, r.scope, r.credential).await?,
-                    "confirm_open_year" => {
-                        self.confirm_open_year(r.db, r.scope, r.credential).await?
-                    }
                     crate::OPEN_NEXT_YEAR_EVENT => {
                         self.pages
                             .open_next_year(r.db, r.scope, r.credential, value, &mut self.flash)
                             .await?
-                    }
-                    "cancel_open_review" => {
-                        if let Some(opening) = &mut self.opening {
-                            opening.review = None;
-                        }
                     }
                     "choose" => {
                         let action = value["action"].as_str().ok_or(Error::Invalid)?.to_owned();

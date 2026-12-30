@@ -8,6 +8,7 @@
 use crate::setup::SetupState;
 use askama::Template;
 use bilibi_agent_api::{page::PageContracts, Error as ContractError};
+use bilibi_dashboard::{PanelArgs, PanelCache};
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{Clock, DisplayPolicy};
 use bilibi_finance_ledger::{MinorUnits, Money, OwedFigure, OwedSummary, Tally};
@@ -18,9 +19,9 @@ use bilibi_ui::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
         PageFuture, PageRequest,
     },
-    params, Badge, BadgeKind, BuiltinColumn, Button, Card, EmptyState, FlashGroup, FlexRow,
-    FlexTable, Header, Html, ListColumns, PageVariant, SectionHeading, StatItem, StatStrip,
-    StatusKind, TableEmpty, NO_FLASH,
+    params, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, EmptyState, FlashGroup,
+    FlexRow, FlexTable, Header, Html, ListColumns, PageVariant, SectionHeading, StatItem,
+    StatStrip, StatusKind, TableEmpty, NO_FLASH,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -670,16 +671,32 @@ impl LiveState<Scope, Error> for Setup {
 
 impl Page<Scope, Error> for Pages {
     fn title(&self, operation: &str) -> Option<&'static str> {
-        Some(if operation == "details" {
-            "Finance setup"
-        } else {
-            "Finance home"
-        })
+        match operation {
+            "dashboard_setup" => None,
+            "details" => Some("Finance setup"),
+            _ => Some("Finance home"),
+        }
     }
 
     fn render<'a>(&'a self, r: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
         Box::pin(async move {
             let scope = r.scope.ok_or(Error::Unauthorized)?;
+            if r.operation == "dashboard_setup" {
+                let mut panel = DashboardSetup::new(self.clone(), &r)?;
+                let body = panel
+                    .update(LiveRequest {
+                        db: r.db,
+                        scope,
+                        credential: "",
+                        input: LiveInput::Refresh,
+                    })
+                    .await?;
+                return Ok(PageBody {
+                    html: body.html,
+                    live: true,
+                    title: None,
+                });
+            }
             let mut state = Setup {
                 pages: self.clone(),
                 columns: HashMap::new(),
@@ -704,12 +721,177 @@ impl Page<Scope, Error> for Pages {
 
     fn mount<'a>(&'a self, r: PageRequest<'a, Scope>) -> MountFuture<'a, Scope, Error> {
         Box::pin(async move {
+            if r.operation == "dashboard_setup" {
+                return Ok(Some(Box::new(DashboardSetup::new(self.clone(), &r)?)
+                    as Box<dyn LiveState<Scope, Error>>));
+            }
             Ok(Some(Box::new(Setup {
                 pages: self.clone(),
                 columns: HashMap::new(),
                 details: r.operation == "details",
                 flash: None,
             }) as Box<dyn LiveState<Scope, Error>>))
+        })
+    }
+}
+
+#[derive(Template)]
+#[template(
+    source = r#"<div id="{{ id }}" data-target="{{ id }}">{{ body }}</div>"#,
+    ext = "html"
+)]
+struct DashboardShell<'a> {
+    id: &'a str,
+    body: Html,
+}
+
+struct DashboardSetup {
+    pages: Pages,
+    args: PanelArgs,
+    cache: PanelCache,
+}
+
+impl DashboardSetup {
+    fn new(pages: Pages, request: &PageRequest<'_, Scope>) -> Result<Self> {
+        Ok(Self {
+            pages,
+            args: PanelArgs::from_request(request)?,
+            cache: PanelCache::default(),
+        })
+    }
+}
+
+impl LiveState<Scope, Error> for DashboardSetup {
+    fn update<'a>(&'a mut self, r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
+        Box::pin(async move {
+            if !matches!(r.input, LiveInput::Refresh) {
+                return Err(Error::Invalid);
+            }
+            if let Some(html) = self.cache.fresh(&self.args) {
+                return Ok(LiveBody {
+                    html: html.to_owned(),
+                    ..LiveBody::default()
+                });
+            }
+            let id = self.args.id();
+            let Some(company) = r.scope.current_company() else {
+                let html = render(DashboardShell {
+                    id: &id,
+                    body: Html::EMPTY,
+                })?
+                .to_string();
+                return Ok(LiveBody {
+                    html: self.cache.store(html),
+                    rows: 0,
+                    ..LiveBody::default()
+                });
+            };
+            let result = match self
+                .pages
+                .contracts
+                .read(
+                    r.db,
+                    r.scope,
+                    "finance.reports.setup.get",
+                    &json!({"company_id": company.get()}),
+                )
+                .await
+            {
+                Ok(value) => value,
+                Err(_) => {
+                    let html = render(DashboardShell {
+                        id: &id,
+                        body: Html::EMPTY,
+                    })?
+                    .to_string();
+                    return Ok(LiveBody {
+                        html: self.cache.store(html),
+                        rows: 0,
+                        ..LiveBody::default()
+                    });
+                }
+            };
+            let result = &result["result"];
+            let done = result["required_set_up"].as_u64().unwrap_or(0);
+            let total = result["required_total"].as_u64().unwrap_or(0);
+            if total == 0 || done >= total {
+                let html = render(DashboardShell {
+                    id: &id,
+                    body: Html::EMPTY,
+                })?
+                .to_string();
+                return Ok(LiveBody {
+                    html: self.cache.store(html),
+                    rows: 0,
+                    ..LiveBody::default()
+                });
+            }
+            let areas: Vec<SetupArea> =
+                serde_json::from_value(result["areas"].clone()).unwrap_or_default();
+            let next = areas.iter().find(|area| {
+                !area.optional && !matches!(area.state, SetupState::SetUp | SetupState::NoAccess)
+            });
+            let company_name = {
+                let client = r.db.get().await?;
+                self.pages
+                    .parties
+                    .organisation_name(&**client, r.scope, company)
+                    .await?
+                    .map(|c| c.name)
+            };
+            let description = match company_name {
+                Some(name) => format!("{done} of {total} steps complete in {name}."),
+                None => format!("{done} of {total} steps complete."),
+            };
+            let mut actions = Html::EMPTY;
+            if !self.args.editing {
+                if let Some(area) = next {
+                    let label = match area.id.as_str() {
+                        "book" => "Open the book",
+                        "chart" => "Choose chart of accounts",
+                        "fiscal-years" => "Open fiscal year",
+                        _ => "Continue setup",
+                    };
+                    actions.push(&render(Button {
+                        id: "dashboard-finance-setup-next",
+                        href: &area.path,
+                        variant: ButtonVariant::Primary,
+                        body: Html::text(label),
+                        ..Button::default()
+                    })?);
+                }
+                actions.push(&render(Button {
+                    id: "dashboard-finance-setup-all",
+                    href: "/finance/setup/details",
+                    body: Html::text("View steps"),
+                    ..Button::default()
+                })?);
+            }
+            let card_body = render(SectionHeading {
+                id: "dashboard-finance-setup-heading",
+                title: "Finance setup",
+                description: &description,
+                actions,
+                class: "mb-0",
+                ..SectionHeading::default()
+            })?;
+            let card = render(Card {
+                id: "dashboard-finance-setup-card",
+                role: "region",
+                labelledby: "dashboard-finance-setup-heading",
+                body: card_body,
+                ..Card::default()
+            })?;
+            let html = render(DashboardShell {
+                id: &id,
+                body: card,
+            })?
+            .to_string();
+            Ok(LiveBody {
+                html: self.cache.store(html),
+                rows: 1,
+                ..LiveBody::default()
+            })
         })
     }
 }
