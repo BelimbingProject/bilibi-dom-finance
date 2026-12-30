@@ -22,7 +22,9 @@ use crate::{
     Customer, Document as Record, Payment, Series, TaxCode, ISSUE, MANAGE_DOCUMENTS, POST_PAYMENTS,
 };
 use bilibi_database::{Error, Result};
-use bilibi_finance_ledger::{resolve_panels, MountedPanel, RecordActions, RecordPanel};
+use bilibi_finance_ledger::{
+    resolve_panels, subledger::pages::CreditPanel, MountedPanel, RecordActions, RecordPanel,
+};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{params, CommitStates, CommitStatus, ListColumns, StatusKind};
 use serde_json::{json, Value};
@@ -82,7 +84,7 @@ pub(super) struct Document {
     tax_cols: ListColumns,
     applied_cols: ListColumns,
     write_offs: super::write_offs::Journals,
-    credit_actions: super::credits::Credits,
+    credit_actions: CreditPanel,
     available_panels: Vec<RecordPanel>,
     panels: Vec<MountedPanel>,
 }
@@ -96,7 +98,7 @@ impl Document {
         let available_panels = pages.panels.clone();
         Ok(Self {
             write_offs: super::write_offs::Journals::new()?,
-            credit_actions: super::credits::Credits::new()?,
+            credit_actions: super::credits::panel(&pages)?,
             pages,
             id: params::positive_id(path.get("id").map(String::as_str)).unwrap_or(0),
             balance_input: super::credits::balance_query(query)?,
@@ -289,7 +291,7 @@ impl Document {
         let historical = self.balance_pins.is_object();
         if historical {
             self.write_offs = super::write_offs::Journals::new()?;
-            self.credit_actions = super::credits::Credits::new()?;
+            self.credit_actions = super::credits::panel(&self.pages)?;
             self.can_manage = false;
             self.can_issue = false;
         } else {
@@ -310,9 +312,7 @@ impl Document {
             self.panels = resolve_panels(db, scope, &self.available_panels, &fields).await?;
         }
         if !historical {
-            self.credit_actions
-                .load(db, &self.pages, scope, d.id, &d.kind)
-                .await?;
+            self.credit_actions.load(db, scope, d.id, &d.kind).await?;
         }
         let customer_id = d.customer_id;
         let series_id = d.series_id;
@@ -606,8 +606,13 @@ impl Document {
         match event {
             "ask_credit_apply" | "ask_credit_refund" | "ask_credit_reverse" | "cancel_credit"
             | "change_credit" | "preview_credit" | "commit_credit" | "credit_grid" => {
+                let today = if CreditPanel::opens(v) {
+                    self.pages.today(db, scope).await
+                } else {
+                    String::new()
+                };
                 self.credit_actions
-                    .event(db, &self.pages, scope, credential, v, self.id)
+                    .event(db, scope, credential, v, self.id, today)
                     .await?;
             }
 

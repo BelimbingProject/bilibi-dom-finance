@@ -374,7 +374,7 @@ impl Documents {
         self.can_open = self.pages.allowed(db, scope, VIEW).await?;
         if std::mem::take(&mut self.open_opening) && self.can_open {
             self.create = None;
-            self.opening = Some(Opening::new(self.pages.clone())?);
+            self.opening = Some(Opening::new(self.pages.contracts.clone())?);
         }
         Ok(())
     }
@@ -838,7 +838,7 @@ impl LiveState<Scope, Error> for Documents {
                 match value["type"].as_str().unwrap_or("") {
                     "open_opening" if self.can_open => {
                         self.create = None;
-                        self.opening = Some(Opening::new(self.pages.clone())?);
+                        self.opening = Some(Opening::new(self.pages.contracts.clone())?);
                     }
                     "close_opening" => self.opening = None,
                     "preview_opening"
