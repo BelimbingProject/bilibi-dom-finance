@@ -472,6 +472,16 @@ impl Figures {
         value.display(self.units)
     }
 
+    /// The amount with its currency code beside it. The book currency stays
+    /// too: a page is not assumed to be in one currency.
+    pub(super) fn beside(&self, amount: &str) -> String {
+        if self.currency.is_empty() {
+            amount.to_owned()
+        } else {
+            format!("{amount} {}", self.currency)
+        }
+    }
+
     pub(super) fn optional(&self, value: Option<Money>) -> String {
         value.map_or_else(|| "—".into(), |m| self.money(m))
     }

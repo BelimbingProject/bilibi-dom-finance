@@ -519,7 +519,7 @@ pub(super) fn dual_money_cell(
     book_figures: &Figures,
 ) -> Result<Html> {
     if !is_foreign_code(txn_currency, &book_figures.currency) {
-        return f::tabular(&book_figures.money(txn));
+        return f::tabular(&book_figures.beside(&book_figures.money(txn)));
     }
     let txn_fig = Figures::for_currency(txn_currency, txn_units);
     let primary = format!("{} {txn_currency}", txn_fig.money(txn));
@@ -547,7 +547,7 @@ pub(super) fn dual_decimal_cell(
     book_figures: &Figures,
 ) -> Result<Html> {
     if !is_foreign_code(txn_currency, &book_figures.currency) {
-        return f::tabular(&book_figures.decimal(txn));
+        return f::tabular(&book_figures.beside(&book_figures.decimal(txn)));
     }
     let txn_fig = Figures::for_currency(txn_currency, txn_units);
     let primary = format!("{} {txn_currency}", txn_fig.decimal(txn));

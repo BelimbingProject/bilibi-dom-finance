@@ -647,7 +647,10 @@ impl Lines {
                     field("tariff_code", "Tariff code", &row.tariff).attr("maxlength", "32"),
                 )?,
                 dimensions,
-                amount: part.map_or_else(|| "—".into(), |part| figures.decimal(part.amount)),
+                amount: part.map_or_else(
+                    || "—".into(),
+                    |part| figures.beside(&figures.decimal(part.amount)),
+                ),
                 remove: render(IconButton {
                     title: "Remove line",
                     context: IconContext::Inline,
@@ -730,7 +733,7 @@ impl Lines {
                         || "Tax".to_owned(),
                         |t| format!("{} {}%", t.code, f::decimal(t.rate)),
                     );
-                    (name, figures.decimal(*total))
+                    (name, figures.beside(&figures.decimal(*total)))
                 })
                 .collect();
             let total = subtotal + tax_totals.iter().map(|(_, total)| *total).sum::<Decimal>();
@@ -745,17 +748,13 @@ impl Lines {
                 .and_then(|rate| {
                     let units = book_figures.units()?;
                     let converted = Money::convert(total, rate, units).ok()?;
-                    Some((
-                        book_figures.currency.as_str(),
-                        book_figures.money(converted),
-                    ))
+                    Some(book_figures.beside(&book_figures.money(converted)))
                 });
             body.push(&render(Totals {
-                subtotal: figures.decimal(subtotal),
+                subtotal: figures.beside(&figures.decimal(subtotal)),
                 tax,
                 label: if complete { "Total" } else { "Total so far" },
-                currency: &figures.currency,
-                total: figures.decimal(total),
+                total: figures.beside(&figures.decimal(total)),
                 book_total,
             })?);
         }
@@ -860,14 +859,13 @@ struct Controls<'a> {
 
 #[derive(Template)]
 #[template(
-    source = r#"<dl id="receivables-lines-totals" class="mt-3 ml-auto w-64 max-w-full text-sm"><div class="flex justify-between gap-2 py-1"><dt class="text-ink-muted">Subtotal</dt><dd id="receivables-lines-subtotal" class="tabular-nums">{{ subtotal }}</dd></div>{% for (name, amount) in tax %}<div class="flex justify-between gap-2 py-1"><dt class="text-ink-muted">{{ name }}</dt><dd class="tabular-nums">{{ amount }}</dd></div>{% endfor %}<div class="flex justify-between gap-2 border-t border-line py-1 font-semibold"><dt>{{ label }}{% if !currency.is_empty() %} ({{ currency }}){% endif %}</dt><dd id="receivables-lines-total" class="tabular-nums">{{ total }}</dd></div>{% if let Some((book_currency, book_amount)) = book_total %}<div class="flex justify-between gap-2 py-1 text-xs text-ink-muted"><dt>Book total ({{ book_currency }})</dt><dd id="receivables-lines-book-total" class="tabular-nums">{{ book_amount }}</dd></div>{% endif %}</dl>"#,
+    source = r#"<dl id="receivables-lines-totals" class="mt-3 ml-auto w-64 max-w-full text-sm"><div class="flex justify-between gap-2 py-1"><dt class="text-ink-muted">Subtotal</dt><dd id="receivables-lines-subtotal" class="tabular-nums">{{ subtotal }}</dd></div>{% for (name, amount) in tax %}<div class="flex justify-between gap-2 py-1"><dt class="text-ink-muted">{{ name }}</dt><dd class="tabular-nums">{{ amount }}</dd></div>{% endfor %}<div class="flex justify-between gap-2 border-t border-line py-1 font-semibold"><dt>{{ label }}</dt><dd id="receivables-lines-total" class="tabular-nums">{{ total }}</dd></div>{% if let Some(book_amount) = book_total %}<div class="flex justify-between gap-2 py-1 text-xs text-ink-muted"><dt>Book total</dt><dd id="receivables-lines-book-total" class="tabular-nums">{{ book_amount }}</dd></div>{% endif %}</dl>"#,
     ext = "html"
 )]
-struct Totals<'a> {
+struct Totals {
     subtotal: String,
     tax: Vec<(String, String)>,
     label: &'static str,
-    currency: &'a str,
     total: String,
-    book_total: Option<(&'a str, String)>,
+    book_total: Option<String>,
 }

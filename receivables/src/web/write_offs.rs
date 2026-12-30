@@ -311,7 +311,7 @@ impl Journals {
                     Some(journal.functional_amount),
                     figures,
                 ),
-                None => figures.money(journal.amount),
+                None => figures.beside(&figures.money(journal.amount)),
             };
             body.push(&render(Facts {
                 id: "write-off-review-details",

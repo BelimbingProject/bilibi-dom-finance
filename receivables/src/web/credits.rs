@@ -233,8 +233,10 @@ impl Credits {
                                     ),
                                     Err(_) => format!("{txn_text} {doc_currency}"),
                                 }
-                            } else {
+                            } else if doc_currency.is_empty() {
                                 txn_text
+                            } else {
+                                format!("{txn_text} {doc_currency}")
                             }
                         }),
                     )

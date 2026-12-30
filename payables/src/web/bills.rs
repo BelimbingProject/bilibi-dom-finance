@@ -22,6 +22,14 @@ use std::{
 };
 
 const SIZES: [u64; 3] = [25, 50, 100];
+
+fn clear_list_filters(list: &mut ListState) {
+    list.search.clear();
+    for value in list.filters.values_mut() {
+        value.clear();
+    }
+    list.page = 1;
+}
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
         sortable: BTreeMap::from([
@@ -475,11 +483,7 @@ impl Bills {
             table.framed = false;
             table.zoom = self.columns.zoom;
             table.suggestions = self.columns.flex_suggestions();
-            table.empty = Some(TableEmpty::Content(Html::text(if self.can_create {
-                "No documents match the current filters. Record a bill to start."
-            } else {
-                "No documents match the current filters."
-            })));
+            table.empty = Some(TableEmpty::Content(self.empty_list()?));
             content.push(&render(table)?);
         }
         if let Some(opening) = &mut self.opening {
@@ -507,6 +511,47 @@ struct View {
 }
 
 impl Bills {
+    /// An empty list invites a first bill only when nothing is filtered.
+    /// Overdue with no rows says so and offers a way back to every bill.
+    fn empty_list(&self) -> Result<Html> {
+        let overdue_only = self.list.search.trim().is_empty()
+            && self.list.filters.get("status").map(String::as_str) == Some("overdue")
+            && self
+                .list
+                .filters
+                .iter()
+                .all(|(key, value)| key == "status" || value.is_empty());
+        let (title, reason) = if !self.list.has_filters() {
+            (
+                "No bills yet",
+                "A new bill stays a draft until you post it.",
+            )
+        } else if overdue_only {
+            ("No overdue bills", "Clear the filter to see every bill.")
+        } else {
+            ("No bills match", "Change the filters to see more bills.")
+        };
+        let mut empty = EmptyState::missing(title, reason);
+        empty.id = "payables-bills-empty".into();
+        if !self.list.has_filters() && self.can_create {
+            empty.action = render(CreateButton {
+                noun: "Bill",
+                event: "show_record",
+                id: "payables-bills-empty-add",
+                ..CreateButton::default()
+            })?;
+        } else if self.list.has_filters() {
+            empty.action = render(Button {
+                id: "payables-bills-clear-filters",
+                button_type: "button",
+                event: "clear_filters",
+                body: Html::text("Clear filters"),
+                ..Button::default()
+            })?;
+        }
+        render(empty)
+    }
+
     /// Awaiting payment, overdue and what is not posted yet above the list.
     /// Each opens the list narrowed to it. Nothing while there are no bills.
     fn strips(&self) -> Result<Html> {
@@ -787,6 +832,10 @@ impl LiveState<Scope, Error> for Bills {
                             &params::form_values_checked(v, "filters", params::FIELD_LIMIT)
                                 .map_err(bilibi_database::Error::refused)?,
                         );
+                        true
+                    }
+                    Some("clear_filters") => {
+                        clear_list_filters(&mut self.list);
                         true
                     }
                     Some("page") => {

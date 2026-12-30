@@ -232,6 +232,53 @@ impl Documents {
         })
     }
 
+    /// An empty list invites a first invoice only when nothing is filtered.
+    /// Overdue with no rows says so and offers a way back to every invoice.
+    fn empty_list(&self) -> Result<Html> {
+        let overdue_only = self.list.search.trim().is_empty()
+            && self.list.filters.get("status").map(String::as_str) == Some("overdue")
+            && self
+                .list
+                .filters
+                .iter()
+                .all(|(key, value)| key == "status" || value.is_empty());
+        let (title, reason) = if !self.list.has_filters() {
+            (
+                "No invoices yet",
+                "A new invoice stays a draft until you issue it.",
+            )
+        } else if overdue_only {
+            (
+                "No overdue invoices",
+                "Clear the filter to see every invoice and credit note.",
+            )
+        } else {
+            (
+                "No invoices match",
+                "Change the filters to see more invoices and credit notes.",
+            )
+        };
+        let mut empty = EmptyState::missing(title, reason);
+        empty.id = "receivables-invoices-empty".into();
+        if !self.list.has_filters() && self.can_add {
+            empty.action = render(CreateButton {
+                noun: "Invoice",
+                id: "receivables-invoices-empty-add",
+                event: "show_create_invoice",
+                ..CreateButton::default()
+            })?;
+        } else if self.list.has_filters() {
+            empty.action = render(Button {
+                id: "receivables-invoices-clear-filters",
+                button_type: "button",
+                event: "clear_filters",
+                body: Html::text("Clear filters"),
+                ..Button::default()
+            })?;
+        }
+        render(empty)
+    }
+
     pub(super) async fn first(
         &mut self,
         db: &mut bilibi_database::Db,
@@ -576,28 +623,7 @@ impl Documents {
         table.framed = false;
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
-        let unfiltered =
-            self.list.search.is_empty() && self.list.filters.values().all(String::is_empty);
-        let mut empty = if unfiltered {
-            EmptyState::missing(
-                "No invoices yet",
-                "A new invoice stays a draft until you issue it.",
-            )
-        } else {
-            EmptyState::missing(
-                "No invoices match",
-                "Change the filters to see more invoices and credit notes.",
-            )
-        };
-        if unfiltered && self.can_add {
-            empty.action = render(CreateButton {
-                noun: "Invoice",
-                id: "receivables-invoices-empty-add",
-                event: "show_create_invoice",
-                ..CreateButton::default()
-            })?;
-        }
-        table.empty = Some(TableEmpty::Content(render(empty)?));
+        table.empty = Some(TableEmpty::Content(self.empty_list()?));
         content.push(&render(table)?);
         let mut body = render(Header {
             title: Html::text("Invoices"),
@@ -696,6 +722,14 @@ impl Documents {
                     &params::form_values_checked(v, "filters", params::FIELD_LIMIT)
                         .map_err(bilibi_database::Error::refused)?,
                 );
+                self.load_page(db, scope).await?;
+            }
+            "clear_filters" => {
+                self.list.search.clear();
+                for value in self.list.filters.values_mut() {
+                    value.clear();
+                }
+                self.list.page = 1;
                 self.load_page(db, scope).await?;
             }
             "page" => {

@@ -171,7 +171,6 @@ impl Document {
             return Ok(None);
         }
         let doc_figures = f::Figures::for_currency(&d.currency_code, d.currency_minor_units);
-        let is_foreign = fx::is_foreign_code(&d.currency_code, &self.figures.currency);
         let mut applied = Vec::new();
         for p in &self.receipts {
             let allocated = p
@@ -186,19 +185,14 @@ impl Document {
                 .filter(|a| a.document_id == d.id)
                 .map(|a| a.discount_amount.amount())
                 .sum::<rust_decimal::Decimal>();
-            let currency_suffix = if is_foreign {
-                format!(" {}", d.currency_code)
-            } else {
-                String::new()
-            };
+            let allocated_text = doc_figures.beside(&doc_figures.decimal(allocated));
             let shown_amount = if discount > rust_decimal::Decimal::ZERO {
                 format!(
-                    "{}{currency_suffix} ({}{currency_suffix} discount)",
-                    doc_figures.decimal(allocated),
-                    doc_figures.decimal(discount)
+                    "{allocated_text} ({} discount)",
+                    doc_figures.beside(&doc_figures.decimal(discount))
                 )
             } else {
-                format!("{}{currency_suffix}", doc_figures.decimal(allocated))
+                allocated_text
             };
             let mut row = FlexRow::new(format!("p{}", p.id));
             row.dom_id = Some(format!("receivables-invoice-receipt-{}", p.id));

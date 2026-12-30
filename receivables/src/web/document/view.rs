@@ -13,8 +13,7 @@ use super::{
 use bilibi_database::Result;
 use bilibi_datetime::DisplayContext;
 use bilibi_finance_ledger::{
-    bottom_panels, header_panels, DocumentLayout, DocumentTotals, Money, RecordAction,
-    RecordActions,
+    bottom_panels, header_panels, DocumentLayout, DocumentTotals, RecordAction, RecordActions,
 };
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -651,7 +650,7 @@ impl Document {
                     None => format!("{} {}", doc_figures.decimal(value), d.currency_code),
                 }
             } else {
-                doc_figures.decimal(value)
+                doc_figures.beside(&doc_figures.decimal(value))
             };
             items.push(f::fact("Original total", &orig_text));
         }
@@ -681,7 +680,7 @@ impl Document {
                     .slot("quantity", f::tabular(&f::quantity(l.quantity))?)
                     .slot(
                         "unit_price",
-                        f::tabular(&Money::display_decimal(l.unit_price, doc_figures.units()))?,
+                        f::tabular(&doc_figures.beside(&doc_figures.decimal(l.unit_price)))?,
                     )
                     .slot("account", account_html(&self.accounts, l.account_id)?)
                     .cell(
@@ -694,8 +693,14 @@ impl Document {
                             _ => "—".into(),
                         }),
                     )
-                    .slot("tax_amount", f::tabular(&doc_figures.money(l.tax_amount))?)
-                    .slot("amount", f::tabular(&doc_figures.money(l.amount))?),
+                    .slot(
+                        "tax_amount",
+                        f::tabular(&doc_figures.beside(&doc_figures.money(l.tax_amount)))?,
+                    )
+                    .slot(
+                        "amount",
+                        f::tabular(&doc_figures.beside(&doc_figures.money(l.amount)))?,
+                    ),
             );
         }
         let mut tax_rows = Vec::new();
@@ -771,21 +776,17 @@ impl Document {
             b.push(&tax);
         }
         let mut totals_rows = vec![
-            ("Subtotal", doc_figures.money(d.subtotal)),
-            ("Tax", doc_figures.money(d.tax_total)),
             (
-                "Total",
-                format!("{} {}", doc_figures.money(d.total), d.currency_code),
+                "Subtotal",
+                doc_figures.beside(&doc_figures.money(d.subtotal)),
             ),
+            ("Tax", doc_figures.beside(&doc_figures.money(d.tax_total))),
+            ("Total", doc_figures.beside(&doc_figures.money(d.total))),
         ];
         if is_foreign && d.exchange_rate.is_some() {
             totals_rows.push((
                 "Book total",
-                format!(
-                    "{} {}",
-                    self.figures.money(d.functional_total),
-                    self.figures.currency
-                ),
+                self.figures.beside(&self.figures.money(d.functional_total)),
             ));
         }
         b.push(&DocumentTotals::render(
