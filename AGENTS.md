@@ -87,9 +87,12 @@ they govern this code and are not copied here.
   amounts, and says what to type when it still fails.
 - Prove behaviour with `fixtures/walkthrough` on a disposable database
   (`cargo run -p bilibi-finance-walkthrough-fixture`), extending its chart and
-  scenarios, not with unit tests or mocks: the gate is
-  `scripts/domain-ci.sh` mounted, and the running proof is the facade's own
-  answers. A fixture binary that composes the modules itself boots through
+  scenarios, not with mocks: the gate is `scripts/domain-ci.sh` mounted, and
+  the running proof is the facade's own answers. The one kind of unit test is a
+  small `#[test]` of a pure money or permission rule in the rule's own file
+  (Bilibi `docs/domain-ci/README.md#small-tests`; `receivables/src/fx.rs`):
+  when such a rule sits inside a database function, move it into a pure one
+  beside it rather than copying it into a test. A fixture binary that composes the modules itself boots through
   `bilibi_finance_walkthrough_fixture::services` (or `bilibi_web::App::new`).
   These supply the host services for composition and posting notifications.
   Pass the unit from `Pool::open()` to fixture calls (ADR 37).

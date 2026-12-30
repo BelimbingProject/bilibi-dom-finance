@@ -825,3 +825,121 @@ pub(crate) fn build_revenue_tax_lines(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cents() -> MinorUnits {
+        MinorUnits::new(2).unwrap()
+    }
+
+    fn money(text: &str) -> Money {
+        Money::parse(text, cents()).unwrap()
+    }
+
+    fn amount(text: &str) -> Decimal {
+        text.parse().unwrap()
+    }
+
+    #[test]
+    fn a_gain_and_a_loss_go_to_their_own_accounts() {
+        let account = |id, account_type| Account {
+            id,
+            code: id.to_string(),
+            name: String::new(),
+            account_type,
+            parent_id: None,
+            is_group: false,
+            active: true,
+            retained_earnings: false,
+        };
+        let chart = [
+            account(1, AccountType::Income),
+            account(2, AccountType::Expense),
+        ];
+        let setup = serde_json::json!({
+            "realized_fx_gain_account_id": 1,
+            "realized_fx_loss_account_id": 2,
+        });
+        let posted =
+            |difference| resolve_fx_posting_account(&setup, &chart, amount(difference), cents());
+        assert_eq!(posted("0.03").unwrap(), Some((1, money("0.03"), true)));
+        assert_eq!(posted("-0.03").unwrap(), Some((2, money("0.03"), false)));
+        assert_eq!(posted("0.00").unwrap(), None);
+        let unset = serde_json::json!({});
+        assert!(resolve_fx_posting_account(&unset, &chart, amount("1"), cents()).is_err());
+    }
+
+    #[test]
+    fn part_payments_clear_a_foreign_invoice_to_exactly_nothing() {
+        // USD 100.00 issued at 4.725 is carried at 472.50.
+        let rate = amount("4.725");
+        let (mut owed, mut carried) = (amount("100.00"), amount("472.50"));
+        for paid in ["33.33", "33.33", "33.34"] {
+            let paid = money(paid);
+            let cleared =
+                cleared_functional_amount(paid, owed, carried, rate, cents(), "amount").unwrap();
+            let lines =
+                ar_control_lines(1, true, "USD", "MYR", rate, paid, cleared, cents()).unwrap();
+            let credits: Money = lines.iter().map(|line| line.credit).sum();
+            let debits: Money = lines.iter().map(|line| line.debit).sum();
+            assert_eq!(credits - debits, cleared);
+            owed -= paid.amount();
+            carried -= cleared.amount();
+        }
+        assert_eq!((owed, carried), (Decimal::ZERO, Decimal::ZERO));
+    }
+
+    #[test]
+    fn a_part_payment_leaves_something_owed_in_the_book_currency() {
+        let cleared = |owed, carried| {
+            let paid = money("0.99");
+            cleared_functional_amount(paid, amount(owed), amount(carried), Decimal::ONE, cents(), "")
+        };
+        assert_eq!(cleared("1.00", "0.99").unwrap(), money("0.98"));
+        assert!(cleared("1.00", "0.01").is_err());
+    }
+
+    #[test]
+    fn a_converted_invoice_adds_up_to_its_converted_total() {
+        // Converting 10.01 and 0.60 one by one gives 50.14, not the total's 50.13.
+        let (subtotal, tax, total) = convert_document_totals(
+            money("10.01"),
+            money("10.61"),
+            money("2.84"),
+            amount("4.725"),
+            cents(),
+        )
+        .unwrap();
+        assert_eq!((tax, total), (money("2.84"), money("50.13")));
+        assert_eq!(subtotal + tax, total);
+    }
+
+    #[test]
+    fn rounding_leftovers_are_shared_without_taking_a_part_below_its_floor() {
+        let parts = |current: [&str; 3], exact: [&str; 3], target| {
+            let mut current = current.map(amount);
+            distribute_rounding_residual(
+                &mut current,
+                &exact.map(amount),
+                amount(target),
+                Decimal::ZERO,
+                cents(),
+                "discount_amount",
+                "too small",
+            )
+            .map(|()| current.to_vec())
+        };
+        let thirds = ["0.333", "0.333", "0.333"];
+        assert_eq!(
+            parts(["0.33", "0.33", "0.33"], thirds, "1.00").unwrap(),
+            ["0.34", "0.33", "0.33"].map(amount)
+        );
+        assert_eq!(
+            parts(["0.00", "0.01", "0.01"], ["0", "0.006", "0.006"], "0.01").unwrap(),
+            ["0.00", "0.01", "0.00"].map(amount)
+        );
+        assert!(parts(["0", "0", "0"], thirds, "-0.01").is_err());
+    }
+}

@@ -297,23 +297,7 @@ async fn validate_values(
         let number = index + 1;
         let before = errors.len();
         let (debit, credit) = (line.debit, line.credit);
-        for (field, amount) in [("debit", debit), ("credit", credit)] {
-            if amount.amount().is_sign_negative() && !amount.is_zero() {
-                errors.push(
-                    FieldError::new(field, "must be greater than or equal to 0").on_line(number),
-                );
-            } else if Money::new(amount.amount(), units).is_err() {
-                errors.push(
-                    FieldError::new(field, format!("has more than {units} decimal places"))
-                        .on_line(number),
-                );
-            }
-        }
-        if debit.is_positive() == credit.is_positive() {
-            errors.push(
-                FieldError::new("debit", "a line has either a debit or a credit").on_line(number),
-            );
-        }
+        check_sides(debit, credit, units, number, &mut errors);
         let currency_fields =
             line_currency::validate_line(client, scope, book, line, number, policy, &mut errors)
                 .await?;
@@ -348,18 +332,8 @@ async fn validate_values(
             dimensions: line.dimensions.clone(),
         });
     }
-    if lines.len() < 2 {
-        errors.push(FieldError::new("lines", "needs at least two lines"));
-    } else if !line_errors {
-        let debits: Money = lines.iter().map(|line| line.debit).sum();
-        let credits: Money = lines.iter().map(|line| line.credit).sum();
-        if debits != credits {
-            errors.push(FieldError::new(
-                "lines",
-                "debits and credits do not balance",
-            ));
-        }
-    }
+    let sides: Vec<(Money, Money)> = lines.iter().map(|l| (l.debit, l.credit)).collect();
+    check_balance(&sides, line_errors, &mut errors);
 
     // Every line names an account of this company, never an account group; a
     // new posting also needs it active, except the accounts the settlement
@@ -451,6 +425,50 @@ async fn validate_values(
     } else {
         Err(errors)
     })
+}
+
+/// Each line has one positive side, no finer than the book's minor units.
+fn check_sides(
+    debit: Money,
+    credit: Money,
+    units: MinorUnits,
+    number: usize,
+    errors: &mut Vec<FieldError>,
+) {
+    for (field, amount) in [("debit", debit), ("credit", credit)] {
+        if amount.amount().is_sign_negative() && !amount.is_zero() {
+            errors.push(
+                FieldError::new(field, "must be greater than or equal to 0").on_line(number),
+            );
+        } else if Money::new(amount.amount(), units).is_err() {
+            errors.push(
+                FieldError::new(field, format!("has more than {units} decimal places"))
+                    .on_line(number),
+            );
+        }
+    }
+    if debit.is_positive() == credit.is_positive() {
+        errors.push(
+            FieldError::new("debit", "a line has either a debit or a credit").on_line(number),
+        );
+    }
+}
+
+/// An entry has two lines or more whose debits equal their credits. The totals
+/// wait while a line is itself refused.
+fn check_balance(sides: &[(Money, Money)], line_errors: bool, errors: &mut Vec<FieldError>) {
+    if sides.len() < 2 {
+        errors.push(FieldError::new("lines", "needs at least two lines"));
+    } else if !line_errors {
+        let debits: Money = sides.iter().map(|side| side.0).sum();
+        let credits: Money = sides.iter().map(|side| side.1).sum();
+        if debits != credits {
+            errors.push(FieldError::new(
+                "lines",
+                "debits and credits do not balance",
+            ));
+        }
+    }
 }
 
 /// A row written by [`insert`], for the audit capture.
@@ -840,3 +858,47 @@ pub(crate) fn to_json(entry: &Entry) -> Value {
 }
 
 mod settlements;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn amount(text: &str) -> Money {
+        Money::new(text.parse().unwrap(), MinorUnits(4)).unwrap()
+    }
+
+    fn refused(sides: &[(Money, Money)]) -> Vec<String> {
+        let mut errors = Vec::new();
+        check_balance(sides, false, &mut errors);
+        errors.into_iter().map(|error| error.message).collect()
+    }
+
+    #[test]
+    fn an_entry_balances_to_the_smallest_unit() {
+        let debit = |text| (amount(text), Money::ZERO);
+        let credit = |text| (Money::ZERO, amount(text));
+        assert!(refused(&[debit("0.10"), debit("0.20"), credit("0.30")]).is_empty());
+        assert_eq!(
+            refused(&[debit("100.00"), credit("99.99")]),
+            ["debits and credits do not balance"]
+        );
+        assert_eq!(refused(&[debit("1")]), ["needs at least two lines"]);
+    }
+
+    #[test]
+    fn a_line_has_one_positive_side_in_the_books_places() {
+        for (debit, credit, fine) in [
+            ("1.25", "0", true),
+            ("0", "1.25", true),
+            ("1.25", "1.25", false),
+            ("0", "0", false),
+            ("-1.25", "0", false),
+            ("1.255", "0", false),
+        ] {
+            let mut errors = Vec::new();
+            let cents = MinorUnits(2);
+            check_sides(amount(debit), amount(credit), cents, 1, &mut errors);
+            assert_eq!(errors.is_empty(), fine, "{debit} and {credit}");
+        }
+    }
+}

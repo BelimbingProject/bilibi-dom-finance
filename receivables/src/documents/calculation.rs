@@ -322,3 +322,82 @@ fn add(left: Money, right: Money, units: MinorUnits) -> Result<Money> {
     )
     .map_err(|e| invalid("total", e.to_string()))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cents() -> MinorUnits {
+        MinorUnits::new(2).unwrap()
+    }
+
+    fn money(text: &str) -> Money {
+        Money::parse(text, cents()).unwrap()
+    }
+
+    /// Lines taxed under one code at `rate` percent, on income account 1.
+    fn invoice(rate: &str, inclusive: bool, prices: &[&str]) -> Calculation {
+        let chart = [Account {
+            id: 1,
+            code: "4000".into(),
+            name: "Sales".into(),
+            account_type: AccountType::Income,
+            parent_id: None,
+            is_group: false,
+            active: true,
+            retained_earnings: false,
+        }];
+        let codes = [json!({
+            "id": 5, "code": "SR", "rate": rate, "account_id": 2, "active": true,
+        })];
+        let lines: Vec<Value> = prices
+            .iter()
+            .map(|price| {
+                json!({
+                    "description": "Work",
+                    "quantity": "1",
+                    "unit_price": price,
+                    "price_includes_tax": inclusive,
+                    "tax_code_id": 5,
+                })
+            })
+            .collect();
+        let setup = json!({ "income_account_id": 1 });
+        calculate(&json!(lines), &setup, &chart, &codes, cents(), None, None).unwrap()
+    }
+
+    #[test]
+    fn tax_is_rounded_on_each_line_then_added_up() {
+        // 5% of 0.50 is 0.025: 0.03 a line, not 0.05 on the 1.00.
+        let (_, taxes, subtotal, tax, total) = invoice("5", false, &["0.50", "0.50"]);
+        assert_eq!(
+            (subtotal, tax, total),
+            (money("1.00"), money("0.06"), money("1.06"))
+        );
+        assert_eq!(stored_money(&taxes[0]["tax_amount"], cents()).unwrap(), tax);
+    }
+
+    #[test]
+    fn a_tax_inclusive_price_stays_the_price_the_customer_pays() {
+        let (_, _, subtotal, tax, total) = invoice("8", true, &["24.50"]);
+        assert_eq!(
+            (subtotal, tax, total),
+            (money("22.69"), money("1.81"), money("24.50"))
+        );
+    }
+
+    #[test]
+    fn foreign_tax_converts_code_by_code_and_the_total_is_their_sum() {
+        let row = || json!({ "taxable_amount": "10.00", "tax_amount": "0.50" });
+        let mut taxes = [row(), row()];
+        let rate = Some(Decimal::new(4725, 3));
+        let total =
+            apply_functional_taxes(&mut taxes, "USD", "MYR", rate, cents(), cents()).unwrap();
+        // 0.50 at 4.725 is 2.3625, so 2.36 for each code.
+        assert_eq!(total, money("4.72"));
+        assert_eq!(
+            stored_money(&taxes[1]["functional_taxable_amount"], cents()).unwrap(),
+            money("47.25")
+        );
+    }
+}
