@@ -405,3 +405,108 @@ impl WriteHandler for AmendReturn {
         })
     }
 }
+
+pub(super) struct RecordFiling;
+impl WriteHandler for RecordFiling {
+    fn owner(&self) -> &'static str {
+        MODULE
+    }
+    fn preview<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let service = owner()?;
+            let company = company(scope, input).map_err(failure)?;
+            let return_id = id(input, "return_id").map_err(failure)?;
+            let tx_sql = sql(client)?;
+            authorize(tx_sql, scope, company, FINALISE_RETURNS)
+                .await
+                .map_err(failure)?;
+            require_writable(tx_sql, scope, company, false)
+                .await
+                .map_err(|e| failure(write_refusal(e)))?;
+            let can_read = can_read_view(tx_sql, scope, company).await?;
+            let given = parse_filing_input(input).map_err(failure)?;
+            let (filed, filing) = service
+                .prepare_record_filing_on(tx_sql, scope, company, return_id, &given, can_read)
+                .await
+                .map_err(failure)?;
+            let review = json!({
+                "company_id": company,
+                "return_id": return_id,
+                "return_number": filed.return_number,
+                "version": filed.version,
+                "tax_type": filed.tax_type,
+                "period_start": filed.period_start.to_string(),
+                "period_end": filed.period_end.to_string(),
+                "filed_as": filing.filed_as,
+                "filed_on": filing.filed_on.to_string(),
+                "acknowledgement": filing.acknowledgement,
+            });
+            fence(client, "finance.sst.filing.record", input, &review, false).await?;
+            let review = if can_read {
+                review
+            } else {
+                json!({
+                    "company_id": company,
+                    "return_id": return_id,
+                })
+            };
+            Ok(review.into())
+        })
+    }
+    fn commit<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let service = owner()?;
+            let company = company(scope, input).map_err(failure)?;
+            let return_id = id(input, "return_id").map_err(failure)?;
+            authorize(tx.sql(), scope, company, FINALISE_RETURNS)
+                .await
+                .map_err(failure)?;
+            require_writable(tx.sql(), scope, company, true)
+                .await
+                .map_err(|e| failure(write_refusal(e)))?;
+            let can_read = can_read_view(tx.sql(), scope, company).await?;
+            let given = parse_filing_input(input).map_err(failure)?;
+            let (filed, filing) = service
+                .prepare_record_filing_on(tx.sql(), scope, company, return_id, &given, can_read)
+                .await
+                .map_err(failure)?;
+            let review = json!({
+                "company_id": company,
+                "return_id": return_id,
+                "return_number": filed.return_number,
+                "version": filed.version,
+                "tax_type": filed.tax_type,
+                "period_start": filed.period_start.to_string(),
+                "period_end": filed.period_end.to_string(),
+                "filed_as": filing.filed_as,
+                "filed_on": filing.filed_on.to_string(),
+                "acknowledgement": filing.acknowledgement,
+            });
+            fence(tx.sql(), "finance.sst.filing.record", input, &review, true).await?;
+            let recorded = service
+                .record_filing_on(tx, scope, company, return_id, filing)
+                .await
+                .map_err(failure)?;
+            let record = if can_read {
+                filing_view(&recorded)
+            } else {
+                json!({ "id": recorded.id })
+            };
+            Ok(json!({
+                "record": record,
+                "path": can_read.then(|| format!("/finance/sst/returns/{return_id}")),
+            })
+            .into())
+        })
+    }
+}

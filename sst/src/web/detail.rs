@@ -6,11 +6,11 @@
 //! return reads its figures now and follows the ledger's postings; a
 //! finalised one shows the figures it was finalised with, which never change,
 //! and what documents posted since would change; an amendment shows what it
-//! changes. Every write is a facade call that re-asks its capability, and the
+//! changes. A finalised return also records its filing (`filing.rs`). Every write is a facade call that re-asks its capability, and the
 //! dialog holds the adjustment it withdraws, never a value the browser sends.
 use super::{
-    blockers, clear_flash, columns, company, denied, dialog_actions, flash, format as f, mapping,
-    render, table, written_message, Pages, Written, INDEX,
+    blockers, clear_flash, columns, company, denied, dialog_actions, filing, flash, format as f,
+    mapping, render, table, written_message, Pages, Written, INDEX,
 };
 use crate::{
     BoxKind, ReturnReport, ReturnStatus, Sst, SstError, TaxType, AMEND_RETURNS, FINALISE_RETURNS,
@@ -104,6 +104,7 @@ pub(super) struct Return {
     /// The "+ Adjustment" dialog is open, with a refusal that has no field.
     adding: bool,
     adjustment_alert: Option<String>,
+    filings: filing::Filings,
     flash: Option<(StatusKind, String)>,
     redirect: Option<(String, String)>,
     posted_since: ListColumns,
@@ -157,6 +158,7 @@ impl Return {
             adjustment_errors: vec![],
             adding: false,
             adjustment_alert: None,
+            filings: filing::Filings::new()?,
             flash: None,
             redirect: None,
             posted_since: columns(
@@ -274,6 +276,9 @@ impl Return {
                 }
                 self.adjustments
                     .load(&report.adjustments, |a| a.id.to_string());
+                self.filings
+                    .columns
+                    .load(&report.filings, |f| f.id.to_string());
                 self.report = Some(report);
                 self.refusal = None;
             }
@@ -377,20 +382,23 @@ impl Return {
             local,
             None,
         )?;
-        let people = self
-            .pages
-            .people(
-                db,
-                scope,
-                report
-                    .adjustments
-                    .iter()
-                    .flat_map(|a| [Some(a.recorded_by_user_id), a.recorded_by_impersonator_id])
-                    .chain(r.events.iter().flat_map(|e| {
-                        [Some(e.recorded_by_user_id), e.recorded_by_impersonator_id]
-                    })),
-            )
-            .await?;
+        let people =
+            self.pages
+                .people(
+                    db,
+                    scope,
+                    report
+                        .adjustments
+                        .iter()
+                        .flat_map(|a| [Some(a.recorded_by_user_id), a.recorded_by_impersonator_id])
+                        .chain(r.events.iter().flat_map(|e| {
+                            [Some(e.recorded_by_user_id), e.recorded_by_impersonator_id]
+                        }))
+                        .chain(report.filings.iter().flat_map(|f| {
+                            [Some(f.recorded_by_user_id), f.recorded_by_impersonator_id]
+                        })),
+                )
+                .await?;
 
         // Part A.
         let mut items = vec![
@@ -827,6 +835,9 @@ impl Return {
             })
             .transpose()?;
 
+        let filing = self.filings.card(report, &people, self.can_finalise)?;
+        let filing_dialog = self.filings.dialog(report, self.can_finalise)?;
+
         View {
             flash: flash(&self.flash),
             refusal,
@@ -838,6 +849,8 @@ impl Return {
                 actions,
                 particulars,
                 controls,
+                filing,
+                filing_dialog,
                 blockers,
                 posted_since,
                 items,
@@ -1106,12 +1119,13 @@ impl Return {
                 Ok(false)
             }
             grid @ ("posted_since_grid" | "items_grid" | "adjustments_grid" | "sources_grid"
-            | "accounts_grid") => {
+            | "accounts_grid" | "filings_grid") => {
                 let columns = match grid {
                     "posted_since_grid" => &mut self.posted_since,
                     "items_grid" => &mut self.items,
                     "adjustments_grid" => &mut self.adjustments,
                     "sources_grid" => &mut self.sources,
+                    "filings_grid" => &mut self.filings.columns,
                     _ => &mut self.accounts,
                 };
                 columns.handle(
@@ -1197,6 +1211,32 @@ impl Return {
                 self.adjustment = adjustment_values(v);
                 self.add_adjustment(db, scope, credential).await
             }
+            "new_filing" => {
+                if let Some(report) = &self.report {
+                    self.filings.open(report);
+                    self.flash = None;
+                }
+                Ok(false)
+            }
+            "close_filing" => {
+                self.filings.close();
+                Ok(false)
+            }
+            "filing_change" => {
+                self.filings.change(v);
+                Ok(false)
+            }
+            "record_filing" => {
+                let recorded = self
+                    .filings
+                    .submit(&self.pages, db, scope, credential, self.id, v)
+                    .await?;
+                let reload = recorded.is_some();
+                if let Some(message) = recorded {
+                    self.flash = Some((StatusKind::Success, message));
+                }
+                Ok(reload)
+            }
             _ => Err(Error::Invalid),
         }
     }
@@ -1280,7 +1320,7 @@ impl LiveState<Scope, Error> for Return {
                 }
                 LiveInput::Event(v) => {
                     let event = v["type"].as_str();
-                    if matches!(event, Some("clear-flash" | "new_adjustment")) {
+                    if matches!(event, Some("clear-flash" | "new_adjustment" | "new_filing")) {
                         self.event(r.db, r.scope, r.credential, v).await?
                     } else {
                         let shown = self.flash.take();
@@ -1289,6 +1329,7 @@ impl LiveState<Scope, Error> for Return {
                         notice = self.flash.clone().or_else(|| {
                             self.adjustment_alert
                                 .clone()
+                                .or_else(|| self.filings.alert().map(str::to_owned))
                                 .map(|text| (StatusKind::Error, text))
                         });
                         self.flash = self.flash.clone().or(shown);
@@ -1337,6 +1378,8 @@ struct RecordView {
     actions: Html,
     particulars: Html,
     controls: Html,
+    filing: Option<filing::Card>,
+    filing_dialog: Option<filing::Dialog>,
     blockers: Option<Html>,
     posted_since: Option<Html>,
     items: Option<ItemsView>,
