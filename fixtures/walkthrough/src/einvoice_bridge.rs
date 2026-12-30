@@ -447,6 +447,7 @@ pub(crate) async fn run(
                     }),
                     settlement_account_ids: Vec::new(),
                     allow_withdrawn_currencies: false,
+                    copied: false,
                 },
             )
             .await

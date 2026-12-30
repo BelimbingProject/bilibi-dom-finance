@@ -520,6 +520,7 @@ impl Receivables {
             owner: Some(owner("document", id)),
             settlement_account_ids,
             allow_withdrawn_currencies: true,
+            copied: false,
         };
         // Warn on a missing code, never on a deliberate zero-rate code.
         let mut untaxed = draft

@@ -510,6 +510,7 @@ impl Receivables {
             owner: None,
             settlement_account_ids: settlement_account_set.into_iter().collect(),
             allow_withdrawn_currencies: true,
+            copied: false,
         };
         let net_fx_money = Money::new(net_fx, book.minor_units).map_err(|_| Error::Internal)?;
         data["prepayment_id"] = json!(prepayment_id);

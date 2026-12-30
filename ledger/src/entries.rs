@@ -26,7 +26,8 @@ const MAX_LIMIT: u32 = 500;
 
 const ENTRY_COLUMNS: &str = "id,entry_number,entry_date::text AS entry_date,description,reference,\
      currency_code,reverses_entry_id,owner_module,owner_record,posted_by_user_id,\
-     posted_by_impersonator_id,to_char(posted_at,'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS posted_at";
+     posted_by_impersonator_id,to_char(posted_at,'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS posted_at,\
+     copied";
 const LINE_COLUMNS: &str = "entry_id,line_number,account_id,debit,credit,\
      transaction_currency_code,exchange_rate,transaction_debit,transaction_credit,description";
 
@@ -78,6 +79,7 @@ pub(crate) struct ValidEntry {
     pub reference: Option<String>,
     owner: Option<EntryOwner>,
     reverses_entry_id: Option<i64>,
+    pub copied: bool,
     pub lines: Vec<ValidLine>,
 }
 
@@ -106,6 +108,7 @@ impl ValidEntry {
             reference,
             owner: Some(owner),
             reverses_entry_id: None,
+            copied: false,
             lines,
         }
     }
@@ -420,6 +423,7 @@ async fn validate_values(
             reference,
             owner: owner.cloned(),
             reverses_entry_id: None,
+            copied: false,
             lines,
         })
     } else {
@@ -620,8 +624,8 @@ pub(crate) async fn insert(
         .query_one(
             "INSERT INTO finance_ledger_entries(tenant_id,company_id,entry_number,entry_date,description,\
              reference,currency_code,owner_module,owner_record,posted_by_user_id,posted_by_impersonator_id,posted_at,\
-             reverses_entry_id) \
-             VALUES($1,$2,0,$3::text::date,$4,$5,$6,$7,$8,$9,$10,now() AT TIME ZONE 'UTC',$11) RETURNING id",
+             reverses_entry_id,copied) \
+             VALUES($1,$2,0,$3::text::date,$4,$5,$6,$7,$8,$9,$10,now() AT TIME ZONE 'UTC',$11,$12) RETURNING id",
             &[
                 &tenant,
                 &company_id,
@@ -634,6 +638,7 @@ pub(crate) async fn insert(
                 &actor,
                 &impersonator,
                 &entry.reverses_entry_id,
+                &entry.copied,
             ],
         )
         .await?;
@@ -834,6 +839,7 @@ async fn hydrate(
                     .parse()
                     .unwrap_or(Timestamp::UNIX_EPOCH),
                 reversed_by_entry_id: reversals.get(&id).copied(),
+                copied: row.get("copied"),
                 lines: lines.remove(&id).unwrap_or_default(),
             }
         })
@@ -853,6 +859,7 @@ pub(crate) fn to_json(entry: &Entry) -> Value {
         "posted_by_user_id": entry.posted_by_user_id,
         "posted_by_impersonator_id": entry.posted_by_impersonator_id,
         "posted_at": entry.posted_at.to_string(),
+        "copied": entry.copied,
     })
 }
 

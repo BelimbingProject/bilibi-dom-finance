@@ -240,6 +240,9 @@ pub(crate) struct Entry {
     pub late_recording: Option<LateRecording>,
     #[serde(default)]
     pub opening: bool,
+    /// Posted by the import path. Absent on an older read, which is a hand entry.
+    #[serde(default)]
+    pub copied: bool,
     pub lines: Vec<Line>,
 }
 

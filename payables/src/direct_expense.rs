@@ -353,6 +353,7 @@ impl Payables {
             owner: None,
             settlement_account_ids: vec![],
             allow_withdrawn_currencies: true,
+            copied: false,
         };
         let bill_posting = self
             .ledger

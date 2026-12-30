@@ -29,6 +29,17 @@ use std::{collections::HashMap, sync::Arc};
 
 pub(crate) const PAGES: &str = "finance/reports.setup-pages";
 
+/// The source link a module that loads the chart asked the chart row to show.
+#[derive(Template)]
+#[template(
+    source = r#"<a class="text-link hover:underline" href="{{ href }}">{{ label }}</a>"#,
+    ext = "html"
+)]
+struct ChartLink<'a> {
+    href: &'a str,
+    label: &'a str,
+}
+
 #[derive(Clone)]
 pub(crate) struct Pages {
     pub contracts: Arc<PageContracts>,
@@ -167,6 +178,22 @@ impl Setup {
                             body: Html::text("Open the book"),
                             ..Button::default()
                         })?);
+                    } else if area.id == "chart"
+                        && matches!(
+                            area.state,
+                            SetupState::NotSetUp | SetupState::SetUp | SetupState::Incomplete
+                        )
+                    {
+                        for note in bilibi_finance_ledger::chart_load_notes() {
+                            if note.href.is_empty() {
+                                continue;
+                            }
+                            detail.push(&Html::text(" "));
+                            detail.push(&render(ChartLink {
+                                href: note.href,
+                                label: note.link,
+                            })?);
+                        }
                     }
                     detail
                 });

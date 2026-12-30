@@ -591,7 +591,9 @@ impl Journals {
             row = row
                 .cell(
                     "source",
-                    Cell::text(if record.source == "manual" {
+                    Cell::text(if record.copied && record.source == "manual" {
+                        "Copied".to_owned()
+                    } else if record.source == "manual" {
                         "Manual".to_owned()
                     } else {
                         source_label(&record.source)
@@ -966,6 +968,8 @@ struct ListRow {
     date: String,
     description: String,
     source: String,
+    #[serde(default)]
+    copied: bool,
     status: String,
     amount: String,
 }

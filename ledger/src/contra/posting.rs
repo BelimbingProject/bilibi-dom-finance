@@ -397,6 +397,7 @@ impl Ledger {
             settlement_account_ids: vec![ap.account_id, ar.account_id],
             owner: None,
             allow_withdrawn_currencies: true,
+            copied: false,
         };
 
         let ar_after = Money::new(

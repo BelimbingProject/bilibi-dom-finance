@@ -848,6 +848,19 @@ impl Accounts {
             id: "ledger-starters-intro",
             text: "Preview a starter chart, or add account groups and accounts yourself.",
         })?);
+        for (index, note) in crate::copied::chart_load_notes().iter().enumerate() {
+            let id = format!("ledger-starters-copied-{index}");
+            body.push(&render(Note {
+                id: &id,
+                text: note.line,
+            })?);
+            if !note.href.is_empty() {
+                body.push(&render(ChartLoadLink {
+                    href: note.href,
+                    label: note.link,
+                })?);
+            }
+        }
         if proposed.is_some() && !listed.iter().any(|t| Some(t.key.as_str()) == proposed) {
             body.push(&render(Alert {id:"ledger-starter-unavailable",kind:StatusKind::Warning,body:Html::text("The proposed starter chart is unavailable. Choose another template or ask your administrator to change the proposal."),..Alert::default()})?);
         }
@@ -1162,4 +1175,15 @@ impl Accounts {
 pub(super) struct Note<'a> {
     pub(super) id: &'a str,
     pub(super) text: &'a str,
+}
+
+/// A link under the empty-chart note, from a module that loads the chart.
+#[derive(askama::Template)]
+#[template(
+    source = r#"<p class="mt-2 text-sm"><a class="text-link hover:underline" href="{{ href }}">{{ label }}</a></p>"#,
+    ext = "html"
+)]
+struct ChartLoadLink<'a> {
+    href: &'a str,
+    label: &'a str,
 }

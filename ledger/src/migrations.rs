@@ -113,4 +113,8 @@ pub(crate) const MIGRATIONS: &[(&str, &str)] = &[
         "finance-ledger-026-optional-journal-approvals",
         include_str!("../migrations/026-optional-journal-approvals.sql"),
     ),
+    (
+        "finance-ledger-027-copied-entries",
+        include_str!("../migrations/027-copied-entries.sql"),
+    ),
 ];

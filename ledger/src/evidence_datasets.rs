@@ -288,6 +288,7 @@ pub(super) const DATASETS: &[(&str, &str, &[&str])] = &[
             "posted_by_user_id",
             "posted_by_impersonator_id",
             "posted_at",
+            "copied",
         ],
     ),
     (

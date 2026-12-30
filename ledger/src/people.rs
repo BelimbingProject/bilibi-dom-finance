@@ -55,7 +55,11 @@ impl People {
     }
 
     /// One person's name, or their durable label when nobody can name them.
+    /// A system account has no person, so it reads "System".
     pub fn name(&self, user: i64) -> String {
+        if user <= 0 {
+            return "System".into();
+        }
         self.names.get(&user).cloned().unwrap_or_else(|| {
             PrincipalRef::new(PrincipalKind::User, user)
                 .map_or_else(|_| "Someone".into(), |p| p.durable_label())
@@ -72,5 +76,17 @@ impl People {
                 format!("{} (impersonated by {})", self.name(user), self.name(by))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::People;
+
+    #[test]
+    fn a_system_account_has_a_name() {
+        let people = People::default();
+        assert_eq!(people.name(0), "System");
+        assert_eq!(people.name(-1), "System");
     }
 }

@@ -299,6 +299,7 @@ impl CreditSubledger {
             settlement_account_ids: controls.clone(),
             owner: Some(self.owner(next)),
             allow_withdrawn_currencies: true,
+            copied: false,
         };
         let entry = (!lines.is_empty()).then(|| NewEntry {
             entry_date: instructions.day,

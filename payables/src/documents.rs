@@ -954,6 +954,7 @@ impl Payables {
             }),
             settlement_account_ids: if debit { vec![] } else { vec![payable] },
             allow_withdrawn_currencies: true,
+            copied: false,
         };
         Ok(PreparedPosting::Post {
             document: d,

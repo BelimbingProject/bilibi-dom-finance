@@ -494,6 +494,7 @@ pub(crate) fn payment_entry(
             owner: None,
             settlement_account_ids: settlement_accounts,
             allow_withdrawn_currencies: true,
+            copied: false,
         },
     )
 }
