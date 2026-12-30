@@ -360,3 +360,25 @@ pub(crate) async fn delete_member(
         .await?;
     Ok(())
 }
+
+/// The members changed last, newest first: each id with its group's and its
+/// company's name, to title their changes.
+pub(crate) async fn members_changed_last(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    limit: i64,
+) -> bilibi_database::Result<Vec<(i64, String, String)>> {
+    Ok(client
+        .query(
+            "SELECT m.id, g.name, COALESCE(c.name, 'Company unavailable') \
+             FROM finance_consolidation_members m \
+             JOIN finance_consolidation_groups g ON g.tenant_id = m.tenant_id AND g.id = m.group_id \
+             LEFT JOIN companies c ON c.tenant_id = m.tenant_id AND c.id = m.company_id \
+             WHERE m.tenant_id = $1 ORDER BY m.updated_at DESC, m.id DESC LIMIT $2",
+            &[&tenant, &limit],
+        )
+        .await?
+        .iter()
+        .map(|row| (row.get(0), row.get(1), row.get(2)))
+        .collect())
+}

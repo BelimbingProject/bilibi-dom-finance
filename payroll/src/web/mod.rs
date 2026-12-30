@@ -31,6 +31,7 @@ use rust_decimal::Decimal;
 use serde_json::Value;
 use std::{collections::HashMap, sync::Arc};
 
+mod history;
 mod mapping;
 mod postings;
 mod settlement;

@@ -2,6 +2,7 @@
 mod acquire;
 mod categories;
 mod detail;
+mod history;
 mod index;
 mod input;
 mod opening;

@@ -138,13 +138,33 @@ struct StoredLine {
 }
 
 impl StoredLine {
-    fn snapshot(&self) -> Value {
-        json!({
-            "account_id": self.account_id,
-            "annual": self.annual.to_string(),
-            "phases": self.phases.iter().map(Decimal::to_string).collect::<Vec<_>>(),
-        })
+    fn snapshot(&self, company_id: i64, fiscal_year_id: i64) -> Value {
+        audited(
+            company_id,
+            fiscal_year_id,
+            self.account_id,
+            self.annual,
+            &self.phases,
+        )
     }
+}
+
+/// A budget line as the audit keeps it. It names the company and the year,
+/// because a removed line leaves no row to look them up in.
+fn audited(
+    company_id: i64,
+    fiscal_year_id: i64,
+    account_id: i64,
+    annual: Decimal,
+    phases: &[Decimal],
+) -> Value {
+    json!({
+        "company_id": company_id,
+        "fiscal_year_id": fiscal_year_id,
+        "account_id": account_id,
+        "annual": annual.to_string(),
+        "phases": phases.iter().map(Decimal::to_string).collect::<Vec<_>>(),
+    })
 }
 
 fn months_of(year: &FiscalYear) -> Vec<BudgetMonth> {
@@ -350,13 +370,9 @@ impl Reports {
         let (annual, phases) = phasing(input, old.as_ref(), months, book.minor_units)?;
         let before = old
             .as_ref()
-            .map(StoredLine::snapshot)
+            .map(|line| line.snapshot(company_id, year.id))
             .unwrap_or(Value::Null);
-        let after = json!({
-            "account_id": input.account_id,
-            "annual": annual.to_string(),
-            "phases": phases.iter().map(Decimal::to_string).collect::<Vec<_>>(),
-        });
+        let after = audited(company_id, year.id, input.account_id, annual, &phases);
         let (user, impersonator) = (scope.user(), scope.impersonator().map(|p| p.user()));
         let id = upsert(
             tx.sql(),
@@ -437,7 +453,7 @@ impl Reports {
         )
         .await?
         .ok_or_else(|| invalid("account_id", "That account has no budget line."))?;
-        let before = old.snapshot();
+        let before = old.snapshot(company_id, fiscal_year_id);
         tx.mutate(|sql| {
             Box::pin(async move {
                 sql.execute(
@@ -557,13 +573,9 @@ impl Reports {
             let old = lock_line(tx.sql(), tenant, company_id, fiscal_year_id, account.id).await?;
             let before = old
                 .as_ref()
-                .map(StoredLine::snapshot)
+                .map(|line| line.snapshot(company_id, year.id))
                 .unwrap_or(Value::Null);
-            let after = json!({
-                "account_id": account.id,
-                "annual": annual.to_string(),
-                "phases": phases.iter().map(Decimal::to_string).collect::<Vec<_>>(),
-            });
+            let after = audited(company_id, year.id, account.id, *annual, phases);
             let id = upsert(
                 tx.sql(),
                 tenant,

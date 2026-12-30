@@ -13,6 +13,7 @@ use bilibi_module_registry::{
 use bilibi_tenancy::{PartyProofs, Scope};
 use bilibi_ui::{page::*, EmptyState, FlashGroup, FlashMap, Html, PageVariant};
 
+mod history;
 mod view;
 use rust_decimal::Decimal;
 use serde_json::{json, Value};

@@ -2,9 +2,8 @@
 //! documents post to, the numbering series, and the tax codes, for the
 //! company the person works in. Reads `setup.get`, `series.list` and
 //! `tax_code.list`; every write calls `setup.configure`,
-//! `series.create/update` or `tax_code.create/update`. Setup change history
-//! opens from the standard top-right History header control
-//! (`audit.record-history`) for readers holding `admin.audit.log.list`.
+//! `series.create/update` or `tax_code.create/update`. The host
+//! draws the page's History (`web/history.rs`).
 //!
 //! The page reads first and edits in place (`DESIGN.md`, Record pages): each
 //! default account is an inline choice whether or not it is set yet, a
@@ -26,20 +25,16 @@ use crate::{Series, Setup, TaxCode, MANAGE_SETUP};
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, PanelSpec},
+    page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     params, Alert, Badge, BadgeKind, Button, Card, Cell, Choice, Combobox, CommitStates,
     CommitStatus, Facts, FlexRow, Header, Html, InlineChoice, InlineEdit, InlineField,
-    InlineLongText, ListColumns, LivePanelAnchor, PageVariant, SectionHeading, StatusKind, Toggle,
+    InlineLongText, ListColumns, PageVariant, SectionHeading, StatusKind, Toggle,
 };
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
 /// The chart of accounts page, where an account the setup needs is added.
 const CHART: &str = "/finance/ledger/accounts";
-/// The capability the record-history embed requires.
-const AUDIT_LIST: &str = "admin.audit.log.list";
-/// The element id the standard top-right History control mounts into.
-const HISTORY_PANEL: &str = "receivables-settings-history";
 
 /// The series kinds every company needs before its first invoice, credit note
 /// and receipt, in the order the page names them.
@@ -68,7 +63,6 @@ pub(super) struct Settings {
     /// The accounts this company's receipts are recorded as paid into.
     receipts_into: HashSet<i64>,
     can_manage: bool,
-    can_audit: bool,
     statuses: CommitStates,
     flash: Flash,
     dialog: Option<Dialog>,
@@ -91,7 +85,6 @@ impl Settings {
             chart_read: false,
             receipts_into: HashSet::new(),
             can_manage: false,
-            can_audit: false,
             statuses: CommitStates::default(),
             flash: Flash::default(),
             dialog: None,
@@ -172,7 +165,6 @@ impl Settings {
         self.chart_read = chart.is_some();
         self.accounts = chart.unwrap_or_default();
         self.can_manage = self.pages.allowed(db, scope, MANAGE_SETUP).await?;
-        self.can_audit = self.pages.holds(db, scope, AUDIT_LIST).await?;
         self.series_cols.load(&self.series, |s| s.id.to_string());
         self.tax_cols.load(&self.taxes, |t| t.id.to_string());
         self.cash_discounts.load(db, &self.pages, scope).await?;
@@ -456,11 +448,7 @@ impl Settings {
             title: Html::text("Receivables settings"),
             subtitle: &self.company,
             title_actions: bilibi_ui::Html::EMPTY,
-            actions: if self.can_audit && self.setup.as_ref().is_some_and(|s| s.id > 0) {
-                render(LivePanelAnchor { id: HISTORY_PANEL })?
-            } else {
-                Html::EMPTY
-            },
+            actions: Html::EMPTY,
         })?;
 
         // Default accounts: set or waiting to be.
@@ -1270,25 +1258,6 @@ struct Line<'a> {
 }
 
 impl LiveState<Scope, Error> for Settings {
-    fn panels(&self) -> Vec<PanelSpec> {
-        if !self.can_audit {
-            return Vec::new();
-        }
-        let Some(id) = self.setup.as_ref().map(|s| s.id).filter(|&id| id > 0) else {
-            return Vec::new();
-        };
-        vec![PanelSpec {
-            id: HISTORY_PANEL.into(),
-            embed: "audit.record-history".into(),
-            path: HashMap::from([
-                ("panel".into(), HISTORY_PANEL.into()),
-                ("kinds".into(), "finance.receivables.setup".into()),
-                ("id".into(), id.to_string()),
-            ]),
-            query: HashMap::from([("title".into(), "Receivables settings history".into())]),
-        }]
-    }
-
     fn update<'a>(&'a mut self, r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             if let LiveInput::Event(v) = r.input {
