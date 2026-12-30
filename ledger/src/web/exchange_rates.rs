@@ -43,6 +43,8 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
                 "history".into(),
                 Filter::one_of(&["current", "all"], "current"),
             ),
+            ("after_date".into(), Filter::string("")),
+            ("after_id".into(), Filter::string("")),
         ]),
         omit_defaults: true,
         ..ListSpec::default()
@@ -91,6 +93,8 @@ pub(super) struct ExchangeRates {
     type_columns: ListColumns,
     types: Vec<RateTypeRow>,
     rates: Vec<RateRow>,
+    /// The next page of rates, when the list has more than this page.
+    rates_more: Option<(String, i64)>,
     currencies: CurrencyOptions,
     book_currency: Option<String>,
     feed_status: FeedStatusView,
@@ -135,6 +139,7 @@ impl ExchangeRates {
             .map_err(|_| Error::Internal)?,
             types: Vec::new(),
             rates: Vec::new(),
+            rates_more: None,
             currencies: CurrencyOptions::default(),
             book_currency: None,
             feed_status: FeedStatusView::default(),
@@ -215,6 +220,13 @@ impl ExchangeRates {
         if self.filter("history") == "all" {
             input["include_superseded"] = json!(true);
         }
+        if let Ok(id) = self.filter("after_id").parse::<i64>() {
+            if id > 0 && !self.filter("after_date").is_empty() {
+                input["after_date"] = json!(self.filter("after_date"));
+                input["after_id"] = json!(id);
+            }
+        }
+        self.rates_more = None;
         match self
             .pages
             .read(db, scope, "finance.ledger.exchange_rate.list", input)
@@ -222,6 +234,11 @@ impl ExchangeRates {
         {
             Read::Found(v) => {
                 self.rates = view::parse(v["records"].clone()).unwrap_or_default();
+                self.rates_more = v["next_after"].as_object().and_then(|next| {
+                    let date = next.get("after_date")?.as_str()?.to_owned();
+                    let id = next.get("after_id")?.as_i64()?;
+                    (id > 0 && !date.is_empty()).then_some((date, id))
+                });
             }
             other => return Ok(Some(other)),
         }
@@ -470,6 +487,8 @@ impl ExchangeRates {
                 for (k, v) in posted {
                     merged.insert(k, v);
                 }
+                merged.insert("after_date".into(), String::new());
+                merged.insert("after_id".into(), String::new());
                 self.list.apply_filters(&merged);
             }
             "clear_filters" => self.list.apply_filters(&HashMap::new()),

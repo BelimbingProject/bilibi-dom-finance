@@ -21,7 +21,9 @@ impl Ledger {
     /// recognises, `settlement_account_ids` is the settlement exception to the
     /// active-account rule, and `allow_withdrawn_currencies` permits historical
     /// currencies retained by an already-saved record; an `owner` or id of
-    /// another shape is `InvalidOption`. The entry's date must fall in an open
+    /// another shape is `InvalidOption`. `options.copied` is set only by the
+    /// import that copied the entry in: the late-recording control leaves that
+    /// entry out, and a hand-entered entry leaves it false. The entry's date must fall in an open
     /// period: never in a closed or locked one (`entry_date falls in a closed period`),
     /// never before the first fiscal year (`is before the first fiscal
     /// year`), and, for a controlled company, never where no period exists.
@@ -391,7 +393,7 @@ pub(crate) async fn prepare_post(
     } else {
         line_currency::CurrencyPolicy::CurrentOnly
     };
-    let valid = entries::validate(
+    let mut valid = entries::validate(
         client,
         scope,
         company_id,
@@ -404,6 +406,8 @@ pub(crate) async fn prepare_post(
     )
     .await?
     .map_err(LedgerError::Invalid)?;
+    // Only the caller that is the import sets this. Validation never does.
+    valid.copied = options.copied;
     Ok((book, valid))
 }
 

@@ -35,6 +35,24 @@ struct LateReview {
     notice: String,
 }
 
+fn entry_source(entry: &view::Entry) -> String {
+    if let Some(owner) = &entry.owner {
+        if crate::copied::origin_for(&owner.module).is_some() {
+            return owner_source_label(&owner.module, &owner.record);
+        }
+    }
+    if entry.copied {
+        return "Copied".into();
+    }
+    if entry.opening {
+        return "Opening".into();
+    }
+    entry.owner.as_ref().map_or_else(
+        || "Manual".into(),
+        |owner| owner_source_label(&owner.module, &owner.record),
+    )
+}
+
 pub(super) struct Entry {
     pages: Pages,
     id: i64,
@@ -159,7 +177,32 @@ impl Entry {
                 Some((of, "See the original")),
             )?;
         }
-        if let Some(owner) = &entry.owner {
+        if let Some(origin) = entry
+            .owner
+            .as_ref()
+            .and_then(|owner| crate::copied::origin_for(&owner.module))
+        {
+            let mut body = Html::text(origin.line);
+            if !origin.href.is_empty() {
+                body.push(&Html::text(" "));
+                body.push(&render(super::RecordLink {
+                    href: origin.href,
+                    label: origin.link,
+                })?);
+            }
+            notices.push(&render(Alert {
+                id: "ledger-entry-copied",
+                kind: StatusKind::Info,
+                class: "mb-3",
+                body,
+            })?);
+        } else if entry.copied {
+            note(
+                "ledger-entry-copied",
+                "Copied from another system.".into(),
+                None,
+            )?;
+        } else if let Some(owner) = &entry.owner {
             match super::owner_page(&owner.module, &owner.record) {
                 Some((href, noun)) => {
                     let intro = if noun == "inventory batch" {
@@ -219,13 +262,7 @@ impl Entry {
             Fact {
                 title: "Source",
                 id: "ledger-entry-source",
-                value: Html::text(&if entry.opening {
-                    "Opening".to_owned()
-                } else {
-                    entry.owner.as_ref().map_or("Manual".to_owned(), |o| {
-                        owner_source_label(&o.module, &o.record)
-                    })
-                }),
+                value: Html::text(&entry_source(&entry)),
             },
             Fact {
                 title: "Currency",

@@ -3,6 +3,8 @@
 //! are whole UTC days from its entry date (its transaction date) to the day
 //! the database stamped it. A year-end closing entry and its reopen reversal
 //! are dated the year's end by the ledger itself, so they are never listed.
+//! An entry the import path copied in is never listed either: the control is
+//! for a hand-entered entry.
 //! The facade authorizes and holds the company lock; these run inside it.
 use crate::{
     periods::NOT_CLOSING, FieldError, LateRecording, LateRecordingQuery, LateRecordingReview,
@@ -31,6 +33,8 @@ pub(crate) struct Recorded {
     pub posted_by_user_id: i64,
     pub posted_by_impersonator_id: Option<i64>,
     pub reviewed: bool,
+    /// Copied in, so the late-recording control does not apply.
+    pub skipped: bool,
 }
 
 pub(crate) async fn entry(
@@ -43,17 +47,22 @@ pub(crate) async fn entry(
         .query_opt(
             &format!(
                 "SELECT CAST(e.posted_at AS date) - e.entry_date, e.posted_by_user_id, e.posted_by_impersonator_id, \
-                 EXISTS (SELECT 1 FROM finance_ledger_late_recording_reviews r WHERE r.entry_id = e.id) \
+                 EXISTS (SELECT 1 FROM finance_ledger_late_recording_reviews r WHERE r.entry_id = e.id), \
+                 e.copied, e.owner_module \
                  FROM finance_ledger_entries e WHERE e.tenant_id=$1 AND e.company_id=$2 AND e.id=$3 AND {NOT_CLOSING}"
             ),
             &[&tenant, &company_id, &entry_id],
         )
         .await?;
-    Ok(row.map(|row| Recorded {
-        days: row.get(0),
-        posted_by_user_id: row.get(1),
-        posted_by_impersonator_id: row.get(2),
-        reviewed: row.get(3),
+    Ok(row.map(|row| {
+        let owner: Option<String> = row.get(5);
+        Recorded {
+            days: row.get(0),
+            posted_by_user_id: row.get(1),
+            posted_by_impersonator_id: row.get(2),
+            reviewed: row.get(3),
+            skipped: crate::copied::skips_late(row.get(4), owner.as_deref()),
+        }
     }))
 }
 
@@ -68,7 +77,7 @@ pub(crate) async fn prepare(
     let entry = entry(client, scope.tenant(), company, entry_id)
         .await?
         .ok_or(LedgerError::EntryNotFound)?;
-    if entry.days < APPROACHING_DAYS {
+    if entry.skipped || entry.days < APPROACHING_DAYS {
         return Err(LedgerError::NotLateRecorded);
     }
     if entry.reviewed {
@@ -93,7 +102,7 @@ pub(crate) async fn facts(
     let Some(recorded) = entry(client, tenant, company, entry_id).await? else {
         return Ok(Value::Null);
     };
-    if recorded.days < APPROACHING_DAYS {
+    if recorded.skipped || recorded.days < APPROACHING_DAYS {
         return Ok(Value::Null);
     }
     let review = client.query_opt("SELECT id,reason,reviewed_by_user_id,reviewed_by_impersonator_id,to_char(reviewed_at,'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') FROM finance_ledger_late_recording_reviews WHERE tenant_id=$1 AND company_id=$2 AND entry_id=$3", &[&tenant,&company,&entry_id]).await?.map(|r| json!({"id":r.get::<_,i64>(0),"reason":r.get::<_,String>(1),"reviewed_by_user_id":r.get::<_,i64>(2),"reviewed_by_impersonator_id":r.get::<_,Option<i64>>(3),"reviewed_at":r.get::<_,String>(4)}));
@@ -116,6 +125,7 @@ pub(crate) async fn list(
         Some(LateStatus::Approaching) => (APPROACHING_DAYS, LATE_DAYS),
         Some(LateStatus::Late) => (LATE_DAYS + 1, i32::MAX),
     };
+    let modules = crate::copied::owner_modules();
     let rows = client
         .query(
             &format!(
@@ -126,6 +136,8 @@ pub(crate) async fn list(
                  FROM finance_ledger_entries e \
                  LEFT JOIN finance_ledger_late_recording_reviews r ON r.entry_id = e.id \
                  WHERE e.tenant_id=$1 AND e.company_id=$2 AND {NOT_CLOSING} \
+                 AND NOT e.copied \
+                 AND NOT (COALESCE(e.owner_module, '') = ANY($8::text[])) \
                  AND CAST(e.posted_at AS date) - e.entry_date BETWEEN $3 AND $4 \
                  AND ($5::boolean IS NULL OR (r.id IS NOT NULL) = $5) \
                  AND ($6::bigint IS NULL OR e.entry_number > $6) \
@@ -139,6 +151,7 @@ pub(crate) async fn list(
                 &query.reviewed,
                 &query.after,
                 &i64::from(limit),
+                &modules,
             ],
         )
         .await

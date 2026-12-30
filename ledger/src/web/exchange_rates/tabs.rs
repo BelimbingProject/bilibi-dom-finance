@@ -27,6 +27,15 @@ struct FilterRegion {
 
 #[derive(askama::Template)]
 #[template(
+    source = r#"<div class="p-3 text-sm"><a id="ledger-exchange-rates-older" href="{{ href }}" data-patch>Older rates</a></div>"#,
+    ext = "html"
+)]
+struct OlderRates {
+    href: String,
+}
+
+#[derive(askama::Template)]
+#[template(
     source = r#"<div class="grid grid-cols-1 items-start gap-2 sm:grid-cols-2 lg:grid-cols-4">{{ fields|safe }}</div>"#,
     ext = "html"
 )]
@@ -335,6 +344,14 @@ impl ExchangeRates {
             body: render(table)?,
             ..Card::default()
         })?);
+        if let Some((date, id)) = &self.rates_more {
+            let mut query = self.query();
+            query.insert("after_date".into(), date.clone());
+            query.insert("after_id".into(), id.to_string());
+            body.push(&render(OlderRates {
+                href: params::address(PATH, &query),
+            })?);
+        }
 
         body.push(&self.render_lookup_card(db, scope, can_manage).await?);
         Ok((body, shown))

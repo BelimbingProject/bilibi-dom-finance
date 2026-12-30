@@ -133,6 +133,10 @@ pub struct PostOptions {
     /// one original entry in the company, and an owned entry is corrected
     /// only through its owner.
     pub owner: Option<EntryOwner>,
+    /// Set only by the import that copied this entry in from another system.
+    /// The late-recording control leaves it out. A hand-entered entry leaves
+    /// this false.
+    pub copied: bool,
 }
 /// One line of a posted entry or manual journal.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -170,6 +174,8 @@ pub struct Entry {
     #[serde(serialize_with = "as_text")]
     pub posted_at: Timestamp,
     pub reversed_by_entry_id: Option<i64>,
+    /// True when the import path posted this entry. A hand-entered entry is false.
+    pub copied: bool,
     pub lines: Vec<EntryLine>,
 }
 /// Bounds of [`Ledger::list_entries`](crate::Ledger::list_entries); `Default` lists the first 100.

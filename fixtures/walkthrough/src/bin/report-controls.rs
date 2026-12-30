@@ -4,8 +4,8 @@
 use bilibi_authz::grants::Grants;
 use bilibi_database::Error;
 use bilibi_finance_ledger::{
-    AccountType, ApprovalExceptionQuery, Ledger, MinorUnits, Money, NewAccount, NewBook, NewEntry,
-    NewLine, PostOptions, MANAGE_CONTROLLED_BOOKKEEPING, REVIEW_EXCEPTIONS,
+    AccountType, ApprovalExceptionQuery, LateRecordingQuery, Ledger, MinorUnits, Money, NewAccount,
+    NewBook, NewEntry, NewLine, PostOptions, MANAGE_CONTROLLED_BOOKKEEPING, REVIEW_EXCEPTIONS,
 };
 use bilibi_finance_walkthrough_fixture::sign_in;
 use bilibi_module_registry::Services;
@@ -36,6 +36,29 @@ async fn mount(
             operation,
             scope: Some(scope),
             path: &map,
+            query: &query,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .unwrap())
+}
+async fn mount_entry(
+    db: &mut bilibi_database::Db,
+    services: &Services,
+    scope: &Scope,
+    entry_id: i64,
+) -> Outcome<Box<dyn LiveState<Scope, Error>>> {
+    let pages = services.get::<PageService<Scope, Error>>("finance/ledger.pages")?;
+    let path = HashMap::from([("id".into(), format!("entry-{entry_id}"))]);
+    let query = HashMap::new();
+    Ok(pages
+        .0
+        .mount(PageRequest {
+            db,
+            operation: "journal",
+            scope: Some(scope),
+            path: &path,
             query: &query,
             body: &[],
             framed: false,
@@ -294,7 +317,7 @@ async fn main() -> Outcome<()> {
         )
         .await?;
     let amount = Money::parse("100.00", MinorUnits::new(2).unwrap())?;
-    ledger
+    let hand = ledger
         .post_entry(
             db,
             &manager,
@@ -332,6 +355,59 @@ async fn main() -> Outcome<()> {
     contains(&queue, "Capital paid in, entered late");
     assert!(!queue.contains(" days late · Not reviewed"));
     println!("NT3: Entries awaiting review counts the late entry and opens the Not reviewed queue");
+    let copied = ledger
+        .post_entry(
+            db,
+            &manager,
+            1,
+            &NewEntry {
+                entry_date: late_date,
+                description: "Copied capital from the old books".into(),
+                reference: None,
+                lines: vec![
+                    NewLine::debit(cash.id, amount),
+                    NewLine::credit(capital.id, amount),
+                ],
+            },
+            &PostOptions {
+                copied: true,
+                ..PostOptions::default()
+            },
+        )
+        .await?;
+    contains(
+        &refresh(db, book.as_mut(), &manager).await?,
+        "Entries awaiting review (1)",
+    );
+    let mut queue = journal_pages
+        .0
+        .mount(PageRequest {
+            db,
+            operation: "journals",
+            scope: Some(&manager),
+            path: &HashMap::new(),
+            query: &HashMap::from([("entered_late".into(), "pending".into())]),
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .unwrap();
+    let queue = refresh(db, queue.as_mut(), &manager).await?;
+    contains(&queue, "Capital paid in, entered late");
+    assert!(!queue.contains("Copied capital from the old books"));
+    let listed = ledger
+        .list_late_recordings(db, &manager, 1, &LateRecordingQuery::default())
+        .await?;
+    assert!(listed.iter().any(|row| row.entry_id == hand.id));
+    assert!(listed.iter().all(|row| row.entry_id != copied.id));
+    let mut copied_page = mount_entry(db, &services, &manager, copied.id).await?;
+    let copied_page = refresh(db, copied_page.as_mut(), &manager).await?;
+    contains(&copied_page, "Copied from another system");
+    assert!(!copied_page.contains("Late recording"));
+    let mut hand_page = mount_entry(db, &services, &manager, hand.id).await?;
+    let hand_page = refresh(db, hand_page.as_mut(), &manager).await?;
+    contains(&hand_page, "Late recording");
+    println!("NT3: a copied entry skips late review and says it was copied");
 
     // A new book lets the preparer approve. Turn separation on, which needs no
     // reason, before proving that turning it off does.

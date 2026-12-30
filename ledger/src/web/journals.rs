@@ -591,7 +591,9 @@ impl Journals {
             row = row
                 .cell(
                     "source",
-                    Cell::text(if record.source == "manual" {
+                    Cell::text(if record.copied && record.source == "manual" {
+                        "Copied".to_owned()
+                    } else if record.source == "manual" {
                         "Manual".to_owned()
                     } else {
                         source_label(&record.source)
@@ -643,7 +645,7 @@ impl Journals {
         }
         let actions = rows.iter().any(|row| !row.actions.is_empty());
         let mut table = FlexTable::new("ledger-journals-table", self.columns.flex_columns(), rows)
-            .phone_columns(&["number", "description", "amount", "status"]);
+            .phone_columns(&["number", "date", "description", "amount", "status"]);
         table.actions = actions;
         table.caption = "Journals";
         table.framed = false;
@@ -966,6 +968,8 @@ struct ListRow {
     date: String,
     description: String,
     source: String,
+    #[serde(default)]
+    copied: bool,
     status: String,
     amount: String,
 }

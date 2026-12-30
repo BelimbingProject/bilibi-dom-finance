@@ -59,6 +59,17 @@ pub struct SetupOverview {
     pub next_fiscal_year: Option<bilibi_finance_ledger::NextYearNotice>,
 }
 
+/// Adds each chart sentence from a module that loads the chart. With none
+/// mounted, the summary is unchanged.
+fn with_chart_load(summary: impl Into<String>) -> String {
+    let mut text = summary.into();
+    for note in bilibi_finance_ledger::chart_load_notes() {
+        text.push(' ');
+        text.push_str(note.line);
+    }
+    text
+}
+
 fn area(
     id: &'static str,
     name: &'static str,
@@ -216,7 +227,7 @@ impl Reports {
                     false,
                     "/finance/ledger/accounts",
                     SetupState::NotSetUp,
-                    "Add accounts or apply a starter chart.",
+                    with_chart_load("Add accounts or apply a starter chart."),
                 ),
                 Ok(Some(accounts)) => {
                     let active = accounts.iter().filter(|a| a.active).count();
@@ -235,7 +246,7 @@ impl Reports {
                         } else {
                             SetupState::Incomplete
                         },
-                        format!(
+                        with_chart_load(format!(
                             "{} accounts, {active} active. {}",
                             accounts.len(),
                             if retained {
@@ -243,7 +254,7 @@ impl Reports {
                             } else {
                                 "No retained-earnings account is designated; closing a fiscal year needs one."
                             }
-                        ),
+                        )),
                     )
                 }
                 Ok(None) => unreachable!("`missing` is never true for the chart"),

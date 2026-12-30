@@ -94,8 +94,9 @@ impl Ledger {
 
     /// Posted entries recorded 45 or more days after their date, oldest entry
     /// number first, each with its review (`finance.ledger.view`); year-end
-    /// closing entries and their reversals are never listed. An out-of-range
-    /// option is `InvalidOption`.
+    /// closing entries and their reversals are never listed. An entry the
+    /// import path posted, and one whose owner module registered an origin,
+    /// are left out. An out-of-range option is `InvalidOption`.
     pub async fn list_late_recordings(
         &self,
         db: &Db,

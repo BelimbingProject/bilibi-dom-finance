@@ -537,6 +537,7 @@ impl Payables {
             owner: None,
             settlement_account_ids: vec![],
             allow_withdrawn_currencies: false,
+            copied: false,
         };
         let party_key = vendors::key(vendor.id);
         let after = json!({

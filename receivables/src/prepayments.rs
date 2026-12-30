@@ -530,6 +530,7 @@ impl Receivables {
             owner: None,
             settlement_account_ids: vec![],
             allow_withdrawn_currencies: false,
+            copied: false,
         };
         data["prepayment_number"] = json!(number);
         data["prepayment_reference"] = json!(prepayment_reference);

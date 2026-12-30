@@ -209,6 +209,9 @@ pub(crate) fn figure(text: &str) -> Result<Html> {
 
 /// The module that owns an entry, in the words a bookkeeper uses.
 pub(crate) fn source_label(module: &str) -> String {
+    if let Some(origin) = crate::copied::origin_for(module) {
+        return origin.label.to_owned();
+    }
     match module {
         "opening" => "Opening".into(),
         "finance/payables" => "Payables".into(),

@@ -322,6 +322,7 @@ async fn validate(
             owner: None,
             settlement_account_ids: vec![control],
             allow_withdrawn_currencies: true,
+            copied: false,
         },
     ))
 }

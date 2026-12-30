@@ -32,7 +32,8 @@
 //! a status is the latest event's. A controlled company posts only into a
 //! period it has opened and left open; an entry is never refused for being
 //! old, but one recorded 45 or more days after its date is listed for an
-//! independent review. A reopen, and turning controlled bookkeeping off,
+//! independent review, unless an import posted it or its owner module
+//! registered an origin (`copied.rs`). A reopen, and turning controlled bookkeeping off,
 //! override a control and are recorded as approval exceptions.
 //!
 //! A posted entry is never edited or deleted: [`Ledger::reverse_entry`] posts
@@ -80,6 +81,7 @@ mod contra;
 mod contributions;
 mod control_operations;
 mod conversion;
+mod copied;
 mod currency;
 pub mod dates;
 mod dimension_controls;
@@ -165,6 +167,9 @@ pub use contributions::{
     SUBMIT_JOURNALS, VIEW,
 };
 pub use conversion::OpeningContext;
+pub use copied::{
+    chart_load_notes, ChartLoadNote, CopiedOrigin, CopiedOriginDefinition, COPIED_ORIGINS,
+};
 pub use dimension_controls::{DimensionControls, Named as DimensionChoice, NO_VALUE_CHOICE};
 pub use dimensions::{
     evaluate_account_rules, parse_dimension_tags, validate_line_dimensions_pure,
@@ -228,7 +233,7 @@ inventory::submit! {
         migrations: migrations::MIGRATIONS,
         services: &[Service { id: SERVICE, factory: |services| {
             journal_approvals::bind(services.get(bilibi_workflow::SERVICE)?, services.get("base/tenancy.authentication")?)?;
-            bank_links::bind()?; chart_defaults::bind()?; fiscal::bind()?; contra::bind()?;
+            bank_links::bind()?; chart_defaults::bind()?; fiscal::bind()?; contra::bind()?; copied::bind()?;
             saved_templates::bind(services.get("base/settings.store")?)?;
             currency::bind(services.get("core/currency.currencies")?, services.get("base/settings.store")?)?;
             year_notice::bind(services.get("base/tenancy.authentication")?, services.get(people::DIRECTORY)?)?;

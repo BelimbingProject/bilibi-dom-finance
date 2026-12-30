@@ -308,6 +308,7 @@ impl Einvoice {
                 owner: Some(owner(document.id)),
                 settlement_account_ids: Vec::new(),
                 allow_withdrawn_currencies: false,
+                copied: false,
             },
         ))
     }
