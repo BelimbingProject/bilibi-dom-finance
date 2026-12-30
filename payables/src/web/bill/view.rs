@@ -148,12 +148,12 @@ impl Bill {
         if let Some(settlements) = self.settlements_card(d, units, book_units)? {
             document.push(&settlements);
         }
-        document.push(
-            &self
-                .credit_actions
-                .body(&self.pages, d.id, &d.document_type, &d.settlements, units)
-                .await?,
-        );
+        document.push(&super::super::credits::body(
+            &self.credit_actions,
+            &d.document_type,
+            &d.settlements,
+            units,
+        )?);
         let mut summary = self.summary_card(
             d,
             status.clone(),

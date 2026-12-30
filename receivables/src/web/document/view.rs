@@ -150,20 +150,15 @@ impl Document {
             &display,
             &people,
         )?);
-        document.push(
-            &self
-                .credit_actions
-                .body(
-                    &self.pages,
-                    d.id,
-                    &d.kind,
-                    &d.currency_code,
-                    d.currency_minor_units,
-                    &d.settlements,
-                    &self.figures,
-                )
-                .await?,
-        );
+        document.push(&self.credit_actions.body(
+            &d.kind,
+            &d.settlements,
+            &super::super::credits::Amounts {
+                currency: &d.currency_code,
+                units: d.currency_minor_units,
+                book: &self.figures,
+            },
+        )?);
         let mut summary = self.summary_card(&d, status, owed, &display, &people)?;
         if let Some(status) = self.mail_status.as_deref() {
             let words = match status {

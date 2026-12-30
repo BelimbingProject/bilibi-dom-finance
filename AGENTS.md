@@ -133,7 +133,7 @@ they govern this code and are not copied here.
   `{id}-description` and `{id}-body`, and a `description` field in a dialog
   named `<record>` would share its id and lose its label.
   Keep a Cancel or Close in every state of a dialog, including one whose read
-  was refused and renders no form (the three `*/src/web/opening.rs`): the
+  was refused and renders no form (`OpeningDialog`, `ledger/src/subledger/pages/opening.rs`): the
   shared `Modal` draws no X. Say that refusal in the dialog's own `Alert`, not
   its `FlashGroup`, which floats past the dialog's edge on a phone, and link
   the place that clears it (Go to opening balances).
@@ -352,6 +352,7 @@ they govern this code and are not copied here.
   method. Platform's pool guard checks every task, including read operations.
 - Add a bank account with its name and ledger account only, and map its bank's columns on its first import (`Reconciliation::preview_statement` guesses them, `import_statement_mapped` keeps them with the account in the import's own write; `reconciliation/src/web/import.rs`), never an always-open mapping form or mapping fields in the account's dialog: a person maps columns while looking at the file's rows, and a bank that changes its export is caught by the next import.
 - Change how opening registers are staged, tied out or corrected, or how an opening credit is settled, in `ledger/src/subledger.rs`, which Payables, Receivables and Fixed assets all run (`OpeningDesk`, `CreditDesk`); a module's `opening.rs` and `settlements.rs` hold only its own columns, records and exchange-rate rules, never a copy of a shared step.
+- Change the opening import dialog or the credit settlements panel in `ledger/src/subledger/pages.rs` (`OpeningDialog`, `CreditPanel`), never in one module: a module's `web/opening.rs` and `web/credits.rs` hold only its words and contracts (`OpeningPage`, `CreditPage`), its source columns and how it writes an amount (`OpeningRows`, `CreditAmounts`).
 - Register assets through `FixedAssets`, never by posting or claiming their
   acquisition entry: ordinary acquisitions freeze one whole source debit and its revision; opening registers use `import_opening_register` against approved aggregate balances, preserving source accumulation and prospective remaining life;
   projected schedules are not posted depreciation (see `fixed_assets/README.md`).
