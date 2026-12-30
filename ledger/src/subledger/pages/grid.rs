@@ -24,6 +24,7 @@ impl Grid {
             id,
             event,
             caption,
+            // no table: what an operation answered inside a dialog or panel, not a record list
             columns: ListColumns::mount(id, columns).map_err(|_| Error::Internal)?,
         })
     }
