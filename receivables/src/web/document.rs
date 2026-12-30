@@ -541,7 +541,7 @@ impl Document {
             if submitted.is_empty() {
                 let default_rt = self.fx_catalog.default_rate_type();
                 payload["rate_type"] = json!(if default_rt.is_empty() {
-                    crate::fx::DEFAULT_RATE_TYPE
+                    bilibi_finance_ledger::SPOT_RATE_TYPE
                 } else {
                     &default_rt
                 });

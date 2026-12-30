@@ -112,7 +112,7 @@ pub(super) struct Lines {
 
 /// A typed figure: plain or with thousands commas, never negative.
 fn typed(text: &str) -> Option<Decimal> {
-    Money::ungrouped(text)
+    bilibi_locale::ungrouped(text)
         .and_then(|plain| Decimal::from_str_exact(&plain).ok())
         .filter(|value| !value.is_sign_negative())
 }

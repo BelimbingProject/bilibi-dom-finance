@@ -44,13 +44,6 @@ use serde_json::{json, Value};
 /// Maximum fractional places stored in `numeric(30, 12)`.
 pub const EXCHANGE_RATE_PLACES: u32 = 12;
 
-fn as_decimal_text<S: serde::Serializer>(
-    value: &Decimal,
-    serializer: S,
-) -> std::result::Result<S::Ok, S::Error> {
-    serializer.collect_str(&value.normalize())
-}
-
 /// One company-configured exchange rate type (for example `spot` or `closing`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ExchangeRateType {
@@ -109,7 +102,7 @@ pub struct ExchangeRate {
     pub to_currency: String,
     #[serde(serialize_with = "as_text")]
     pub effective_date: Date,
-    #[serde(serialize_with = "as_decimal_text")]
+    #[serde(serialize_with = "crate::as_decimal_text")]
     pub rate: Decimal,
     pub source: Option<String>,
     pub note: Option<String>,
@@ -176,7 +169,7 @@ pub struct EffectiveExchangeRate {
     pub as_of_date: Date,
     #[serde(serialize_with = "as_text")]
     pub effective_date: Date,
-    #[serde(serialize_with = "as_decimal_text")]
+    #[serde(serialize_with = "crate::as_decimal_text")]
     pub rate: Decimal,
     pub rate_id: Option<i64>,
     pub source: Option<String>,

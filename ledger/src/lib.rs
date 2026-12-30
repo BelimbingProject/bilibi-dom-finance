@@ -106,6 +106,8 @@ mod opening_csv;
 mod opening_stage_operations;
 mod opening_stages;
 mod periods;
+mod rates;
+mod transaction_currency;
 use periods::{closing_lines, duties_reopen, Reopen};
 mod postings;
 mod saved_templates;
@@ -171,8 +173,10 @@ pub use money::{MinorUnits, Money, MoneyError};
 pub use opening::{OpeningBalances, OpeningImport, OpeningProgress};
 pub use opening_stages::{OpeningStage, OpeningStageBatch, OpeningStageState};
 pub use periods::PostingPeriodStatus;
+pub use rates::{as_decimal_text, check_rate, parse_rate, RateError, SPOT_RATE_TYPE};
 pub use saved_templates::NewChartTemplate;
 pub use totals::{ForeignAccountPosition, ForeignAccountPositions};
+pub use transaction_currency::TransactionCurrency;
 pub use year_notice::{
     open_next_year, read_next_year_notice, read_next_year_notice_in, NextYearNotice,
     NEXT_YEAR_LEAD_DAYS, OPEN_NEXT_YEAR_EVENT, YEAR_READINESS_CONTRACT,
@@ -809,13 +813,6 @@ fn as_text<T: std::fmt::Display, S: serde::Serializer>(
     serializer: S,
 ) -> std::result::Result<S::Ok, S::Error> {
     serializer.collect_str(value)
-}
-
-pub(crate) fn as_decimal_text<S: serde::Serializer>(
-    value: &rust_decimal::Decimal,
-    serializer: S,
-) -> std::result::Result<S::Ok, S::Error> {
-    serializer.collect_str(&value.normalize())
 }
 /// Bounds of [`Ledger::list_entries`]; `Default` lists the first 100.
 #[derive(Clone, Debug, Default)]

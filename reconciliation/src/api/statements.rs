@@ -95,7 +95,7 @@ impl Reconciliation {
         let book = self.ledger.get_book(db, scope, company_id).await?;
         let account_units = {
             let client = db.get().await.map_err(Error::from)?;
-            currency::minor_units_for(&**client, &book, &account.currency_code)
+            book.units_of(&**client, &account.currency_code)
                 .await
                 .map_err(ReconciliationError::Failed)?
         };
@@ -144,7 +144,8 @@ impl Reconciliation {
         let book = self.ledger.get_book(db, scope, company_id).await?;
         let prepared = {
             let client = db.get().await.map_err(Error::from)?;
-            let account_units = currency::minor_units_for(&**client, &book, &account.currency_code)
+            let account_units = book
+                .units_of(&**client, &account.currency_code)
                 .await
                 .map_err(ReconciliationError::Failed)?;
             import::prepare(

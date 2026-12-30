@@ -293,7 +293,8 @@ impl Payables {
                 .map(str::trim)
                 .filter(|v| !v.is_empty())
             {
-                let code = currency::valid_currency_shape(raw_ccy, "currency_code")?;
+                let code = bilibi_currency::normalize(raw_ccy)
+                    .ok_or_else(|| invalid("currency_code", "must be a 3-letter currency code"))?;
                 if code != b.currency_code {
                     return Err(invalid(
                         "currency_code",
@@ -316,9 +317,9 @@ impl Payables {
                     ));
                 }
             }
-            let units = currency::minor_units_for(c, &book, &b.currency_code).await?;
+            let units = book.units_of(c, &b.currency_code).await?;
             (
-                currency::CurrencySpec {
+                bilibi_finance_ledger::TransactionCurrency {
                     code: b.currency_code.clone(),
                     minor_units: units,
                     is_foreign: b.currency_code != book.currency_code,
@@ -328,6 +329,7 @@ impl Payables {
         } else {
             let spec = currency::resolve_currency_on(
                 c,
+                s,
                 &book,
                 input.currency_code.as_deref(),
                 "currency_code",
@@ -339,7 +341,7 @@ impl Payables {
                 s,
                 company,
                 &book,
-                &spec,
+                &spec.code,
                 input.exchange_rate,
                 input.document_date,
             )
@@ -584,15 +586,7 @@ impl Payables {
             .as_str()
             .unwrap_or_default()
             .to_owned();
-        currency::mark_used_on(
-            &self.currencies,
-            tx,
-            s,
-            &book_ccy,
-            &doc_ccy,
-            "currency_code",
-        )
-        .await?;
+        currency::mark_used_on(&self.ledger, tx, s, &book_ccy, &doc_ccy, "currency_code").await?;
         if bill.is_none() {
             let vendor = self
                 .vendor_read_on(
@@ -886,7 +880,7 @@ impl Payables {
                 .await?
                 .ok_or(PayablesError::PayablesNotConfigured)?
                 .1;
-            let units = crate::currency::minor_units_for(c, &book, &d.currency_code).await?;
+            let units = book.units_of(c, &d.currency_code).await?;
             let lines = matching::evaluate(
                 c,
                 s.tenant(),

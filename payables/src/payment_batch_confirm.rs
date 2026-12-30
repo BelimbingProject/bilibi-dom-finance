@@ -82,7 +82,7 @@ impl Payables {
             .ok_or(PayablesError::PaymentFormatUnavailable)?;
 
         let book = self.ledger.get_book_on(c, s, company).await?;
-        let batch_units = crate::currency::minor_units_for(c, &book, &batch.currency_code).await?;
+        let batch_units = book.units_of(c, &batch.currency_code).await?;
         let accounts = self.ledger.list_accounts_on(c, s, company).await?;
         let paid_from = accounts
             .iter()

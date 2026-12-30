@@ -137,9 +137,9 @@ impl FxCatalog {
         if self
             .rate_types
             .iter()
-            .any(|t| t.active && t.code == crate::fx::DEFAULT_RATE_TYPE)
+            .any(|t| t.active && t.code == bilibi_finance_ledger::SPOT_RATE_TYPE)
         {
-            return crate::fx::DEFAULT_RATE_TYPE.to_owned();
+            return bilibi_finance_ledger::SPOT_RATE_TYPE.to_owned();
         }
         self.rate_types
             .iter()
@@ -230,7 +230,7 @@ impl FxFormState {
         if !self.is_foreign(book_currency) {
             return Some(Decimal::ONE);
         }
-        Money::ungrouped(self.exchange_rate.trim())
+        bilibi_locale::ungrouped(self.exchange_rate.trim())
             .and_then(|s| Decimal::from_str_exact(&s).ok())
             .filter(|r| *r > Decimal::ZERO && r.scale() <= 12)
     }

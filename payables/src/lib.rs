@@ -439,7 +439,7 @@ pub struct Document {
     pub due_date: Date,
     pub currency_code: String,
     pub book_currency_code: String,
-    #[serde(serialize_with = "currency::as_decimal_text")]
+    #[serde(serialize_with = "bilibi_finance_ledger::as_decimal_text")]
     pub exchange_rate: Decimal,
     pub description: Option<String>,
     #[serde(deserialize_with = "read_money")]
@@ -682,7 +682,7 @@ pub struct DocumentPageRow {
     pub outstanding: Option<Decimal>,
     pub currency_code: String,
     pub book_currency_code: String,
-    #[serde(serialize_with = "currency::as_decimal_text")]
+    #[serde(serialize_with = "bilibi_finance_ledger::as_decimal_text")]
     pub exchange_rate: Decimal,
     pub functional_total: Decimal,
     pub functional_outstanding: Option<Decimal>,

@@ -54,7 +54,7 @@ fn parse_decimal_text(
     if trimmed.is_empty() {
         return Ok(Decimal::ZERO);
     }
-    let plain = Money::ungrouped(trimmed)
+    let plain = bilibi_locale::ungrouped(trimmed)
         .ok_or_else(|| FieldError::new(field, "must be a number, like 1,250.00").on_line(line))?;
     Decimal::from_str_exact(&plain)
         .map_err(|_| FieldError::new(field, "must be a number, like 1,250.00").on_line(line))

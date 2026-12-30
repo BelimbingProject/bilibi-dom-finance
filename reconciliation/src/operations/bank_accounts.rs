@@ -1,7 +1,7 @@
 //! Bank account list, get, create, and update agent operations.
 use super::{authorize_op, company, failure, fence, owner, positive_id, require_writable_op};
 use crate::{
-    bank_accounts, currency, BankAccountEdit, NewBankAccount, ReconciliationError, Result,
+    bank_accounts, BankAccountEdit, NewBankAccount, ReconciliationError, Result,
     MANAGE_BANK_ACCOUNTS, MODULE, VIEW,
 };
 use bilibi_agent_api::{
@@ -128,7 +128,8 @@ impl ReadHandler for GetBankAccount {
                 .await
                 .map_err(ReconciliationError::from)
                 .map_err(failure)?;
-            let minor_units = currency::minor_units_for_op(c, &book, &account.currency_code)
+            let minor_units = book
+                .units_of(c, &account.currency_code)
                 .await
                 .map_err(ReconciliationError::Failed)
                 .map_err(failure)?;
@@ -188,13 +189,12 @@ impl WriteHandler for CreateBankAccount {
                 .map(|a| (a.id, a))
                 .collect();
             let sql = c.sql_client().await?;
-            let valid =
-                bank_accounts::validate_new(sql, s.tenant(), company_id, &book, &chart, &new)
-                    .await
-                    .map_err(ReconciliationError::Failed)
-                    .map_err(failure)?
-                    .map_err(ReconciliationError::Invalid)
-                    .map_err(failure)?;
+            let valid = bank_accounts::validate_new(sql, s, company_id, &book, &chart, &new)
+                .await
+                .map_err(ReconciliationError::Failed)
+                .map_err(failure)?
+                .map_err(ReconciliationError::Invalid)
+                .map_err(failure)?;
             let review = json!({
                 "name": new.name.trim(),
                 "ledger_account_id": new.ledger_account_id,
@@ -237,13 +237,12 @@ impl WriteHandler for CreateBankAccount {
                 .into_iter()
                 .map(|a| (a.id, a))
                 .collect();
-            let valid =
-                bank_accounts::validate_new(tx.sql(), s.tenant(), company_id, &book, &chart, &new)
-                    .await
-                    .map_err(ReconciliationError::Failed)
-                    .map_err(failure)?
-                    .map_err(ReconciliationError::Invalid)
-                    .map_err(failure)?;
+            let valid = bank_accounts::validate_new(tx.sql(), s, company_id, &book, &chart, &new)
+                .await
+                .map_err(ReconciliationError::Failed)
+                .map_err(failure)?
+                .map_err(ReconciliationError::Invalid)
+                .map_err(failure)?;
             let review = json!({
                 "name": new.name.trim(),
                 "ledger_account_id": new.ledger_account_id,
@@ -331,7 +330,7 @@ impl WriteHandler for UpdateBankAccount {
             };
             let next = bank_accounts::validate_change(
                 sql,
-                s.tenant(),
+                s,
                 company_id,
                 &book,
                 &chart,
@@ -412,7 +411,7 @@ impl WriteHandler for UpdateBankAccount {
             };
             let next = bank_accounts::validate_change(
                 tx.sql(),
-                s.tenant(),
+                s,
                 company_id,
                 &book,
                 &chart,

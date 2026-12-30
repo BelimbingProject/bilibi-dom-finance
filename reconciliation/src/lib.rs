@@ -83,7 +83,6 @@ pub use mapping::{
 pub use posting::KINDS as POSTING_KINDS;
 pub use source::{OPENING_BRIDGE_SOURCE, STATEMENT_SOURCE};
 
-use bilibi_currency::Currencies;
 use bilibi_database::{Db, Error, MutationTransaction};
 use bilibi_finance_attachments::{AttachmentError, Attachments, NewFile};
 use bilibi_finance_ledger::{
@@ -106,7 +105,7 @@ inventory::submit! {
     Module {
         id: MODULE, layer: Layer::Domains,
         dependencies: &[
-            "base/agent_api", "base/authz", "base/database", "base/datetime", "base/party_ids", "base/locale", "base/menu", "base/principal_directory", "base/tenancy", "base/ui", "core/company", "core/currency", "finance/attachments", "finance/ledger",
+            "base/agent_api", "base/authz", "base/database", "base/datetime", "base/party_ids", "base/locale", "base/menu", "base/principal_directory", "base/tenancy", "base/ui", "core/company", "finance/attachments", "finance/ledger",
         ],
         migrations: &[
             ("finance-reconciliation-001-reconciliation", include_str!("../migrations/001-reconciliation.sql")),
@@ -121,7 +120,6 @@ inventory::submit! {
             let reconciliation = Arc::new(Reconciliation {
                 ledger: services.get(bilibi_finance_ledger::SERVICE)?,
                 attachments: services.get(bilibi_finance_attachments::SERVICE)?,
-                currencies: services.get(bilibi_currency::SERVICE)?,
             });
             opening_operations::bind(reconciliation.clone())?;
             operations::bind(reconciliation.clone())?;

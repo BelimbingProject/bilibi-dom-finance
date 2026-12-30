@@ -9,14 +9,13 @@
 //! the decimal places must be given, and the review says so).
 use crate::FieldError;
 use bilibi_agent_api::OperationClient;
-use bilibi_currency::{normalize, Currencies, Currency, Unusable, BASE_KEY};
+use bilibi_currency::{Currencies, Currency, Unusable, BASE_KEY};
 use bilibi_database::{Error, Result};
 use bilibi_party_ids::OrganisationId;
 use bilibi_settings::{Settings, Target};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 use std::sync::{Arc, OnceLock};
-use tokio_postgres::Row;
 
 struct Bound {
     currencies: Arc<Currencies>,
@@ -81,14 +80,9 @@ pub(crate) async fn mark_used_on_field(
     code: &str,
     field: &'static str,
 ) -> Result<std::result::Result<(), FieldError>> {
-    if tx
-        .sql()
-        .query_opt(
-            "SELECT 1 FROM currency_tenant_used WHERE tenant_id=$1 AND code=$2",
-            &[&scope.tenant(), &code],
-        )
+    if get(tx.sql(), scope, code)
         .await?
-        .is_some()
+        .is_some_and(|currency| currency.used)
     {
         return Ok(Ok(()));
     }
@@ -111,71 +105,23 @@ impl Reference {
 }
 
 async fn reference(client: &dyn OperationClient) -> Result<Reference> {
-    // `TODO(platform)`: Core offers no capability-free "is the catalog
-    // installed" read; its `catalog` needs the view capability and a
-    // `GenericClient`.
-    let installed = client
-        .query_opt("SELECT 1 FROM currencies LIMIT 1", &[])
-        .await?
-        .is_some();
-    Ok(if installed {
+    let sql = client.sql_client().await?;
+    Ok(if bound()?.currencies.is_installed(sql).await? {
         Reference::Listed
     } else {
         Reference::Unavailable
     })
 }
 
-// Core's `Currencies` reads take a `GenericClient`, which the handed
-// `OperationClient` is not, and a pooled connection taken under the company
-// lock can exhaust the pool. These reads run Core's own catalog query
-// (`currencies` joined to the tenant's `currency_tenant_used` rows) on the
-// connection the caller already holds. `TODO(platform)`: drop them once
-// `Currencies` reads through the object-safe client.
-const COLUMNS: &str =
-    "c.code,c.numeric_code,c.name,c.common_names,c.minor_units,c.withdrawn,(u.code IS NOT NULL) AS used";
-const FROM: &str =
-    "FROM currencies c LEFT JOIN currency_tenant_used u ON u.tenant_id=$1 AND u.code=c.code";
-
-fn listed(row: &Row) -> Currency {
-    Currency {
-        code: row.get("code"),
-        numeric_code: row.get("numeric_code"),
-        name: row.get("name"),
-        common_names: row.get("common_names"),
-        minor_units: row.get::<_, i16>("minor_units") as u32,
-        withdrawn: row.get("withdrawn"),
-        used: row.get("used"),
-    }
-}
-
 async fn get(client: &dyn OperationClient, scope: &Scope, code: &str) -> Result<Option<Currency>> {
-    let Some(code) = normalize(code) else {
-        return Ok(None);
-    };
-    Ok(client
-        .query_opt(
-            &format!("SELECT {COLUMNS} {FROM} WHERE c.code=$2"),
-            &[&scope.tenant(), &code],
-        )
-        .await?
-        .as_ref()
-        .map(listed))
+    let sql = client.sql_client().await?;
+    bound()?.currencies.get(sql, scope, code).await
 }
 
-/// Every current (not withdrawn) currency of the catalog, the ones the
-/// tenant has used first, as Core's `current` orders them.
-async fn current(client: &dyn OperationClient, scope: &Scope) -> Result<Vec<Currency>> {
-    Ok(client
-        .query(
-            &format!(
-                "SELECT {COLUMNS} {FROM} WHERE NOT c.withdrawn ORDER BY (u.code IS NULL), c.code"
-            ),
-            &[&scope.tenant()],
-        )
-        .await?
-        .iter()
-        .map(listed)
-        .collect())
+/// The decimal places of a code on Core's list, withdrawn codes included.
+pub(crate) async fn minor_units(client: &dyn OperationClient, code: &str) -> Result<Option<u32>> {
+    let sql = client.sql_client().await?;
+    bound()?.currencies.minor_units(sql, code).await
 }
 
 /// The same answer for a review, which only reads, on the connection it
@@ -224,11 +170,13 @@ async fn decide(
     if reference(client).await? == Reference::Unavailable {
         return Ok(Ok(None));
     }
-    Ok(match get(client, scope, code).await? {
-        Some(currency) if currency.withdrawn => Err(refusal(field, Unusable::Withdrawn)),
-        Some(currency) => Ok(Some(currency)),
-        None => Err(refusal(field, Unusable::Unknown)),
-    })
+    let sql = client.sql_client().await?;
+    Ok(bound()?
+        .currencies
+        .preview_check(sql, scope, code)
+        .await?
+        .map(Some)
+        .map_err(|why| refusal(field, why)))
 }
 
 /// The decimal places a book opens with when none are given, or the field
@@ -293,7 +241,8 @@ pub(crate) async fn options(
     let bound = bound()?;
     let reference = reference(client).await?;
     let offered = if reference == Reference::Listed {
-        current(client, scope).await?
+        let sql = client.sql_client().await?;
+        bound.currencies.current(sql, scope).await?
     } else {
         Vec::new()
     };

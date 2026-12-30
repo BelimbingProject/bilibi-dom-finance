@@ -10,7 +10,7 @@ use bilibi_agent_api::{
     WriteHandler, DEFINITIONS,
 };
 use bilibi_database::{Error, MutationTransaction};
-use bilibi_finance_ledger::{Money, MANAGE_ACCOUNTS};
+use bilibi_finance_ledger::MANAGE_ACCOUNTS;
 use bilibi_module_registry::{Contribution, Provenance, RegistryError};
 use bilibi_party_ids::OrganisationId;
 use bilibi_settings::Target;
@@ -126,7 +126,7 @@ fn ratio_input(input: &Value) -> bilibi_agent_api::Result<Vec<RatioRow>> {
 fn share_input(input: &Value) -> bilibi_agent_api::Result<Vec<ShareCount>> {
     let mut typed = input["share_counts"].clone();
     for count in typed.as_array_mut().into_iter().flatten() {
-        if let Some(plain) = count["shares"].as_str().and_then(Money::ungrouped) {
+        if let Some(plain) = count["shares"].as_str().and_then(bilibi_locale::ungrouped) {
             count["shares"] = json!(plain);
         }
     }

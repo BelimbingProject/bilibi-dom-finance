@@ -2,17 +2,16 @@
 //! conversion, and realized FX gain/loss posting helpers for Receivables.
 use crate::{invalid, FieldError, ReceivableError as R, Receivables, Result};
 use bilibi_agent_api::OperationClient;
-use bilibi_currency::{normalize, Currency, Unusable};
+use bilibi_currency::{normalize, Unusable};
 use bilibi_database::{Error, MutationTransaction};
 use bilibi_finance_ledger::{
-    Account, AccountType, LedgerError, LineDimensionTag, MinorUnits, Money, NewLine,
+    check_rate, Account, AccountType, LedgerError, LineDimensionTag, MinorUnits, Money, NewLine,
+    SPOT_RATE_TYPE,
 };
 use bilibi_tenancy::Scope;
 use jiff::civil::Date;
 use rust_decimal::Decimal;
 use serde_json::Value;
-
-pub(crate) const DEFAULT_RATE_TYPE: &str = "spot";
 
 #[derive(Clone, Debug)]
 pub(crate) struct ResolvedCurrency {
@@ -33,42 +32,6 @@ pub(crate) struct PostingRate {
     pub effective_rate_id: Option<i64>,
 }
 
-const CURRENCY_COLUMNS: &str =
-    "c.code,c.numeric_code,c.name,c.common_names,c.minor_units,c.withdrawn,(u.code IS NOT NULL) AS used";
-const CURRENCY_FROM: &str =
-    "FROM currencies c LEFT JOIN currency_tenant_used u ON u.tenant_id=$1 AND u.code=c.code";
-
-pub(crate) async fn catalog_installed(
-    client: &dyn OperationClient,
-) -> std::result::Result<bool, Error> {
-    Ok(client
-        .query_opt("SELECT 1 FROM currencies LIMIT 1", &[])
-        .await?
-        .is_some())
-}
-
-async fn find_currency(
-    client: &dyn OperationClient,
-    scope: &Scope,
-    code: &str,
-) -> std::result::Result<Option<Currency>, Error> {
-    Ok(client
-        .query_opt(
-            &format!("SELECT {CURRENCY_COLUMNS} {CURRENCY_FROM} WHERE c.code=$2"),
-            &[&scope.tenant(), &code],
-        )
-        .await?
-        .map(|row| Currency {
-            code: row.get("code"),
-            numeric_code: row.get("numeric_code"),
-            name: row.get("name"),
-            common_names: row.get("common_names"),
-            minor_units: row.get::<_, i16>("minor_units") as u32,
-            withdrawn: row.get("withdrawn"),
-            used: row.get("used"),
-        }))
-}
-
 pub(crate) fn parse_exchange_rate(raw: Option<&Value>, field: &str) -> Result<Option<Decimal>> {
     let Some(value) = raw else {
         return Ok(None);
@@ -82,7 +45,7 @@ pub(crate) fn parse_exchange_rate(raw: Option<&Value>, field: &str) -> Result<Op
             if trimmed.is_empty() {
                 return Ok(None);
             }
-            Money::ungrouped(trimmed).ok_or_else(|| {
+            bilibi_locale::ungrouped(trimmed).ok_or_else(|| {
                 invalid(
                     field,
                     "must be a positive number with up to 12 decimal places",
@@ -103,15 +66,12 @@ pub(crate) fn parse_exchange_rate(raw: Option<&Value>, field: &str) -> Result<Op
             "must be a positive number with up to 12 decimal places",
         )
     })?;
-    let normalized = rate.normalize();
-    let max_rate = Decimal::from(1_000_000_000_000_000_000_i64);
-    if normalized <= Decimal::ZERO || normalized >= max_rate || normalized.scale() > 12 {
-        return Err(invalid(
+    check_rate(rate).map(Some).map_err(|_| {
+        invalid(
             field,
-            "must be greater than zero, less than 1E+18, and have at most 12 decimal places",
-        ));
-    }
-    Ok(Some(normalized))
+            "must be greater than zero, less than 1E+12, and have at most 12 decimal places",
+        )
+    })
 }
 
 pub(crate) fn parse_rate_type(raw: Option<&Value>, field: &str) -> Result<Option<String>> {
@@ -466,7 +426,10 @@ impl Receivables {
                 minor_units,
             });
         }
-        let has_catalog = catalog_installed(client).await?;
+        let has_catalog = self
+            .currencies
+            .is_installed(client.sql_client().await?)
+            .await?;
         self.resolve_foreign_currency_code(client, scope, &candidate, field, false, has_catalog)
             .await
     }
@@ -486,7 +449,11 @@ impl Receivables {
                 "needs the Core Currency catalog; choose the book's currency",
             ));
         }
-        let Some(currency) = find_currency(client, scope, candidate).await? else {
+        let found = self
+            .currencies
+            .get(client.sql_client().await?, scope, candidate)
+            .await?;
+        let Some(currency) = found else {
             return Err(invalid(field, Unusable::Unknown.message()));
         };
         if currency.withdrawn && !allow_withdrawn {
@@ -561,7 +528,7 @@ impl Receivables {
                 rate_type: None,
             });
         }
-        let rate_type = explicit_rate_type.unwrap_or_else(|| DEFAULT_RATE_TYPE.to_owned());
+        let rate_type = explicit_rate_type.unwrap_or_else(|| SPOT_RATE_TYPE.to_owned());
         let Some(date) = issue_date else {
             return Ok(ResolvedRate {
                 exchange_rate: None,
@@ -648,7 +615,7 @@ impl Receivables {
                 effective_rate_id: None,
             });
         }
-        let rate_type = explicit_rate_type.unwrap_or_else(|| DEFAULT_RATE_TYPE.to_owned());
+        let rate_type = explicit_rate_type.unwrap_or_else(|| SPOT_RATE_TYPE.to_owned());
         let found = self
             .ledger
             .lookup_exchange_rate_on(

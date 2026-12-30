@@ -8,7 +8,7 @@ use bilibi_agent_api::{
     WriteHandler, DEFINITIONS,
 };
 use bilibi_database::MutationTransaction;
-use bilibi_finance_ledger::{Money, MANAGE_ACCOUNTS};
+use bilibi_finance_ledger::MANAGE_ACCOUNTS;
 use bilibi_module_registry::{Contribution, Provenance, RegistryError};
 use bilibi_party_ids::OrganisationId;
 use bilibi_tenancy::Scope;
@@ -57,7 +57,7 @@ fn account(input: &Value) -> bilibi_agent_api::Result<i64> {
 fn decimal(value: &Value) -> Option<Decimal> {
     match value {
         Value::String(text) => {
-            Money::ungrouped(text).and_then(|text| Decimal::from_str(&text).ok())
+            bilibi_locale::ungrouped(text).and_then(|text| Decimal::from_str(&text).ok())
         }
         Value::Number(number) => Decimal::from_str(&number.to_string()).ok(),
         _ => None,

@@ -59,7 +59,7 @@ pub struct PaymentRequest {
     pub amount: Money,
     pub currency_code: String,
     pub book_currency_code: String,
-    #[serde(serialize_with = "currency::as_decimal_text")]
+    #[serde(serialize_with = "bilibi_finance_ledger::as_decimal_text")]
     pub exchange_rate: Decimal,
     pub functional_amount: Money,
     pub reference: Option<String>,
@@ -99,7 +99,7 @@ pub struct Payment {
     pub amount: Money,
     pub currency_code: String,
     pub book_currency_code: String,
-    #[serde(serialize_with = "currency::as_decimal_text")]
+    #[serde(serialize_with = "bilibi_finance_ledger::as_decimal_text")]
     pub exchange_rate: Decimal,
     pub functional_amount: Money,
     pub realized_fx_gain_loss: Money,
@@ -229,7 +229,7 @@ impl Payables {
             .validate_payment(tx.sql(), s, company, input, false)
             .await?;
         currency::mark_used_on(
-            &self.currencies,
+            &self.ledger,
             tx,
             s,
             &plan.book_currency_code,
@@ -579,8 +579,8 @@ impl Payables {
             .ok_or_else(|| invalid("allocations", "is not a document of this company"))?;
         let key = first_bill.party.key.clone();
         let pay_currency = first_bill.currency_code.clone();
-        let txn_units = currency::minor_units_for(c, &book, &pay_currency).await?;
-        let currency_spec = currency::CurrencySpec {
+        let txn_units = book.units_of(c, &pay_currency).await?;
+        let currency_spec = bilibi_finance_ledger::TransactionCurrency {
             code: pay_currency.clone(),
             minor_units: txn_units,
             is_foreign: pay_currency != book.currency_code,
@@ -591,7 +591,7 @@ impl Payables {
             s,
             company,
             &book,
-            &currency_spec,
+            &currency_spec.code,
             input.exchange_rate,
             input.payment_date,
         )

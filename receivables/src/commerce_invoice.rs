@@ -416,7 +416,7 @@ fn source_decimal(value: &Value) -> Result<Option<Decimal>> {
     match value {
         Value::Null => Ok(None),
         Value::String(text) if text.trim().is_empty() => Ok(None),
-        Value::String(text) => bilibi_finance_ledger::Money::ungrouped(text.trim())
+        Value::String(text) => bilibi_locale::ungrouped(text.trim())
             .and_then(|plain| plain.parse().ok())
             .map(Some)
             .ok_or_else(|| crate::invalid("lines", "Check the amounts on the sale.")),

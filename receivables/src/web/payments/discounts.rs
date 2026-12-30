@@ -285,7 +285,7 @@ pub(super) fn totals(
     let parse = |key: &str| {
         values
             .get(key)
-            .and_then(|t| Money::ungrouped(t.trim()))
+            .and_then(|t| bilibi_locale::ungrouped(t.trim()))
             .and_then(|s| s.parse::<Decimal>().ok())
             .unwrap_or(Decimal::ZERO)
     };
@@ -318,7 +318,7 @@ pub(super) fn apply_oldest(
 ) {
     let mut left = values
         .get("amount")
-        .and_then(|t| Money::ungrouped(t.trim()))
+        .and_then(|t| bilibi_locale::ungrouped(t.trim()))
         .and_then(|s| s.parse::<Decimal>().ok())
         .unwrap_or(Decimal::ZERO);
     let payment_date = values

@@ -225,7 +225,7 @@ impl ContraPayablesSide for Side {
             let mut items = Vec::with_capacity(rows.len());
             for row in rows {
                 let currency_code: String = row.get(5);
-                let units = crate::currency::minor_units_for(client, &book, &currency_code).await?;
+                let units = book.units_of(client, &currency_code).await?;
                 let units_i16 = i16::from(units.get());
                 items.push(ContraOpenItem {
                     id: row.get(0),
@@ -313,7 +313,7 @@ impl ContraPayablesSide for Side {
             }
 
             let currency_code: String = row.get(6);
-            let txn_units = crate::currency::minor_units_for(client, &book, &currency_code).await?;
+            let txn_units = book.units_of(client, &currency_code).await?;
             let lowest =
                 balances::lowest(client, tenant, company_id, document_id, contra_date).await?;
             let available = Money::new(lowest.amount(), txn_units).map_err(|_| {

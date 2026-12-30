@@ -1,7 +1,7 @@
 //! Bilimbi Receivables changesets: cast only editable fields, then validate
 //! effective values. Calculated and immutable attributes never enter SQL.
 use crate::{invalid, Result};
-use bilibi_finance_ledger::{Account, AccountType, Money};
+use bilibi_finance_ledger::{Account, AccountType};
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
 
@@ -98,7 +98,7 @@ pub(crate) fn decimal(
     };
     // A typed figure may carry thousands commas ("1,250.00"), as the pages
     // show amounts; anything else that is not a number says what is expected.
-    let (negative, digits, exponent) = Money::ungrouped(&text)
+    let (negative, digits, exponent) = bilibi_locale::ungrouped(&text)
         .and_then(|plain| decimal_parts(&plain))
         .ok_or_else(|| invalid(field, not_a_number(field)))?;
     if negative || (positive && digits.is_empty()) {

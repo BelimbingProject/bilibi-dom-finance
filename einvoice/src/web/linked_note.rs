@@ -133,8 +133,10 @@ fn suggested_number(doc_type: &str, original_code: &str) -> String {
     number
 }
 
+/// A typed figure without its thousands commas. Text with any other comma
+/// stays as typed, so it is refused instead of reading `1,25` as 125.
 fn clean_decimal(raw: &str) -> String {
-    raw.trim().replace(',', "")
+    bilibi_locale::ungrouped(raw).unwrap_or_else(|| raw.trim().to_owned())
 }
 
 fn line_field(path: &str) -> Option<(usize, &str)> {

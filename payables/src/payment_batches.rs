@@ -191,7 +191,7 @@ impl Payables {
                 }
                 units
             } else {
-                let units = crate::currency::minor_units_for(c, &book, &p.currency_code).await?;
+                let units = book.units_of(c, &p.currency_code).await?;
                 batch_currency = Some((p.currency_code.clone(), units));
                 units
             };

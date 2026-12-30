@@ -41,7 +41,8 @@ impl Reconciliation {
             .ledger
             .get_book_on(&**client, scope, company_id)
             .await?;
-        let account_units = currency::minor_units_for(&**client, &book, &account.currency_code)
+        let account_units = book
+            .units_of(&**client, &account.currency_code)
             .await
             .map_err(ReconciliationError::Failed)?;
         let (end_date, balance) = crate::reconciliations::opening(
@@ -118,7 +119,8 @@ impl Reconciliation {
             Some(book) => book,
             None => self.ledger.get_book_on(sql, scope, company_id).await?,
         };
-        let account_units = currency::minor_units_for(sql, &book, &account.currency_code)
+        let account_units = book
+            .units_of(sql, &account.currency_code)
             .await
             .map_err(ReconciliationError::Failed)?;
         let opening =
@@ -525,7 +527,8 @@ impl Reconciliation {
                     .find(|event| event.action == "finalised")
                     .ok_or(Error::Internal)?;
                 let book = self.ledger.get_book_on(client, scope, company_id).await?;
-                let account_units = currency::minor_units_for(client, &book, &found.currency_code)
+                let account_units = book
+                    .units_of(client, &found.currency_code)
                     .await
                     .map_err(ReconciliationError::Failed)?;
                 Some(Figures {

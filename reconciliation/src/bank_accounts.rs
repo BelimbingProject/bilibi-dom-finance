@@ -8,6 +8,7 @@ use crate::{
 };
 use bilibi_database::{Change, Result};
 use bilibi_finance_ledger::{Account, AccountType, Book};
+use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use tokio_postgres::{GenericClient, Row};
@@ -129,16 +130,18 @@ pub(crate) async fn has_reconciliation_activity(
 
 pub(crate) async fn validate_new(
     client: &(impl GenericClient + Sync),
-    tenant: i64,
+    scope: &Scope,
     company_id: i64,
     book: &Book,
     chart: &HashMap<i64, Account>,
     new: &NewBankAccount,
 ) -> Result<std::result::Result<ValidNew, Vec<FieldError>>> {
+    let tenant = scope.tenant();
     let mut errors = Vec::new();
     let name = name(&new.name, &mut errors);
     let currency_code = match currency::resolve_currency(
         client,
+        scope,
         book,
         new.currency_code.as_deref(),
         "currency_code",
@@ -311,7 +314,7 @@ pub(crate) struct Next {
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn validate_change(
     client: &(impl GenericClient + Sync),
-    tenant: i64,
+    scope: &Scope,
     company_id: i64,
     book: &Book,
     chart: &HashMap<i64, Account>,
@@ -319,6 +322,7 @@ pub(crate) async fn validate_change(
     change: &BankAccountEdit,
     has_ledger_entries: bool,
 ) -> Result<std::result::Result<Option<Next>, Vec<FieldError>>> {
+    let tenant = scope.tenant();
     let mut errors = Vec::new();
     let mut next = current.clone();
     let mut fields = Vec::new();
@@ -330,7 +334,9 @@ pub(crate) async fn validate_change(
         }
     }
     if let Some(requested) = &change.currency_code {
-        match currency::resolve_currency(client, book, Some(requested), "currency_code").await {
+        match currency::resolve_currency(client, scope, book, Some(requested), "currency_code")
+            .await
+        {
             Ok(spec) => {
                 if spec.code != current.currency_code {
                     let locked = has_ledger_entries

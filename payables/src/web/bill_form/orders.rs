@@ -80,7 +80,7 @@ impl Line {
                 .all(|text| text.trim().is_empty())
     }
     pub(super) fn typed_quantity(&self) -> Option<Decimal> {
-        Money::ungrouped(&self.quantity)
+        bilibi_locale::ungrouped(&self.quantity)
             .and_then(|q| Decimal::from_str_exact(&q).ok())
             .filter(|q| *q > Decimal::ZERO && q.normalize().scale() <= 4)
     }

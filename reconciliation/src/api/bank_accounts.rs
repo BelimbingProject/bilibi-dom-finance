@@ -216,18 +216,12 @@ impl Reconciliation {
             .into_iter()
             .map(|account| (account.id, account))
             .collect();
-        let valid = crate::bank_accounts::validate_new(
-            tx.sql(),
-            scope.tenant(),
-            company_id,
-            &book,
-            &chart,
-            new,
-        )
-        .await?
-        .map_err(ReconciliationError::Invalid)?;
+        let valid =
+            crate::bank_accounts::validate_new(tx.sql(), scope, company_id, &book, &chart, new)
+                .await?
+                .map_err(ReconciliationError::Invalid)?;
         currency::mark_used_on(
-            &self.currencies,
+            &self.ledger,
             tx,
             scope,
             &book.currency_code,
@@ -326,7 +320,7 @@ impl Reconciliation {
         };
         let Some(next) = crate::bank_accounts::validate_change(
             tx.sql(),
-            tenant,
+            scope,
             company_id,
             &book,
             &chart,
@@ -341,7 +335,7 @@ impl Reconciliation {
         };
         if next.account.currency_code != current.currency_code {
             currency::mark_used_on(
-                &self.currencies,
+                &self.ledger,
                 tx,
                 scope,
                 &book.currency_code,
