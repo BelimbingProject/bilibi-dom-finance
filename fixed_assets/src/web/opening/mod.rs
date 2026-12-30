@@ -488,7 +488,7 @@ impl Opening {
                     let fields = params::form_values_checked(
                         value,
                         "conversion",
-                        crate::opening_csv::MAX_BYTES,
+                        bilibi_finance_ledger::subledger::MAX_SOURCE_BYTES,
                     )
                     .map_err(Error::refused)?;
                     self.values = json!(fields);
