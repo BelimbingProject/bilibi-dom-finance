@@ -5,7 +5,8 @@
 //! company that started from the same template, and a later template edit never
 //! reaches a book. Applying never changes a chart that has accounts.
 use crate::{
-    accounts, AccountType, ChartTemplate, ChartTemplateRow, ChartTemplateSection, LedgerError,
+    accounts, saved_templates, AccountType, ChartTemplate, ChartTemplatePreview, ChartTemplateRow,
+    ChartTemplateSection, LedgerError,
 };
 use bilibi_agent_api::OperationClient;
 use bilibi_database::Result;
@@ -202,4 +203,33 @@ pub(crate) async fn existing(
         .map(|row| row.code.clone())
         .collect();
     Ok((chart.len(), conflicts))
+}
+
+/// The starter chart `key` with the optional `sections` chosen, against the
+/// company's chart as it is now.
+pub(crate) async fn chart_template_preview(
+    client: &dyn bilibi_agent_api::OperationClient,
+    tenant: i64,
+    company_id: i64,
+    key: &str,
+    sections: &[String],
+) -> crate::Result<ChartTemplatePreview> {
+    let template = saved_templates::require(client, tenant, key).await?;
+    let rows = select(&template, sections)?;
+    let (existing_rows, conflicting_codes) = existing(client, tenant, company_id, &rows).await?;
+    Ok(ChartTemplatePreview {
+        chosen_sections: template
+            .sections
+            .iter()
+            .filter(|s| sections.contains(&s.key))
+            .map(|s| s.key.clone())
+            .collect(),
+        template: ChartTemplate {
+            rows: rows.into_iter().cloned().collect(),
+            ..template.clone()
+        },
+        existing_rows,
+        conflicting_codes,
+        applicable: existing_rows == 0,
+    })
 }
