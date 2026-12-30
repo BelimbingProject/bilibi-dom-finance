@@ -259,10 +259,10 @@ impl Setup {
                 }) {
                     body.push(&render(Card {
                         id: "home-invoice-setup",
-                        title: "Before your first invoice",
+                        title: "Invoice setup",
                         body: render(Button {
                             href: "/finance/receivables/invoices",
-                            body: Html::text(&format!("Invoice setup · {}", step.title)),
+                            body: Html::text(&step.title),
                             ..Button::default()
                         })?,
                         ..Card::default()

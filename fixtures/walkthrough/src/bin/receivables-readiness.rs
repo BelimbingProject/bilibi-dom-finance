@@ -229,7 +229,7 @@ async fn main() -> Outcome<()> {
     // 3. Invoices page shows the setup checklist with direct links while not ready.
     let html = invoices_html(db, &pages, &manager).await?;
     assert!(html.contains("id=\"receivables-readiness-card\""));
-    assert!(html.contains("Before your first invoice"));
+    assert!(html.contains("Invoice setup"));
     for item in &initial.items {
         assert!(
             html.contains(&format!(

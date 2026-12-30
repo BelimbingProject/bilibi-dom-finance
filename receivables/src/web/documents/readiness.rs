@@ -105,9 +105,9 @@ impl ReadinessPanel {
         {
             "Ask your accountant to finish invoice setup.".to_owned()
         } else if missing == 1 {
-            "1 setup step remaining before you can create and issue an invoice.".to_owned()
+            "1 step remaining.".to_owned()
         } else {
-            format!("{missing} setup steps remaining before you can create and issue an invoice.")
+            format!("{missing} steps remaining.")
         };
         let mut rows = Vec::with_capacity(readiness.items.len());
         for item in &readiness.items {
@@ -143,7 +143,7 @@ impl ReadinessPanel {
         let mut table = FlexTable::new(&self.columns.id, self.columns.flex_columns(), rows)
             .phone_columns(&["step", "status", "detail"]);
         table.event = "readiness_grid";
-        table.caption = "First-invoice setup checklist";
+        table.caption = "Invoice setup checklist";
         table.framed = false;
         self.columns.apply_to(&mut table);
         table.empty = Some(TableEmpty::Content(Html::text(
@@ -151,7 +151,7 @@ impl ReadinessPanel {
         )));
         body.push(&render(SectionHeading {
             id: "receivables-readiness-heading",
-            title: "Before your first invoice",
+            title: "Invoice setup",
             description: &description,
             ..SectionHeading::default()
         })?);
