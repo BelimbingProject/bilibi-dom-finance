@@ -77,13 +77,18 @@ they govern this code and are not copied here.
   closure that returns no `Change` poisons the transaction, and the live
   transport treats those two errors as fatal.
 - Take a book's currency and its standard decimal places from Core Currency (`ledger/src/currency.rs`, `core/currency` README), never a free-text code (except when Core's currency list is not installed) or a list of your own; a page offers the `finance.ledger.book.currencies` contract's options in a `Combobox` and shows the review's `currency` facts, so a person and an agent see the same name, places and nonstandard flag. Any current currency may be chosen: Core's `check` in the book's own write (`currency::choose_on`) marks it used, and the options list used currencies first; there is no enable step and never a trip to the Currencies page first.
+- A document's, payment's or account's currency, its decimal places and its
+  exchange rate are the Ledger's answers (`Book::currency_for`,
+  `Book::units_of`, `Ledger::transaction_rate`,
+  `Ledger::mark_transaction_currency`, `parse_rate`, `check_rate`), never a
+  module's own copy, and never a `SELECT` on Core's `currencies` table.
 - Hold amounts as `Money` built with the book's `MinorUnits` (`Money::parse`,
   `Money::new`), never a bare `Decimal` from input: the columns are
   `numeric(20,4)`, and an amount finer than the book's minor units is refused
   by the type, not rounded by PostgreSQL. A typed amount goes through
   `Money::parse`, which accepts thousands commas (`1,250.00`); a figure parser
-  of a module's own (a quantity, a unit price) first calls `Money::ungrouped`
-  (`receivables/src/validation.rs`), never refuses the way the pages show
+  of a module's own (a quantity, a unit price) first calls
+  `bilibi_locale::ungrouped` (`receivables/src/validation.rs`), never refuses the way the pages show
   amounts, and says what to type when it still fails.
 - Prove behaviour with `fixtures/walkthrough` on a disposable database
   (`cargo run -p bilibi-finance-walkthrough-fixture`), extending its chart and
