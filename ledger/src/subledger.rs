@@ -6,7 +6,8 @@
 //! exchange-rate rules and what depends on an item. Reading the source,
 //! retaining it in batches, account classification, tying the register to the
 //! opening entry, the recorded decision, and posting or reversing a credit
-//! settlement are here, so the modules cannot drift apart.
+//! settlement are here, so the modules cannot drift apart. So are the pages over
+//! them ([`pages`]).
 //!
 //! The tables stay each module's own. This code reads and writes them only
 //! under the prefix the module passes in, on the connection and in the
@@ -16,6 +17,7 @@ mod clearing;
 mod credits;
 mod desk;
 mod operations;
+pub mod pages;
 mod register;
 mod source;
 mod stages;
