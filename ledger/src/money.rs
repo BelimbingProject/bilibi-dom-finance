@@ -177,3 +177,54 @@ impl fmt::Display for Money {
         self.0.fmt(f)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const YEN: MinorUnits = MinorUnits(0);
+    const CENTS: MinorUnits = MinorUnits(2);
+
+    fn amount(text: &str) -> Decimal {
+        text.parse().unwrap()
+    }
+
+    #[test]
+    fn an_amount_finer_than_the_book_is_refused_not_rounded() {
+        assert!(Money::new(amount("1.500"), CENTS).is_ok());
+        assert_eq!(
+            Money::new(amount("1.505"), CENTS),
+            Err(MoneyError::TooFine(CENTS))
+        );
+        assert_eq!(Money::parse("1.5", YEN), Err(MoneyError::TooFine(YEN)));
+        assert!(Money::new(amount("9999999999999999.99"), CENTS).is_ok());
+        assert_eq!(
+            Money::new(amount("-10000000000000000"), CENTS),
+            Err(MoneyError::TooLarge)
+        );
+    }
+
+    #[test]
+    fn a_decimal_comma_is_refused_never_read_as_a_larger_amount() {
+        assert_eq!(
+            Money::parse("-1,250.00", CENTS),
+            Money::new(amount("-1250"), CENTS)
+        );
+        for typed in ["1,25", "12,3456", "1.250,00", ",500", "1,,000"] {
+            assert_eq!(Money::parse(typed, CENTS), Err(MoneyError::Unparsable));
+        }
+    }
+
+    #[test]
+    fn a_conversion_rounds_half_away_from_zero_to_the_book() {
+        for (foreign, rate, units, book) in [
+            ("1.00", "4.725", CENTS, "4.73"),
+            ("-1.00", "4.725", CENTS, "-4.73"),
+            ("1.00", "4.7249", CENTS, "4.72"),
+            ("3.00", "150.5", YEN, "452"),
+        ] {
+            let converted = Money::convert(amount(foreign), amount(rate), units).unwrap();
+            assert_eq!(converted.amount(), amount(book));
+        }
+    }
+}

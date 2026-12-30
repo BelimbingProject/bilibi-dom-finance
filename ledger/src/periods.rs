@@ -657,3 +657,34 @@ impl crate::Ledger {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_year_end_close_moves_the_profit_to_retained_earnings_and_balances() {
+        let balance = |account_id, net| ClosingBalance {
+            account_id,
+            net: Decimal::new(net, 2),
+            dimensions: Vec::new(),
+        };
+        // Income 1,000.00 (a credit) against expenses of 400.05.
+        let lines = closing_lines(&[balance(1, -100_000), balance(2, 40_005)], 3);
+        let sides: Vec<(i64, String, String)> = lines
+            .iter()
+            .map(|l| (l.account_id, l.debit.to_string(), l.credit.to_string()))
+            .collect();
+        let side = |id, debit: &str, credit: &str| (id, debit.to_owned(), credit.to_owned());
+        assert_eq!(
+            sides,
+            [
+                side(1, "1000", "0"),
+                side(2, "0", "400.05"),
+                side(3, "0", "599.95"),
+            ]
+        );
+        // A year that breaks even posts nothing to retained earnings.
+        assert_eq!(closing_lines(&[balance(1, -5), balance(2, 5)], 3).len(), 2);
+    }
+}
