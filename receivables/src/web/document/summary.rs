@@ -83,18 +83,17 @@ impl Document {
         }
         match d.status.as_str() {
             "issued" => {
-                items.push(f::fact_html(
-                    "Journal",
-                    EntryLink::html(d.ledger_entry_id, d.ledger_entry_number)?,
-                ));
-                if let Some(id) = d
-                    .receivable_account_id
-                    .filter(|_| !self.accounts.is_empty())
-                {
+                if !self.accounts.is_empty() {
                     items.push(f::fact_html(
-                        "Receivable account",
-                        account_html(&self.accounts, id)?,
+                        "Journal",
+                        EntryLink::html(d.ledger_entry_id, d.ledger_entry_number)?,
                     ));
+                    if let Some(id) = d.receivable_account_id {
+                        items.push(f::fact_html(
+                            "Receivable account",
+                            account_html(&self.accounts, id)?,
+                        ));
+                    }
                 }
                 if let Some(einvoice) = self.einvoice(d)? {
                     items.push(f::fact_html("E-invoice", einvoice));
