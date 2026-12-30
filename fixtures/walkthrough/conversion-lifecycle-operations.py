@@ -90,7 +90,7 @@ def plan(channel, ops, who="manager"):
 
 
 def commit(channel, ops, review, who="manager"):
-    return invoke(channel, "commit", {"operations": ops}, who)
+    return invoke(channel, "commit", {"operations": ops, "request_key": review["request_key"]}, who)
 
 
 def write(channel, key, company, who="approver", **values):
@@ -150,7 +150,7 @@ for module,values in inputs.items():
     require(committed["results"][0]["result"]["result"]["record"]["state"]=="committed","staging commit state")
     refused(channel,key+".stage",company,"different source bytes",who="manager",**(staged|{"csv":changed_csv+"extra"}))
     finalize=staged|{"staged":True,"csv":""}
-    refused(channel,key+".import",company,"separation",who="manager",**finalize)
+    refused(channel,key+".import",company,"Someone else must approve this",who="manager",**finalize)
     ops=[operation(key+".import",company,**finalize)]
     preview=plan(channel,ops,"approver")
     require(preview.get("valid") is True,"replacement preview refused")
