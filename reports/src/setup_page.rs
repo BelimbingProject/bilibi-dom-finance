@@ -872,7 +872,6 @@ impl LiveState<Scope, Error> for DashboardSetup {
                 title: "Finance setup",
                 description: &description,
                 actions,
-                class: "mb-0",
                 ..SectionHeading::default()
             })?;
             let card = render(Card {

@@ -402,9 +402,10 @@ impl Years {
                     id: "ledger-year-modal",
                     title: &year_title,
                     cancel_event: "close_dialog",
-                    description:
-                        "Years run in whole calendar months and follow one another without gaps.",
-                    body: self.open_form(scope, &companies, opening)?,
+                    // A year is append-only in the database, and this form is
+                    // the only step, so it says so before the person opens one.
+                    description: "A fiscal year cannot be changed or removed once opened.",
+                    body: self.open_form(&companies, opening)?,
                     ..Modal::default()
                 })?);
             }
@@ -728,7 +729,7 @@ impl Years {
         })
     }
 
-    fn open_form(&self, _scope: &Scope, companies: &[Company], opening: &Opening) -> Result<Html> {
+    fn open_form(&self, companies: &[Company], opening: &Opening) -> Result<Html> {
         let errors = |name: &str| -> Vec<String> {
             opening
                 .refusal

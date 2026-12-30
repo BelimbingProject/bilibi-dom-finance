@@ -878,7 +878,7 @@ impl Accounts {
             card.push(&render(Note {
                 id: &format!("ledger-starter-{index}-counts"),
                 text: &format!(
-                    "{} account groups and {} accounts. You can rename or deactivate them later.",
+                    "{} account groups and {} accounts. You can rename them later, and deactivate accounts you do not use.",
                     template.groups, template.accounts,
                 ),
             })?);
