@@ -114,6 +114,7 @@ use periods::{closing_lines, duties_reopen, Reopen};
 mod postings;
 mod records;
 mod saved_templates;
+pub mod subledger;
 mod support;
 pub use support::may_pass;
 pub(crate) use support::{
