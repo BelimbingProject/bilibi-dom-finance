@@ -7,7 +7,7 @@ use crate::{
     dimensions::{self, TaggedLine},
     line_currency::{self, CurrencyPolicy},
     periods, AccountType, Book, Entry, EntryLine, EntryOwner, EntryQuery, FieldError, LedgerError,
-    Money, NewEntry, NewLine,
+    MinorUnits, Money, NewEntry, NewLine,
 };
 use bilibi_agent_api::OperationClient;
 use bilibi_database::{Change, Result};
