@@ -108,6 +108,8 @@ mod opening_csv;
 mod opening_stage_operations;
 mod opening_stages;
 mod periods;
+mod rates;
+mod transaction_currency;
 use periods::{closing_lines, duties_reopen, Reopen};
 mod postings;
 mod records;
@@ -127,7 +129,8 @@ pub use errors::{FieldError, LedgerError, Result};
 use facade::{
     join, lock, prepare_reverse, preview_lock, reverse, submitted_journal, withdrawable_journal,
 };
-pub(crate) use records::{as_decimal_text, as_optional_text, as_text};
+pub use records::as_decimal_text;
+pub(crate) use records::{as_optional_text, as_text};
 pub use records::{
     Account, AccountChange, AccountGroupChange, AccountTotal, AccountTotals, AccountType, Approval,
     ApprovalException, ApprovalExceptionQuery, ApprovalExceptionReview, Book, BookFigures,
@@ -194,8 +197,10 @@ pub use money::{MinorUnits, Money, MoneyError};
 pub use opening::{OpeningBalances, OpeningImport, OpeningProgress};
 pub use opening_stages::{OpeningStage, OpeningStageBatch, OpeningStageState};
 pub use periods::PostingPeriodStatus;
+pub use rates::{check_rate, parse_rate, RateError, SPOT_RATE_TYPE};
 pub use saved_templates::NewChartTemplate;
 pub use totals::{ForeignAccountPosition, ForeignAccountPositions};
+pub use transaction_currency::TransactionCurrency;
 pub use year_notice::{
     open_next_year, read_next_year_notice, read_next_year_notice_in, NextYearNotice,
     NEXT_YEAR_LEAD_DAYS, OPEN_NEXT_YEAR_EVENT, YEAR_READINESS_CONTRACT,

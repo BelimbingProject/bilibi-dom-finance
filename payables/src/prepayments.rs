@@ -66,9 +66,9 @@ pub struct PrepaymentAllocationLine {
     pub line_number: i32,
     pub document_id: i64,
     pub currency_code: String,
-    #[serde(serialize_with = "currency::as_decimal_text")]
+    #[serde(serialize_with = "bilibi_finance_ledger::as_decimal_text")]
     pub advance_exchange_rate: Decimal,
-    #[serde(serialize_with = "currency::as_decimal_text")]
+    #[serde(serialize_with = "bilibi_finance_ledger::as_decimal_text")]
     pub bill_exchange_rate: Decimal,
     #[serde(deserialize_with = "read_money")]
     pub amount: Money,
@@ -132,7 +132,7 @@ pub struct Prepayment {
     pub currency_code: String,
     pub currency_minor_units: i16,
     pub book_currency_code: String,
-    #[serde(serialize_with = "currency::as_decimal_text")]
+    #[serde(serialize_with = "bilibi_finance_ledger::as_decimal_text")]
     pub exchange_rate: Decimal,
     #[serde(deserialize_with = "read_money")]
     pub amount: Money,
@@ -450,6 +450,7 @@ impl Payables {
 
         let spec = currency::resolve_currency_on(
             c,
+            s,
             &book,
             input.currency_code.as_deref(),
             "currency_code",
@@ -466,7 +467,7 @@ impl Payables {
             s,
             company,
             &book,
-            &spec,
+            &spec.code,
             input.exchange_rate,
             input.payment_date,
         )
@@ -599,7 +600,7 @@ impl Payables {
             ..
         } = self.prepare_prepayment(tx.sql(), s, company, input).await?;
         currency::mark_used_on(
-            &self.currencies,
+            &self.ledger,
             tx,
             s,
             &book_currency_code,

@@ -209,7 +209,7 @@ pub struct LedgerItem {
     pub amount: Money,
     pub currency_code: String,
     pub book_currency_code: String,
-    #[serde(serialize_with = "currency::as_decimal_text")]
+    #[serde(serialize_with = "bilibi_finance_ledger::as_decimal_text")]
     pub exchange_rate: Decimal,
     /// Equivalent amount in the company's functional (book) currency.
     pub functional_amount: Money,
@@ -227,7 +227,7 @@ pub struct OpeningItem {
     pub conversion_date: Date,
     pub description: String,
     pub amount: Money,
-    #[serde(serialize_with = "currency::as_decimal_text")]
+    #[serde(serialize_with = "bilibi_finance_ledger::as_decimal_text")]
     pub exchange_rate: Decimal,
     pub functional_amount: Money,
 }
@@ -594,5 +594,4 @@ pub struct MappingChoices {
 pub struct Reconciliation {
     pub(crate) ledger: Arc<Ledger>,
     pub(crate) attachments: Arc<Attachments>,
-    pub(crate) currencies: Arc<Currencies>,
 }

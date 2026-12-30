@@ -131,7 +131,7 @@ pub struct BatchExportItem {
     #[serde(deserialize_with = "crate::read_money")]
     pub amount: Money,
     pub currency_code: String,
-    #[serde(serialize_with = "crate::currency::as_decimal_text")]
+    #[serde(serialize_with = "bilibi_finance_ledger::as_decimal_text")]
     pub exchange_rate: Decimal,
     #[serde(deserialize_with = "crate::read_money")]
     pub functional_amount: Money,
@@ -591,7 +591,7 @@ fn parse_generic_csv_confirmation(
         };
         let amount = match cell(row, amount_col) {
             Some(v) => {
-                let plain = Money::ungrouped(v).ok_or_else(|| {
+                let plain = bilibi_locale::ungrouped(v).ok_or_else(|| {
                     PaymentFormatError::new(format!("row {row_no}: invalid amount"))
                 })?;
                 Some(Decimal::from_str_exact(&plain).map_err(|_| {

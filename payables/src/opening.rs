@@ -498,19 +498,20 @@ impl Payables {
             if row[12].is_empty() || row[12].chars().count() > 200 {
                 return Err(fail("source_system must contain 1 to 200 characters"));
             }
-            let row_ccy = currency::resolve_currency_on(c, &book, Some(row[13]), "currency_code")
-                .await
-                .map_err(|e| match e {
-                    PayablesError::Invalid(es) => {
-                        let msg = es
-                            .into_iter()
-                            .map(|f| format!("currency_code {}", f.message))
-                            .collect::<Vec<_>>()
-                            .join("; ");
-                        fail(&msg)
-                    }
-                    other => other,
-                })?;
+            let row_ccy =
+                currency::resolve_currency_on(c, s, &book, Some(row[13]), "currency_code")
+                    .await
+                    .map_err(|e| match e {
+                        PayablesError::Invalid(es) => {
+                            let msg = es
+                                .into_iter()
+                                .map(|f| format!("currency_code {}", f.message))
+                                .collect::<Vec<_>>()
+                                .join("; ");
+                            fail(&msg)
+                        }
+                        other => other,
+                    })?;
             let due: jiff::civil::Date = if is_credit && row[5].is_empty() {
                 date
             } else {
@@ -798,7 +799,7 @@ impl Payables {
         }
         for code in foreign_currencies {
             currency::mark_used_on(
-                &self.currencies,
+                &self.ledger,
                 tx,
                 s,
                 &entry.currency_code,

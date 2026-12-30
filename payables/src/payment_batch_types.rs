@@ -93,7 +93,7 @@ pub struct PaymentBatchItem {
     #[serde(deserialize_with = "crate::read_money")]
     pub amount: Money,
     pub currency_code: String,
-    #[serde(serialize_with = "crate::currency::as_decimal_text")]
+    #[serde(serialize_with = "bilibi_finance_ledger::as_decimal_text")]
     pub exchange_rate: Decimal,
     #[serde(deserialize_with = "crate::read_money")]
     pub functional_amount: Money,
@@ -182,7 +182,7 @@ pub struct PaymentBatchCandidate {
     #[serde(deserialize_with = "crate::read_money")]
     pub amount: Money,
     pub currency_code: String,
-    #[serde(serialize_with = "crate::currency::as_decimal_text")]
+    #[serde(serialize_with = "bilibi_finance_ledger::as_decimal_text")]
     pub exchange_rate: Decimal,
     #[serde(deserialize_with = "crate::read_money")]
     pub functional_amount: Money,

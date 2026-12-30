@@ -251,7 +251,7 @@ impl Payables {
             .await?;
         let credit_currency = facts["currency_code"].as_str().ok_or(Error::Internal)?;
         let credit_rate = decimal_from_json(&facts["exchange_rate"])?;
-        let credit_units = crate::currency::minor_units_for(c, &book, credit_currency).await?;
+        let credit_units = book.units_of(c, credit_currency).await?;
         let is_foreign = credit_currency != book.currency_code;
         let amount = if let Some(event) = &original {
             money_from_json(&event["amount"], credit_units)?
@@ -472,7 +472,7 @@ impl Payables {
                     }
                     _ => None,
                 };
-                let spec = crate::currency::CurrencySpec {
+                let spec = bilibi_finance_ledger::TransactionCurrency {
                     code: credit_currency.to_owned(),
                     minor_units: credit_units,
                     is_foreign,
@@ -483,7 +483,7 @@ impl Payables {
                     s,
                     company,
                     &book,
-                    &spec,
+                    &spec.code,
                     explicit_rate,
                     day,
                 )

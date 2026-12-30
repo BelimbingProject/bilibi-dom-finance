@@ -1,16 +1,15 @@
 //! Validation of exchange rate types, dated rates and superseding changes.
 use super::{
     store, ExchangeRate, ExchangeRateType, ExchangeRateTypeChange, NewExchangeRate,
-    NewExchangeRateType, SupersedeExchangeRate, EXCHANGE_RATE_PLACES,
+    NewExchangeRateType, SupersedeExchangeRate,
 };
-use crate::{currency, FieldError, LedgerError, Money, Result};
+use crate::rates::{check_rate, read_rate, RateError};
+use crate::{currency, FieldError, LedgerError, Result};
 use bilibi_agent_api::OperationClient;
 use bilibi_tenancy::Scope;
 use jiff::civil::Date;
 use rust_decimal::Decimal;
 
-/// Rates stay below 1E+12 so downstream multi-currency products cannot overflow.
-const RATE_CEILING: i64 = 1_000_000_000_000;
 const TYPE_CODE_MAX: usize = 32;
 const TYPE_NAME_MAX: usize = 100;
 const SOURCE_MAX: usize = 200;
@@ -47,32 +46,17 @@ pub(crate) struct ValidSupersede {
     pub reason: String,
 }
 
-/// Parses an exchange rate entered as text, allowing thousands commas.
+fn rate_field(error: RateError) -> FieldError {
+    FieldError::new("rate", error.to_string())
+}
+
+/// Reads an exchange rate entered as text, allowing thousands commas.
 pub(crate) fn parse_rate_text(text: &str) -> std::result::Result<Decimal, FieldError> {
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return Err(FieldError::new("rate", "can't be blank"));
-    }
-    let plain = Money::ungrouped(trimmed)
-        .ok_or_else(|| FieldError::new("rate", "must be a positive number, like 4.4250"))?;
-    Decimal::from_str_exact(&plain)
-        .map_err(|_| FieldError::new("rate", "must be a positive number, like 4.4250"))
+    read_rate(text).map_err(rate_field)
 }
 
 pub(crate) fn validate_rate_value(rate: Decimal) -> std::result::Result<Decimal, FieldError> {
-    if rate <= Decimal::ZERO {
-        return Err(FieldError::new("rate", "must be greater than 0"));
-    }
-    if rate.round_dp(EXCHANGE_RATE_PLACES) != rate {
-        return Err(FieldError::new(
-            "rate",
-            format!("has more than {EXCHANGE_RATE_PLACES} decimal places"),
-        ));
-    }
-    if rate >= Decimal::from(RATE_CEILING) {
-        return Err(FieldError::new("rate", "must be less than 1E+12"));
-    }
-    Ok(rate.normalize())
+    check_rate(rate).map_err(rate_field)
 }
 
 fn clean_opt(

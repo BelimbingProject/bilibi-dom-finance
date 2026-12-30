@@ -37,7 +37,7 @@ pub(crate) fn as_text<T: std::fmt::Display, S: serde::Serializer>(
 ) -> std::result::Result<S::Ok, S::Error> {
     serializer.collect_str(value)
 }
-pub(crate) fn as_decimal_text<S: serde::Serializer>(
+pub fn as_decimal_text<S: serde::Serializer>(
     value: &rust_decimal::Decimal,
     serializer: S,
 ) -> std::result::Result<S::Ok, S::Error> {

@@ -68,7 +68,7 @@ async fn resolve_input(
     let book = p.ledger.get_book_on(c, s, company).await?;
     let currency_code = opt_text(v, "currency_code").filter(|c| !c.trim().is_empty());
     let units = if let Some(ref cur) = currency_code {
-        currency::resolve_currency_on(c, &book, Some(cur), "currency_code")
+        currency::resolve_currency_on(c, s, &book, Some(cur), "currency_code")
             .await?
             .minor_units
     } else {

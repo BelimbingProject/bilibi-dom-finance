@@ -44,7 +44,7 @@ pub struct AgedDocument {
     #[serde(serialize_with = "date_text", deserialize_with = "read_date")]
     pub due_date: Date,
     pub currency_code: String,
-    #[serde(serialize_with = "crate::currency::as_decimal_text")]
+    #[serde(serialize_with = "bilibi_finance_ledger::as_decimal_text")]
     pub exchange_rate: Decimal,
     #[serde(deserialize_with = "read_money")]
     pub total: Money,

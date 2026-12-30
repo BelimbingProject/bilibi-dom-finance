@@ -354,7 +354,7 @@ impl Receivables {
                 );
             }
         }
-        let has_catalog = crate::fx::catalog_installed(c).await?;
+        let has_catalog = self.currencies.is_installed(c.sql_client().await?).await?;
         let mut currency_cache: std::collections::HashMap<String, crate::fx::ResolvedCurrency> =
             std::collections::HashMap::new();
         let mut seen = BTreeSet::new();

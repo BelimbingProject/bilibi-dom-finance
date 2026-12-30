@@ -366,7 +366,7 @@ async fn resolve_document_input(
     let book = p.ledger.get_book_on(c, s, company).await?;
     let requested_currency = opt(v, "currency_code").filter(|c| !c.trim().is_empty());
     let units = if let Some(ref cur) = requested_currency {
-        crate::currency::resolve_currency_on(c, &book, Some(cur), "currency_code")
+        crate::currency::resolve_currency_on(c, s, &book, Some(cur), "currency_code")
             .await?
             .minor_units
     } else if let Some(bid) = bill_id {
@@ -378,7 +378,7 @@ async fn resolve_document_input(
             .await?
         {
             let cur: String = row.get(0);
-            crate::currency::minor_units_for(c, &book, &cur).await?
+            book.units_of(c, &cur).await?
         } else {
             book.minor_units
         }
@@ -415,7 +415,7 @@ fn document_input(
                 order_line_id: l["order_line_id"].as_i64(),
                 quantity: opt(l, "quantity")
                     .map(|q| {
-                        Money::ungrouped(&q)
+                        bilibi_locale::ungrouped(&q)
                             .and_then(|q| Decimal::from_str_exact(&q).ok())
                             .ok_or_else(|| invalid("quantity", "must be a number such as 1,250.5"))
                     })
@@ -484,7 +484,7 @@ async fn resolve_payment_input(
             .await?
         {
             let cur: String = row.get(0);
-            crate::currency::minor_units_for(c, &book, &cur).await?
+            book.units_of(c, &cur).await?
         } else {
             book.minor_units
         }

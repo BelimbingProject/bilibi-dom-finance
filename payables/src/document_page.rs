@@ -318,8 +318,7 @@ impl Payables {
         let mut record = crate::store::document(client, s.tenant(), company, document)
             .await?
             .ok_or(PayablesError::DocumentNotFound)?;
-        let doc_units =
-            crate::currency::minor_units_for_client(client, &book, &record.currency_code).await?;
+        let doc_units = book.units_of(client, &record.currency_code).await?;
         let amount =
             Money::new(amount, doc_units).map_err(|e| invalid("document_id", e.to_string()))?;
         let functional_amount = Money::new(functional_amount, book.minor_units)

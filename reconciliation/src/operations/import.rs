@@ -10,7 +10,7 @@ use super::{
     require_writable_op,
 };
 use crate::{
-    bank_accounts, csv, currency, import, people,
+    bank_accounts, csv, import, people,
     statement_import::{prepare_import, PreparedImport},
     statements, BankAccount, FieldError, ImportMapping, Reconciliation, ReconciliationError,
     Result, IMPORT_STATEMENTS, MANAGE_BANK_ACCOUNTS, MODULE, STATEMENT_SOURCE, VIEW,
@@ -125,7 +125,7 @@ async fn evaluate_on(
         return Err(ReconciliationError::BankAccountInactive);
     }
     let book = service.ledger.get_book_on(c, s, company_id).await?;
-    let units = currency::minor_units_for_op(c, &book, &account.currency_code).await?;
+    let units = book.units_of(c, &account.currency_code).await?;
 
     if let (Some(saved), Some(given)) = (&account.import_mapping, &parsed.explicit_mapping) {
         if saved != given {

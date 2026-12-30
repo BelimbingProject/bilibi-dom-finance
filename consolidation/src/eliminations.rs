@@ -145,12 +145,7 @@ impl Consolidation {
         let (currency, minor_units) = match checked {
             Ok(currency) => (currency.code.clone(), i64::from(currency.minor_units)),
             Err(unusable) => {
-                let installed = tx
-                    .sql()
-                    .query_opt("SELECT 1 FROM currencies LIMIT 1", &[])
-                    .await
-                    .map_err(Error::from)?
-                    .is_some();
+                let installed = self.currencies.is_installed(tx.sql()).await?;
                 if installed {
                     return Err(invalid("currency_code", unusable.message()));
                 }

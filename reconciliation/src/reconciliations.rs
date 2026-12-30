@@ -5,7 +5,6 @@
 //! company lock for writes; the ledger is read only through its facade, on
 //! the connection the caller hands in.
 use crate::{
-    currency,
     matching::{self, date, timestamp, Bounds},
     statements::stored,
     BankAccount, BankReconciliation, FieldError, Figures, ItemKind, Pins, ReconciliationError,
@@ -87,7 +86,8 @@ pub(crate) async fn compute(
     )
     .await?;
     let book = ledger.get_book_on(client, scope, company_id).await?;
-    let account_minor_units = currency::minor_units_for(client, &book, &account.currency_code)
+    let account_minor_units = book
+        .units_of(client, &account.currency_code)
         .await
         .map_err(ReconciliationError::Failed)?;
     let functional_book_balance = totals

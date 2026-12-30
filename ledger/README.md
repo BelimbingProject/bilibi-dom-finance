@@ -16,13 +16,14 @@ Module ID: `finance/ledger` (Bilimbi `Bilimbi.Finance.Ledger`). A company's gene
 
 ## Book currency
 
-The currency list, names and decimal places come from Core Currency (`core/currency`, ISO 4217; its README owns the source, seeds and updates). The ledger keeps no list of its own. Commits check a code through `Currencies::check`, which marks it used; a preview and the `book.currencies` read run Core's catalog query on the connection they were handed (`Currencies` reads cannot take the handed client), so they never wait for a second pooled connection under the company lock.
+The currency list, names and decimal places come from Core Currency (`core/currency`, ISO 4217; its README owns the source, seeds and updates). The ledger keeps no list of its own. Commits check a code through `Currencies::check`, which marks it used; a preview and the `book.currencies` read ask Core's `Currencies` on the connection they were handed, so they never wait for a second pooled connection under the company lock.
+
+Payables, Receivables and Reconciliation ask the ledger for a record's currency against the book (`Book::currency_for`, `Book::units_of`, `Ledger::mark_transaction_currency`) and its rate (`Ledger::transaction_rate`, `parse_rate`, `check_rate`; below `1E+12`, at most twelve decimals).
 
 - **Proposal.** The Book page and `finance.ledger.book.currencies` propose the company's own base currency, else the tenant's, when it is not withdrawn, and say which. Nothing is hard-coded.
 - **Choice.** Opening accepts any current currency; there is no enable step. A code Core does not know or has withdrawn is refused with that reason. `book.currencies` lists every current currency with whether the tenant has `used` it, the used ones first, and the Book page offers them in one searchable list ("MYR Malaysian ringgit"). The commit's `Currencies::check` marks the chosen one used in the same transaction as the book.
 - **Decimal places.** They default to the currency's ISO 4217 value (`minor_units` may be omitted by an agent). A different value is allowed, since a company may keep finer or coarser books; the review and the page mark it *nonstandard* and name the standard. The review shows code, name and places (`changes.after.currency`: `currency_name`, `standard_minor_units`, `nonstandard_minor_units`, `reference`).
 - **List not available.** Only when Core's list was never installed (its `currencies` table is empty), a well-formed code is accepted *unchecked* and `minor_units` is required. The page shows a plain code field that says the code is not checked; the review says `reference: unchecked`; `book.currencies` reports `reference: unavailable`. Once the list is installed this path closes.
-- Platform follow-up: Core has no capability-free "list installed" answer (`Currencies::catalog` needs the view capability and a concrete client), so the ledger asks `SELECT 1 FROM currencies LIMIT 1` on the connection it was handed.
 
 ## Public API
 
@@ -543,7 +544,7 @@ A book is opened once with its currency fixed; an account keeps its code and typ
 
 When opening a book through `finance.ledger.book.open`, anyone who can open it may require a second approver. Only someone who manages separation of duties can choose self-approval. With no saved setting, omitting `separation_required` allows self-approval for an authorized opener and requires a second approver for everyone else. A company that already has a duty-separation setting keeps it: opening a book neither overwrites nor contradicts it, and the review shows the saved value. A new self-approval setting records who opened the book. A company that already has a book is unchanged. Manual journals follow their own approval rules. A same-person refusal names the control and the Approval exceptions address.
 
-`Money::display` formats a page amount with thousands separators and the book's decimal places. `Money::shown` remains plain decimal notation for editable values. `Money::parse` reads an amount as a person types or pastes it, with or without thousands commas (`1,250.00`); a comma that is not a thousands separator (`1,25`) is refused as `must be a number, like 1,250.00`, never read as a larger number. `Money::ungrouped` gives a module's own figure parser (a quantity, a unit price) the same rule.
+`Money::display` formats a page amount with thousands separators and the book's decimal places. `Money::shown` remains plain decimal notation for editable values. `Money::parse` reads an amount as a person types or pastes it, with or without thousands commas (`1,250.00`); a comma that is not a thousands separator (`1,25`) is refused as `must be a number, like 1,250.00`, never read as a larger number. `bilibi_locale::ungrouped` gives a module's own figure parser (a quantity, a unit price) the same rule.
 
 ## External accountant
 

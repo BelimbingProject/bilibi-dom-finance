@@ -118,7 +118,8 @@ impl ReadHandler for PreviewReconciliation {
                 .await
                 .map_err(ReconciliationError::from)
                 .map_err(failure)?;
-            let units = currency::minor_units_for_op(c, &book, &account.currency_code)
+            let units = book
+                .units_of(c, &account.currency_code)
                 .await
                 .map_err(ReconciliationError::Failed)
                 .map_err(failure)?;

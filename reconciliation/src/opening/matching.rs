@@ -33,7 +33,7 @@ impl Reconciliation {
         let currency_code: String = row.get(3);
         let book_currency_code: String = row.get(4);
         let is_foreign = currency_code != book_currency_code;
-        let minor_units = currency::minor_units_for_op(c, &book, &currency_code).await?;
+        let minor_units = book.units_of(c, &currency_code).await?;
         let spot_rate = if is_foreign {
             match self
                 .ledger
@@ -43,7 +43,7 @@ impl Reconciliation {
                     company,
                     &currency_code,
                     &book.currency_code,
-                    currency::SPOT_RATE_TYPE,
+                    bilibi_finance_ledger::SPOT_RATE_TYPE,
                     opening.entry.entry_date,
                     None,
                 )

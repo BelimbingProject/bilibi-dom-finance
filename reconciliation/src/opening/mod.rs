@@ -109,7 +109,7 @@ impl Reconciliation {
         let is_foreign = account_currency != book_currency;
         let context = self.ledger.opening_context_on(c, s, company).await?;
         let book = self.ledger.get_book_on(c, s, company).await?;
-        let account_units = currency::minor_units_for_op(c, &book, &account_currency).await?;
+        let account_units = book.units_of(c, &account_currency).await?;
         let functional_book_balance = context
             .balances
             .get(&ledger_account_id)

@@ -427,7 +427,7 @@ impl Document {
                         "Looked up on issue ({})",
                         d.rate_type
                             .as_deref()
-                            .unwrap_or(crate::fx::DEFAULT_RATE_TYPE)
+                            .unwrap_or(bilibi_finance_ledger::SPOT_RATE_TYPE)
                     ),
                 };
                 field = field.display_value(display_text).hint(format!(

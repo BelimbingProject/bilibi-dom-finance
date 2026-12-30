@@ -361,8 +361,8 @@ impl Payables {
             .map_err(|e| map_ledger_entry_date(e.into(), "document_date"))?;
 
         let is_foreign = doc.currency_code != book.currency_code;
-        let txn_units = currency::minor_units_for(c, &book, &doc.currency_code).await?;
-        let currency_spec = currency::CurrencySpec {
+        let txn_units = book.units_of(c, &doc.currency_code).await?;
+        let currency_spec = bilibi_finance_ledger::TransactionCurrency {
             code: doc.currency_code.clone(),
             minor_units: txn_units,
             is_foreign,
@@ -378,7 +378,7 @@ impl Payables {
             s,
             company,
             &book,
-            &currency_spec,
+            &currency_spec.code,
             payment_rate_override,
             payment_date,
         )

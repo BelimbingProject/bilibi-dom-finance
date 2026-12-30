@@ -282,13 +282,14 @@ impl WriteHandler for OpenBook {
                 }
                 Some(currency) => (currency.code, i64::from(currency.minor_units)),
                 None => {
-                    let installed = conn
-                        .query_opt("SELECT 1 FROM currencies LIMIT 1", &[])
+                    let installed = owner()
+                        .map_err(failure)?
+                        .currencies()
+                        .is_installed(conn)
                         .await
                         .map_err(|_| {
                             failure(ConsolidationError::Failed(bilibi_database::Error::Internal))
-                        })?
-                        .is_some();
+                        })?;
                     if installed {
                         return Err(failure(crate::invalid(
                             "currency_code",
