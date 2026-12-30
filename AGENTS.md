@@ -351,6 +351,7 @@ they govern this code and are not copied here.
   `Payables::get_document_on`. Release the connection before calling a pooled
   method. Platform's pool guard checks every task, including read operations.
 - Add a bank account with its name and ledger account only, and map its bank's columns on its first import (`Reconciliation::preview_statement` guesses them, `import_statement_mapped` keeps them with the account in the import's own write; `reconciliation/src/web/import.rs`), never an always-open mapping form or mapping fields in the account's dialog: a person maps columns while looking at the file's rows, and a bank that changes its export is caught by the next import.
+- Change how opening registers are staged, tied out or corrected, or how an opening credit is settled, in `ledger/src/subledger.rs`, which Payables, Receivables and Fixed assets all run (`OpeningDesk`, `CreditDesk`); a module's `opening.rs` and `settlements.rs` hold only its own columns, records and exchange-rate rules, never a copy of a shared step.
 - Register assets through `FixedAssets`, never by posting or claiming their
   acquisition entry: ordinary acquisitions freeze one whole source debit and its revision; opening registers use `import_opening_register` against approved aggregate balances, preserving source accumulation and prospective remaining life;
   projected schedules are not posted depreciation (see `fixed_assets/README.md`).
