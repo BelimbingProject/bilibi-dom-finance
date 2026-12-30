@@ -21,8 +21,6 @@ mod fiscal;
 mod fx;
 mod mail;
 mod opening;
-mod opening_csv;
-mod opening_lifecycle;
 mod opening_operations;
 mod order_operations;
 mod orders;

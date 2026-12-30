@@ -404,28 +404,13 @@ pub(super) async fn fence(
     facts: &Value,
     consume: bool,
 ) -> bilibi_agent_api::Result<()> {
-    let encoded = facts.to_string();
-    let row = client.query_opt("SELECT encode(sha256(convert_to($1,'UTF8')),'hex'), COALESCE(NULLIF(current_setting('finance.receivables_reviews',true),''),'[]')::jsonb", &[&encoded]).await?.ok_or(Error::Internal)?;
-    let digest: String = row.get(0);
-    let mut pending: Vec<String> =
-        serde_json::from_value(row.get(1)).map_err(|_| Error::Internal)?;
-    if consume {
-        if pending.first() != Some(&digest) {
-            return Err(bilibi_agent_api::Error::Backend(
-                bilibi_database::Error::Conflict,
-            ));
-        }
-        pending.remove(0);
-    } else {
-        pending.push(digest);
-    }
-    client
-        .query_opt(
-            "SELECT set_config('finance.receivables_reviews',$1,true)",
-            &[&json!(pending).to_string()],
-        )
-        .await?;
-    Ok(())
+    bilibi_finance_ledger::subledger::fence(
+        crate::opening::REGISTER.reviews,
+        client,
+        facts,
+        consume,
+    )
+    .await
 }
 impl Write {
     /// The page a person opens to see what this write changed: the record's
