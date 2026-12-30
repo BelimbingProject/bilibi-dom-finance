@@ -379,7 +379,7 @@ impl Opening {
             let mut html = render(
                 EmptyState::missing(
                     "The book is not open yet",
-                    "Open the company's book with its currency first; its balances come next.",
+                    "Open the company book with its currency first; balances come next.",
                 )
                 .id("opening-no-book"),
             )?;

@@ -39,8 +39,7 @@ fn clear_event() -> String {
     format!("period_clear:{FILTER_ID}")
 }
 
-const BOOK_UNREADABLE: &str =
-    "The company's book could not be read. Reload the page and try again.";
+const BOOK_UNREADABLE: &str = "The company book could not be read. Reload the page and try again.";
 
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
@@ -204,7 +203,7 @@ impl Journals {
                         body.push(&render(
                             EmptyState::missing(
                                 "The book is not open yet",
-                                "Open the company's book before you submit a journal.",
+                                "Open the company book before you submit a journal.",
                             )
                             .id("ledger-journals-no-book")
                             .action(render(Button {

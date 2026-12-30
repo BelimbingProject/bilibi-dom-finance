@@ -147,12 +147,12 @@ impl BatchForm {
             Err(bilibi_finance_ledger::LedgerError::BookNotOpen) => {
                 self.book_not_open_company = Some(company);
                 self.unavailable =
-                    Some("Open this company's book before creating payment batches.".into());
+                    Some("Open the company book before creating payment batches.".into());
                 return Ok(());
             }
             Err(_) => {
                 self.unavailable =
-                    Some("This company's books are not open yet, or you cannot read them.".into());
+                    Some("The company book is not open yet, or you cannot read it.".into());
                 return Ok(());
             }
         };

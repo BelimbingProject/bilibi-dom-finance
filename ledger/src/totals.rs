@@ -6,7 +6,8 @@
 //! entry: the one asked for, or the company's last when none is, read in the
 //! same statement as the sums, so a pin names exactly what was counted.
 use crate::{
-    accounts, periods, Account, AccountTotal, LedgerError, Money, OwnerTotal, TotalsQuery,
+    accounts, books, groups, periods, Account, AccountTotal, ChartBalances, LedgerError, Money,
+    OwnerTotal, TotalsQuery, TrialBalance, TrialBalanceRow,
 };
 use bilibi_agent_api::OperationClient;
 use jiff::civil::Date;
@@ -339,4 +340,73 @@ impl crate::Ledger {
             .map_err(bilibi_database::Error::from)?;
         Ok(rows.into_iter().map(|row| row.get(0)).collect())
     }
+}
+
+/// The trial balance on one snapshot, for a caller that has already
+/// authorized the company ([`Ledger::trial_balance_on`](crate::Ledger::trial_balance_on) and the
+/// `finance.ledger.trial_balance.get` operation).
+pub(crate) async fn trial_balance_of(
+    client: &dyn bilibi_agent_api::OperationClient,
+    tenant: i64,
+    company_id: i64,
+    as_of: Date,
+    through_entry_number: Option<i64>,
+) -> crate::Result<TrialBalance> {
+    let window = Window::new(&TotalsQuery {
+        to: Some(as_of),
+        through_entry_number,
+        ..TotalsQuery::default()
+    })?;
+    let book = books::find(client, tenant, company_id)
+        .await?
+        .ok_or(LedgerError::BookNotOpen)?;
+    let (through, totals) = by_account(client, tenant, company_id, &window).await?;
+    let rows: Vec<TrialBalanceRow> = totals
+        .into_iter()
+        .map(|total| {
+            let net = total.debits - total.credits;
+            TrialBalanceRow {
+                debit_balance: if net.is_positive() { net } else { Money::ZERO },
+                credit_balance: if (-net).is_positive() {
+                    -net
+                } else {
+                    Money::ZERO
+                },
+                account: total.account,
+                debits: total.debits,
+                credits: total.credits,
+            }
+        })
+        .collect();
+    Ok(TrialBalance {
+        company_id,
+        as_of,
+        through_entry_number: through,
+        currency_code: book.currency_code,
+        minor_units: book.minor_units,
+        total_debit: rows.iter().map(|row| row.debit_balance).sum(),
+        total_credit: rows.iter().map(|row| row.credit_balance).sum(),
+        rows,
+    })
+}
+
+/// The chart's balances and group totals on one snapshot, for a caller that
+/// has already authorized the company.
+pub(crate) async fn chart_balances_of(
+    client: &dyn bilibi_agent_api::OperationClient,
+    tenant: i64,
+    company_id: i64,
+    as_of: Date,
+    through_entry_number: Option<i64>,
+) -> crate::Result<ChartBalances> {
+    let trial = trial_balance_of(client, tenant, company_id, as_of, through_entry_number).await?;
+    let chart = accounts::list(client, tenant, company_id).await?;
+    Ok(ChartBalances {
+        company_id,
+        as_of,
+        through_entry_number: trial.through_entry_number,
+        currency_code: trial.currency_code,
+        minor_units: trial.minor_units,
+        rows: groups::roll_up(chart, &trial.rows),
+    })
 }

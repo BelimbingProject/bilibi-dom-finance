@@ -176,7 +176,7 @@ pub(super) fn refusal(
         ReportsError::BookNotOpen => {
             let state = EmptyState::missing(
                 "The ledger is not open",
-                "Reports read the company's book, which has not been opened yet.",
+                "Reports read the company book, which has not been opened yet.",
             );
             match open_book {
                 Some(href) => state.action(render(Button {

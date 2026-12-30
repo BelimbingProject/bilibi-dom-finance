@@ -186,7 +186,7 @@ fn book_step(company: i64, can: bool) -> Step {
         id: "payables-record-setup-book",
         title: "Company book",
         detail: format!(
-            "This company's book is not open yet, and a bill is recorded in the book's currency. {}",
+            "The company book is not open yet, and a bill uses the book currency. {}",
             if can {
                 "Open it first."
             } else {

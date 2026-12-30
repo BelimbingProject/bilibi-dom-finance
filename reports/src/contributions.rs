@@ -193,6 +193,31 @@ bilibi_menu::contribute!(
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, crate::setup_page::PAGES, bilibi_module_registry::Provenance { module: MODULE, source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
     service: crate::setup_page::PAGES, contracts: &[(bilibi_finance_ledger::OPEN_NEXT_YEAR_EVENT, "finance.ledger.fiscal_year.open")], pending: bilibi_module_registry::contributions::Pending::None,
 }) }
+inventory::submit! { Contribution::new(
+    bilibi_module_registry::contributions::EMBEDS,
+    "finance/reports.dashboard-setup",
+    provenance!(),
+    &bilibi_module_registry::contributions::Embed {
+        slot: "dashboard.finance-setup",
+        context: bilibi_module_registry::contributions::EmbedContext::Dashboard,
+        service: crate::setup_page::PAGES,
+        operation: "dashboard_setup",
+        access: Access::SignedIn,
+    },
+) }
+bilibi_dashboard::contribute!(
+    "finance/reports",
+    bilibi_dashboard::Widget::new(
+        "finance-setup",
+        "Finance setup",
+        "finance/reports.dashboard-setup"
+    )
+    .section()
+    .order(1)
+    .requires(bilibi_finance_ledger::MANAGE_ACCOUNTS)
+    .on_default_home()
+    .refresh(30_000)
+);
 
 // One list and record home for every issued conversion report and its sign-off.
 inventory::submit! { Contribution::new(ROUTES,"finance/reports.conversions",provenance!(),&Route {company_scope:bilibi_module_registry::contributions::CompanyScope::Company,method:Method::Get,path:"/finance/reports/conversions",service:crate::conversion_page::SERVICE,operation:"conversions",access:Access::Capability(crate::VIEW),framed:true}) }

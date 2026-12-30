@@ -55,11 +55,3 @@ pub(crate) fn read_rate(text: &str) -> Result<Decimal, RateError> {
 pub fn parse_rate(text: &str) -> Result<Decimal, RateError> {
     check_rate(read_rate(text)?)
 }
-
-/// Writes a rate without trailing zeros.
-pub fn as_decimal_text<S: serde::Serializer>(
-    value: &Decimal,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    serializer.collect_str(&value.normalize())
-}

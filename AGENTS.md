@@ -10,9 +10,11 @@ they govern this code and are not copied here.
 ## Shape of the Domain
 
 - **Bilibi has production data (the trial site is production).** Every upgrade must keep the data an installed site holds, so a schema change ships a migration that converts existing rows and never drops or resets real data. Code still makes clean breaks, with no old APIs, columns or code paths kept alive for compatibility unless a real outside user depends on them. Development and walkthrough databases stay disposable.
-- Keep each module deep behind one small facade (`ledger/src/lib.rs`'s
-  `Ledger` and its record types), and keep its schema, SQL, validation and
-  helpers private (`mod`, `pub(crate)`), not `pub`: a sibling that reaches a
+- Keep each module deep behind one small facade (what `ledger/src/lib.rs`
+  exports: `Ledger` and its record types; a new method goes in the
+  `ledger/src/facade/` file of its responsibility and a new record in
+  `ledger/src/records/`, never back into `lib.rs`), and keep its schema, SQL,
+  validation and helpers private (`mod`, `pub(crate)`), not `pub`: a sibling that reaches a
   table or helper couples itself to this module's storage, which the facade
   exists to hide. Add a `pub` only for something the facade's contract names.
 - Never add a Cargo dependency, descriptor edge, port call or SQL reference to

@@ -103,7 +103,7 @@ impl Trial {
                     body.push(&render(
                         EmptyState::missing(
                             "The book is not open yet",
-                            "The trial balance appears once the company's book is open and entries are posted.",
+                            "The trial balance appears once the company book is open and entries are posted.",
                         )
                         .id("ledger-trial-no-book")
                         .action(render(Button {

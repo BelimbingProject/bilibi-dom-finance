@@ -349,7 +349,7 @@ impl Accounts {
                 let mut empty = EmptyState::missing(
                     format!("{}: book not open", company.name),
                     if current {
-                        "Open the company's book to choose its currency and decimal places."
+                        "Open the company book to choose a currency and decimal places."
                     } else {
                         "Choose this company in the top bar, then open its book."
                     },
@@ -846,7 +846,7 @@ impl Accounts {
         })?;
         body.push(&render(Note {
             id: "ledger-starters-intro",
-            text: "The chart is empty. Preview a starter chart and apply it, or start empty and add account groups and accounts yourself. Nothing is added until you apply.",
+            text: "Preview a starter chart, or add account groups and accounts yourself.",
         })?);
         if proposed.is_some() && !listed.iter().any(|t| Some(t.key.as_str()) == proposed) {
             body.push(&render(Alert {id:"ledger-starter-unavailable",kind:StatusKind::Warning,body:Html::text("The proposed starter chart is unavailable. Choose another template or ask your administrator to change the proposal."),..Alert::default()})?);
@@ -878,22 +878,8 @@ impl Accounts {
             card.push(&render(Note {
                 id: &format!("ledger-starter-{index}-counts"),
                 text: &format!(
-                    "Creates {} account groups and {} accounts.{} You can rename them afterwards.",
-                    template.groups,
-                    template.accounts,
-                    if template.sections.is_empty() {
-                        String::new()
-                    } else {
-                        format!(
-                            " Optional, chosen in the preview: {}.",
-                            template
-                                .sections
-                                .iter()
-                                .map(|s| s.name.as_str())
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        )
-                    }
+                    "{} account groups and {} accounts. You can rename them later, and deactivate accounts you do not use.",
+                    template.groups, template.accounts,
                 ),
             })?);
             card.push(&render(Button {
@@ -962,11 +948,6 @@ impl Accounts {
         table.framed = false;
         table.zoom = self.template_columns.zoom;
         table.suggestions = self.template_columns.flex_suggestions();
-        let mut body = render(SectionHeading {
-            id: "ledger-preview-heading",
-            title: &preview.name,
-            ..SectionHeading::default()
-        })?;
         let mut actions = render(Button {
             id: "ledger-preview-cancel",
             button_type: "button",
@@ -983,7 +964,12 @@ impl Accounts {
             body: Html::text("Apply this chart"),
             ..Button::default()
         })?);
-        body.push(&render(Actions { buttons: actions })?);
+        let mut body = render(SectionHeading {
+            id: "ledger-preview-heading",
+            title: &preview.name,
+            actions,
+            ..SectionHeading::default()
+        })?;
         if !preview.sections.is_empty() {
             let mut choices = Html::EMPTY;
             for section in &preview.sections {
@@ -1001,32 +987,9 @@ impl Accounts {
                 id: "ledger-sections-form",
                 event: "choose_sections",
                 change: true,
-                class: "mt-4",
+                class: "",
                 body: choices,
                 actions: Html::EMPTY,
-            })?);
-        }
-        if !preview.defaults.is_empty() {
-            body.push(&render(SectionHeading {
-                id: "ledger-preview-defaults-heading",
-                title: "Also set up from this chart",
-                ..SectionHeading::default()
-            })?);
-            let mut line = 0;
-            for report in &preview.defaults {
-                for text in report.applied.iter().chain(report.skipped.iter()) {
-                    body.push(&render(Note {
-                        id: &format!("ledger-preview-default-{line}"),
-                        text: &format!("{}: {text}.", report.module),
-                    })?);
-                    line += 1;
-                }
-            }
-        }
-        for (index, note) in preview.notes.iter().enumerate() {
-            body.push(&render(Note {
-                id: &format!("ledger-preview-note-{index}"),
-                text: note,
             })?);
         }
         let mut html = render(Card {
@@ -1037,6 +1000,40 @@ impl Accounts {
             body,
             ..Card::default()
         })?;
+        if !preview.defaults.is_empty() || !preview.notes.is_empty() {
+            let mut defaults_body = Html::EMPTY;
+            if !preview.defaults.is_empty() {
+                defaults_body.push(&render(SectionHeading {
+                    id: "ledger-preview-defaults-heading",
+                    title: "Also set up from this chart",
+                    ..SectionHeading::default()
+                })?);
+                let mut line = 0;
+                for report in &preview.defaults {
+                    for text in report.applied.iter().chain(report.skipped.iter()) {
+                        defaults_body.push(&render(Note {
+                            id: &format!("ledger-preview-default-{line}"),
+                            text: &format!("{}: {text}.", report.module),
+                        })?);
+                        line += 1;
+                    }
+                }
+            }
+            for (index, note) in preview.notes.iter().enumerate() {
+                defaults_body.push(&render(Note {
+                    id: &format!("ledger-preview-note-{index}"),
+                    text: note,
+                })?);
+            }
+            html.push(&render(Card {
+                id: "ledger-preview-defaults-card",
+                inner_class: "p-5 sm:p-6",
+                role: "region",
+                labelledby: "ledger-preview-defaults-heading",
+                body: defaults_body,
+                ..Card::default()
+            })?);
+        }
         html.push(&render(Card {
             id: "ledger-preview-rows",
             inner_class: "p-0",
@@ -1047,7 +1044,7 @@ impl Accounts {
             html.push(&render(ConfirmDialog {
                 id: "ledger-preview-confirm",
                 consequence: "Apply this chart",
-                detail: "It also sets up the Finance modules listed above from the accounts this chart names, only where they have none yet. The chart is never changed once it has accounts.",
+                detail: "Creates these accounts and sets default accounts where none are set.",
                 confirm: "Apply this chart",
                 working: "Applying…",
                 confirm_event: "apply_template",
@@ -1165,14 +1162,4 @@ impl Accounts {
 pub(super) struct Note<'a> {
     pub(super) id: &'a str,
     pub(super) text: &'a str,
-}
-
-/// Actions at the end of the row, as dialogs end theirs.
-#[derive(askama::Template)]
-#[template(
-    source = r#"<div class="mt-4 flex w-full flex-wrap justify-end gap-2">{{ buttons|safe }}</div>"#,
-    ext = "html"
-)]
-struct Actions {
-    buttons: Html,
 }
