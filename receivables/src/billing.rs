@@ -171,7 +171,7 @@ pub(super) async fn check_issue(
             .ok_or_else(|| {
                 invalid(
                     "base",
-                    "Ask Sales to check that this order is confirmed in Commerce.",
+                    "Ask the salesperson to check that the sales order is confirmed in Commerce.",
                 )
             })?;
         if order.get::<_, &str>(0) == "cancelled" {
