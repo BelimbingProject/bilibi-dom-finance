@@ -124,6 +124,7 @@ impl Request {
         self.bills.clear();
         self.panels.clear();
         self.awaits_someone_else = false;
+        self.takes_three = false;
         let Some(company) = company(scope) else {
             return Ok(());
         };
@@ -905,10 +906,21 @@ impl Request {
                         .await
                         .unwrap_or(false) =>
             {
+                let takes_three = self
+                    .pages
+                    .payables
+                    .payment_takes_three(db, scope, company)
+                    .await
+                    .unwrap_or(self.takes_three);
+                let fallback = if takes_three {
+                    OWN_BILL_OF_THREE
+                } else {
+                    OWN_BILL
+                };
                 let part = self
                     .request
                     .as_ref()
-                    .map_or(OWN_BILL, |r| own_part(r, scope, self.takes_three));
+                    .map_or(fallback, |r| own_part(r, scope, takes_three));
                 (StatusKind::Error, part.to_owned())
             }
             Written::Fields(fields) => (StatusKind::Error, f::refused(doing, &fields)),

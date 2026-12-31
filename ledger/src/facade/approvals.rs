@@ -79,7 +79,7 @@ impl Ledger {
             )
             .await?;
         let (view, wrote) =
-            Self::set_duty_separation_on(&mut tx, scope, company_id, required, None, reason)
+            Self::set_duty_separation_on(&mut tx, scope, company_id, Some(required), None, reason)
                 .await?;
         if wrote {
             tx.commit().await?;
@@ -111,9 +111,15 @@ impl Ledger {
                 "finance.ledger.set_duty_separation",
             )
             .await?;
-        let (view, wrote) =
-            Self::set_duty_separation_on(&mut tx, scope, company_id, true, Some(people), None)
-                .await?;
+        let (view, wrote) = Self::set_duty_separation_on(
+            &mut tx,
+            scope,
+            company_id,
+            Some(true),
+            Some(people),
+            None,
+        )
+        .await?;
         if wrote {
             tx.commit().await?;
         } else {

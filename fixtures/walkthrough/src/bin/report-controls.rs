@@ -458,6 +458,19 @@ async fn main() -> Outcome<()> {
     )
     .await?;
     assert!(!ledger.get_duty_separation(db, &manager, 1).await?.required);
+    let stale_people = event(
+        db,
+        book.as_mut(),
+        &manager,
+        json!({"type":"change_people","payment[people]":"3"}),
+    )
+    .await?;
+    contains(
+        &stale_people,
+        "Nothing was changed. Reload the page and try again.",
+    );
+    let still_off = ledger.get_duty_separation(db, &manager, 1).await?;
+    assert!(!still_off.required && still_off.people == 2);
     event(
         db,
         book.as_mut(),

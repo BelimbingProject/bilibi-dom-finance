@@ -489,7 +489,7 @@ impl Book {
                         credential,
                         "change_people",
                         "finance.ledger.duty_separation.set",
-                        json!({"required": true, "people": people}),
+                        json!({"people": people}),
                     )
                     .await?
                 {
@@ -498,6 +498,10 @@ impl Book {
                     } else {
                         "Two people are now needed to pay a bill."
                     }),
+                    Err(Failure::Refused(refusal)) if !refusal.field("required").is_empty() => {
+                        self.flash
+                            .error("Nothing was changed. Reload the page and try again.");
+                    }
                     Err(failure) => self.flash.error(failure.text("Separation of duties")),
                 }
             }
