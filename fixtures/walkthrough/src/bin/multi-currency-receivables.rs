@@ -142,9 +142,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let checker_auth = CheckerAuthority(auth_svc);
 
     // 1. Open MYR book, chart of accounts (with FX gain, FX loss & cash discount accounts), and fiscal year.
-    ledger
-        .open_book(
-            db,
+    bilibi_finance_walkthrough_fixture::open_book_alone(&ledger, db,
             &manager,
             1,
             &NewBook {

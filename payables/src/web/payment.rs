@@ -36,8 +36,9 @@ pub(super) struct Request {
     units: Option<MinorUnits>,
     pay_units: Option<MinorUnits>,
     can_decide: bool,
-    /// The reader requested this payment, so the ledger would refuse their
-    /// approval: the page says who it waits for instead of offering Approve.
+    /// The reader requested this payment, or recorded or approved a bill it
+    /// pays, so the ledger would refuse their approval: the page says who it
+    /// waits for instead of offering Approve.
     awaits_someone_else: bool,
     can_change_approval: bool,
     dialog: Option<Dialog>,
@@ -636,7 +637,7 @@ impl Request {
                 alert: render(Alert {
                     kind: StatusKind::Info,
                     id: "payables-payment-waiting",
-                    body: Html::text(OWN_REQUEST),
+                    body: Html::text(own_part(r, scope)),
                     ..Alert::default()
                 })?,
                 settings: if self.can_change_approval {
@@ -701,13 +702,18 @@ impl Request {
         if waiting && self.awaits_someone_else {
             primary = Some(render(WaitingNote)?);
         } else if self.can_decide && waiting {
+            let label = format!(
+                "Approve and pay {} {}",
+                r.currency_code,
+                r.amount.display(self.pay_units.or(self.units))
+            );
             primary = Some(render(bilibi_ui::Button {
                 id: "payables-payment-approve",
                 button_type: "button",
                 event: "approve_payment",
                 variant: ButtonVariant::Primary,
                 working: "Approving…",
-                body: Html::text("Approve and pay"),
+                body: Html::text(&label),
                 ..bilibi_ui::Button::default()
             })?);
         }
@@ -889,7 +895,11 @@ impl Request {
                         .await
                         .unwrap_or(false) =>
             {
-                (StatusKind::Error, OWN_REQUEST.to_owned())
+                let part = self
+                    .request
+                    .as_ref()
+                    .map_or(OWN_BILL, |r| own_part(r, scope));
+                (StatusKind::Error, part.to_owned())
             }
             Written::Fields(fields) => (StatusKind::Error, f::refused(doing, &fields)),
         });
@@ -949,8 +959,21 @@ impl LiveState<Scope, Error> for Request {
     }
 }
 
-/// What the requester reads where others read Approve and pay.
+/// What someone who prepared this payment reads where others read Approve and
+/// pay.
 const OWN_REQUEST: &str = "You requested this payment, so someone else must approve it.";
+const OWN_BILL: &str =
+    "You recorded or approved a bill this pays, so someone else must approve the payment.";
+
+fn own_part(r: &PaymentRequest, scope: &Scope) -> &'static str {
+    let me = [Some(scope.user()), scope.impersonator().map(|p| p.user())];
+    let requester = [Some(r.submitted_by_user_id), r.submitted_by_impersonator_id];
+    if me.iter().flatten().any(|id| requester.contains(&Some(*id))) {
+        OWN_REQUEST
+    } else {
+        OWN_BILL
+    }
+}
 
 #[derive(Template)]
 #[template(

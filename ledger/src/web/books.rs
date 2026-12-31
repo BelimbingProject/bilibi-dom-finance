@@ -151,11 +151,19 @@ impl Books {
             .pages
             .allowed(db, scope, crate::MANAGE_ACCOUNTS)
             .await?;
+        let mut second_person = true;
         let book = match self.pages.book_in(db, scope, company.id).await? {
-            Ok(state) => match state.book {
-                Some(book) => Book::Open(book),
-                None => Book::NotOpen,
-            },
+            Ok(state) => {
+                second_person = state
+                    .duty_separation
+                    .as_ref()
+                    .and_then(|c| c.required)
+                    .unwrap_or(true);
+                match state.book {
+                    Some(book) => Book::Open(book),
+                    None => Book::NotOpen,
+                }
+            }
             Err(Read::Denied) => Book::NoAccess,
             Err(_) => Book::Unavailable,
         };
@@ -210,6 +218,14 @@ impl Books {
                             "{} · {} decimal places",
                             book.currency_code, book.minor_units
                         )),
+                    )
+                    .slot(
+                        "second_person",
+                        render(if second_person {
+                            Badge::status(BadgeKind::Success, "Required")
+                        } else {
+                            Badge::status(BadgeKind::Warning, "Off")
+                        })?,
                     );
                 match self.pages.years_in(db, scope, company.id).await? {
                     Ok(years) if years.is_empty() => {
@@ -292,6 +308,7 @@ impl Books {
                         render(Badge::status(BadgeKind::Warning, "Not open"))?,
                     )
                     .cell("currency", dash())
+                    .cell("second_person", dash())
                     .cell("year", dash())
                     .cell("open", dash());
             }
@@ -303,6 +320,7 @@ impl Books {
                         render(Badge::status(BadgeKind::Neutral, "No access"))?,
                     )
                     .cell("currency", dash())
+                    .cell("second_person", dash())
                     .cell("year", dash())
                     .cell("open", dash());
             }
@@ -314,6 +332,7 @@ impl Books {
                         render(Badge::status(BadgeKind::Neutral, "Could not be read"))?,
                     )
                     .cell("currency", dash())
+                    .cell("second_person", dash())
                     .cell("year", dash())
                     .cell("open", dash());
             }
@@ -429,6 +448,7 @@ impl Books {
                             BuiltinColumn::new("company", "Company"),
                             BuiltinColumn::new("book", "Book"),
                             BuiltinColumn::new("currency", "Currency"),
+                            BuiltinColumn::new("second_person", "Second approver"),
                             BuiltinColumn::new("year", "Latest fiscal year"),
                             BuiltinColumn::new("open", "Earliest open month"),
                         ],

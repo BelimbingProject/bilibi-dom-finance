@@ -143,9 +143,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let plans = services.get::<Plans>("base/agent_api.plans")?;
     let authority = Authority(services.get::<Authentication>("base/tenancy.authentication")?);
 
-    ledger
-        .open_book(
-            db,
+    bilibi_finance_walkthrough_fixture::open_book_alone(&ledger, db,
             &manager,
             1,
             &NewBook {

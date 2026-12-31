@@ -172,9 +172,7 @@ async fn main() -> Outcome<()> {
     let ledger = services.get::<Ledger>(LEDGER)?;
 
     println!("== 1. A July-June book over two fiscal years");
-    ledger
-        .open_book(
-            db,
+    bilibi_finance_walkthrough_fixture::open_book_alone(&ledger, db,
             &person,
             COMPANY,
             &NewBook {

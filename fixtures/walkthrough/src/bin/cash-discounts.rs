@@ -173,9 +173,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let authority = Authority(services.get::<Authentication>("base/tenancy.authentication")?);
 
     // Open book, chart of accounts (including contra-revenue and expense discount accounts), and fiscal year.
-    ledger
-        .open_book(
-            db,
+    bilibi_finance_walkthrough_fixture::open_book_alone(&ledger, db,
             &manager,
             1,
             &NewBook {

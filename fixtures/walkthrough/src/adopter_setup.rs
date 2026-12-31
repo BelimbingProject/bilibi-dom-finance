@@ -43,7 +43,7 @@ pub async fn opening(
     let input = json!({"company_id":COMPANY,"currency_code":"MYR","minor_units":2,"separation_required":false,"approval_reason":"One-person company"});
     for (label, scope, input, accepted) in [
         (
-            "default allows the preparer",
+            "an authorized opener allows the preparer",
             &manager,
             json!({"company_id":COMPANY,"currency_code":"MYR","minor_units":2,"separation_required":false}),
             true,
@@ -68,7 +68,7 @@ pub async fn opening(
         ),
         ("one-person company", &manager, input, true),
         (
-            "omitted setting allows the preparer",
+            "omitted setting requires a second person",
             &manager,
             json!({"company_id":COMPANY,"currency_code":"MYR","minor_units":2}),
             true,
@@ -99,9 +99,11 @@ pub async fn opening(
                     )
                     .await?;
                 assert!(state["result"]["book"].is_object());
+                // Only a choice of self-approval is recorded: without one a
+                // second person must approve.
                 assert_eq!(
                     state["result"]["duty_separation"].is_null(),
-                    scope.user() == finance.user(),
+                    input["separation_required"] != false,
                     "{label}"
                 );
                 println!("{label} before rollback: {}", state["result"]);

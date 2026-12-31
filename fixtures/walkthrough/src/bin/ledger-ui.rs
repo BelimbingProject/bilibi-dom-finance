@@ -109,9 +109,7 @@ async fn main() -> Outcome<()> {
     } else if unopened && std::env::args().any(|arg| arg == "bare") {
         // An adopter who has opened the book and nothing else: the chart is
         // empty, so the starter charts are offered.
-        ledger
-            .open_book(
-                db,
+        bilibi_finance_walkthrough_fixture::open_book_alone(&ledger, db,
                 &manager,
                 COMPANY,
                 &NewBook {
@@ -153,9 +151,7 @@ async fn seed(
     manager: &bilibi_tenancy::Scope,
     reviewer: &bilibi_tenancy::Scope,
 ) -> Outcome<(i64, i64)> {
-    let book = ledger
-        .open_book(
-            db,
+    let book = bilibi_finance_walkthrough_fixture::open_book_alone(&ledger, db,
             manager,
             COMPANY,
             &NewBook {

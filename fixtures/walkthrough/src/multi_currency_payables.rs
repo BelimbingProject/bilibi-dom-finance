@@ -155,9 +155,7 @@ pub async fn prove_fx_opening_import(
     approver: &Scope,
 ) -> Outcome<()> {
     let company2 = 2i64;
-    ledger
-        .open_book(
-            db,
+    crate::open_book_alone(&ledger, db,
             manager,
             company2,
             &NewBook {

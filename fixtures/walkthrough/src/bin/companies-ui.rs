@@ -95,9 +95,7 @@ async fn main() -> Outcome<()> {
         Err(bilibi_finance_ledger::LedgerError::BookNotOpen)
     ) {
         for (company, currency, units) in [(2, "JPY", 0), (3, "USD", 2)] {
-            ledger
-                .open_book(
-                    db,
+            bilibi_finance_walkthrough_fixture::open_book_alone(&ledger, db,
                     &manager,
                     company,
                     &NewBook {

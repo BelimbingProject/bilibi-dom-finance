@@ -50,9 +50,7 @@ async fn setup_company_with_dimensions(
     let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
     let assets = services.get::<FixedAssets>(bilibi_finance_fixed_assets::SERVICE)?;
 
-    ledger
-        .open_book(
-            db,
+    crate::open_book_alone(&ledger, db,
             &reviewer,
             company,
             &NewBook {

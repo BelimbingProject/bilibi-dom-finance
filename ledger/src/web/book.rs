@@ -142,10 +142,8 @@ impl Book {
                             crate::duties::can_choose(&**db.get().await?, scope, self.company)
                                 .await?;
                         // Keep what the form shows, so opening sends exactly that.
-                        if !can_choose {
+                        if !can_choose || self.approver.is_empty() {
                             self.approver = "someone_else".into();
-                        } else if self.approver.is_empty() {
-                            self.approver = "one_person".into();
                         }
                         body.push(&self.open_form(db, scope, &state, can_choose).await?)
                     }
@@ -349,12 +347,11 @@ impl Book {
                     .attr("data-debounce", "300"),
             )?);
         }
-        let mut options = Html::EMPTY;
         let units_hint = chosen
             .filter(|c| self.units.parse::<u32>().ok() != Some(c.minor_units))
             .map(|c| format!("{} normally uses {} decimal places.", c.code, c.minor_units))
             .unwrap_or_default();
-        options.push(&render(
+        let units = render(
             Field::in_form("book", "minor_units")
                 .id("ledger-book-minor-units")
                 .label("Decimal places")
@@ -367,7 +364,7 @@ impl Book {
                 )
                 .hint(units_hint)
                 .errors(errors("minor_units")),
-        )?);
+        )?;
         if saved_approval.is_some() || !can_choose {
             let choice = if saved_approval.unwrap_or(true) {
                 "Someone else must approve"
@@ -379,7 +376,7 @@ impl Book {
                 (Some(_), false) => ". This is the company's saved setting.",
                 (None, _) => "",
             };
-            options.push(&render(Facts {
+            body.push(&render(Facts {
                 id: "ledger-book-approver-saved",
                 items: vec![Fact {
                     title: "Finance approvals",
@@ -388,7 +385,7 @@ impl Book {
                 }],
             })?);
         } else {
-            options.push(&render(
+            body.push(&render(
                 Field::in_form("book", "approver")
                     .id("ledger-book-approver")
                     .label("Finance approvals")
@@ -404,9 +401,9 @@ impl Book {
         body.push(&render(bilibi_ui::Fold {
             id: "ledger-book-options",
             title: "Book options",
-            summary: "Decimal places and approvals",
-            body: options,
-            open: !errors("minor_units").is_empty() || !errors("separation_required").is_empty(),
+            summary: "Decimal places",
+            body: units,
+            open: !errors("minor_units").is_empty(),
         })?);
         let actions = render(Button {
             id: "ledger-book-open",

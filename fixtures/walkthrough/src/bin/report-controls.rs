@@ -210,9 +210,7 @@ async fn main() -> Outcome<()> {
     let reviewer_scope = sign_in(db, &services, 1, 7).await?;
     let viewer = sign_in(db, &services, 1, 7).await?;
     let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
-    ledger
-        .open_book(
-            db,
+    bilibi_finance_walkthrough_fixture::open_book_alone(&ledger, db,
             &manager,
             1,
             &NewBook {

@@ -90,9 +90,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let viewer = sign_in(db, services, 1, 2).await?;
     let other = sign_in(db, services, 2, 5).await?;
     let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
-    let book = ledger
-        .open_book(
-            db,
+    let book = bilibi_finance_walkthrough_fixture::open_book_alone(&ledger, db,
             &manager,
             1,
             &NewBook {

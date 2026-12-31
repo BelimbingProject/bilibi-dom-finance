@@ -264,9 +264,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Open Company 1 MYR book, chart, fiscal year, and USD exchange rates.
     let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
-    let _ = ledger
-        .open_book(
-            db,
+    let _ = bilibi_finance_walkthrough_fixture::open_book_alone(&ledger, db,
             &manager,
             company,
             &NewBook {

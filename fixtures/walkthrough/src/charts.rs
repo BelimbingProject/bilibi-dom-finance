@@ -146,9 +146,7 @@ pub async fn run(db: &mut Db, services: &Services) -> Outcome<()> {
         "company 1's chart before and after the refused application: {before} and {after} rows"
     );
 
-    ledger
-        .open_book(
-            db,
+    crate::open_book_alone(&ledger, db,
             &manager,
             COMPANY,
             &NewBook {

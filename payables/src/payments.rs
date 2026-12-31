@@ -393,8 +393,9 @@ impl Payables {
         if r.status != "submitted" {
             return Err(PayablesError::PaymentRequestDecided);
         }
+        let release = approval(tx.sql(), s.tenant(), company, &r, override_reason).await?;
         self.ledger
-            .check_approval(tx, s, company, &approval(&r, override_reason))
+            .check_approval(tx, s, company, &release)
             .await?;
         let input = requested(&r);
         let (mut value, plan) = self
@@ -749,8 +750,9 @@ impl Payables {
         request(&**c, s.tenant(), company, id).await
     }
     /// Whether the caller must leave this waiting request to someone else:
-    /// they requested it (or acted for whoever did) and the company requires
-    /// separation of duties. It is the ledger's own decision, read without
+    /// they requested it, or recorded or approved a bill it pays (or acted
+    /// for whoever did), and the company requires separation of duties. It is
+    /// the ledger's own decision, read without
     /// recording anything, so a page offers Approve only to someone whose
     /// approval the ledger would take. False for a decided request.
     pub async fn payment_awaits_someone_else(
@@ -766,9 +768,10 @@ impl Payables {
         if r.status != "submitted" {
             return Ok(false);
         }
+        let release = approval(&**c, s.tenant(), company, &r, None).await?;
         match self
             .ledger
-            .preview_approval_on(&**c, s, company, &approval(&r, None))
+            .preview_approval_on(&**c, s, company, &release)
             .await
         {
             Err(bilibi_finance_ledger::LedgerError::SamePerson) => Ok(true),
@@ -943,8 +946,37 @@ fn valid_status(status: &Option<String>) -> bool {
         .as_ref()
         .is_none_or(|v| Payables::payment_request_statuses().contains(&v.as_str()))
 }
-pub(super) fn approval(r: &PaymentRequest, override_reason: Option<String>) -> Approval {
-    Approval {
+/// What releasing `r` approves. A payment takes two people: besides whoever
+/// requested it, whoever recorded or approved a bill it pays (its match
+/// exceptions included) prepared the money leaving, so the ledger counts them
+/// too.
+pub(super) async fn approval(
+    c: &dyn OperationClient,
+    tenant: i64,
+    company: i64,
+    r: &PaymentRequest,
+    override_reason: Option<String>,
+) -> Result<Approval> {
+    let bills: Vec<i64> = r.allocations.iter().map(|a| a.document_id).collect();
+    let billed = c
+        .query(
+            "SELECT created_by_user_id, created_by_impersonator_id FROM finance_payables_documents WHERE tenant_id=$1 AND company_id=$2 AND id=ANY($3) \
+             UNION SELECT approved_by_user_id, approved_by_impersonator_id FROM finance_payables_documents WHERE tenant_id=$1 AND company_id=$2 AND id=ANY($3) AND approved_by_user_id IS NOT NULL \
+             UNION SELECT actor_user_id, actor_impersonator_id FROM finance_payables_match_events WHERE tenant_id=$1 AND company_id=$2 AND document_id=ANY($3) AND event='exception_approved'",
+            &[&tenant, &company, &bills],
+        )
+        .await?;
+    let requester = Preparer {
+        user_id: r.submitted_by_user_id,
+        impersonator_id: r.submitted_by_impersonator_id,
+    };
+    let prepared_by = std::iter::once(requester)
+        .chain(billed.iter().map(|row| Preparer {
+            user_id: row.get(0),
+            impersonator_id: row.get(1),
+        }))
+        .collect();
+    Ok(Approval {
         source: MODULE.into(),
         action: "payment_approval".into(),
         subject_type: "payment_request".into(),
@@ -956,12 +988,9 @@ pub(super) fn approval(r: &PaymentRequest, override_reason: Option<String>) -> A
         .chars()
         .take(200)
         .collect(),
-        prepared_by: vec![Preparer {
-            user_id: r.submitted_by_user_id,
-            impersonator_id: r.submitted_by_impersonator_id,
-        }],
+        prepared_by,
         override_reason,
-    }
+    })
 }
 pub(super) fn requested(r: &PaymentRequest) -> NewPayment {
     NewPayment {

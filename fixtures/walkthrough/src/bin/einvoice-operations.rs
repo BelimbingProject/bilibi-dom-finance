@@ -176,9 +176,7 @@ async fn main() -> Outcome<()> {
     for company in [1, 2] {
         // Fresh bootstrap only: opening an existing book fails instead of
         // silently changing a previous proof's data.
-        let book = ledger
-            .open_book(
-                db,
+        let book = bilibi_finance_walkthrough_fixture::open_book_alone(&ledger, db,
                 &manager,
                 company,
                 &NewBook {

@@ -90,7 +90,8 @@ pub(super) async fn can_choose(
     crate::agent_operations::allowed_on(client, scope, company, crate::MANAGE_DUTY_SEPARATION).await
 }
 
-/// A saved policy stands. Only an authorized opener can record self-approval.
+/// A saved policy stands. A new one requires a second person unless an
+/// authorized opener asks for self-approval.
 pub(super) async fn opening_required(
     client: &dyn OperationClient,
     scope: &bilibi_tenancy::Scope,
@@ -101,13 +102,13 @@ pub(super) async fn opening_required(
     if let Some(change) = saved {
         return Ok(change.required);
     }
-    if requested == Some(true) {
+    if requested != Some(false) {
         return Ok(true);
     }
-    match (can_choose(client, scope, company).await?, requested) {
-        (true, _) => Ok(false),
-        (false, None) => Ok(true),
-        (false, Some(_)) => Err(LedgerError::Unauthorized),
+    if can_choose(client, scope, company).await? {
+        Ok(false)
+    } else {
+        Err(LedgerError::Unauthorized)
     }
 }
 

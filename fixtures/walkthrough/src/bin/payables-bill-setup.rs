@@ -183,9 +183,7 @@ async fn main() -> Outcome<()> {
     println!("PASS: a person who cannot fix it is told whom to ask, with no link to a page they cannot use");
 
     // 2. The book is open: the chart, the supplier and Payables setup remain.
-    ledger
-        .open_book(
-            db,
+    bilibi_finance_walkthrough_fixture::open_book_alone(&ledger, db,
             &manager,
             COMPANY,
             &NewBook {

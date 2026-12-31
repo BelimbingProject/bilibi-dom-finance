@@ -199,7 +199,7 @@ impl Book {
                 ControlDialog::Separation { required: false } => (
                     "duty-separation",
                     "Turn separation of duties off",
-                    "Whoever prepares a record may then approve it. Each such approval is listed under Approval exceptions with this reason, for someone independent to review.",
+                    "Whoever prepares a record may then approve it, and whoever records a bill may pay it. Each such approval is listed under Approval exceptions with this reason, for someone independent to review.",
                     "change_separation",
                     "Turn off",
                     ButtonVariant::Primary,
@@ -209,7 +209,7 @@ impl Book {
                 ControlDialog::Separation { required: true } => (
                     "duty-separation",
                     "Require separation of duties again",
-                    "Nobody may then approve, post, or finalise a record they prepared.",
+                    "Nobody may then approve, post, or finalise a record they prepared, or approve a payment for a bill they recorded or approved.",
                     "change_separation",
                     "Require again",
                     ButtonVariant::Primary,

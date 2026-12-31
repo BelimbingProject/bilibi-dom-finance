@@ -18,9 +18,7 @@ async fn open_company_book(
     scope: &Scope,
     company: i64,
 ) -> Outcome<HashMap<&'static str, i64>> {
-    ledger
-        .open_book(
-            db,
+    bilibi_finance_walkthrough_fixture::open_book_alone(&ledger, db,
             scope,
             company,
             &NewBook {

@@ -284,9 +284,7 @@ pub async fn run(
         targets.push(company);
     }
     for &company in &targets[..2] {
-        ledger
-            .open_book(
-                db,
+        crate::open_book_alone(&ledger, db,
                 &manager,
                 company,
                 &NewBook {
