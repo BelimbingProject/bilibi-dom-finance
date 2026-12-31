@@ -58,7 +58,7 @@ impl Vendors {
         self.columns
             .set_available(super::BALANCES, |_| self.owing.is_some());
         let mut table = FlexTable::new("payables-vendors-table", self.columns.flex_columns(), rows)
-            .phone_columns(&["company", "owed", "overdue"])
+            .phone_columns(&["company", "active", "code", "owed", "overdue"])
             .pagination(Pagination::new(
                 "vendor-pagination",
                 PageCounts::new(self.list.page, self.list.page_size, self.total),
