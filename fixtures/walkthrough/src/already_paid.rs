@@ -114,15 +114,6 @@ pub async fn prove(db: &mut bilibi_database::Db, ctx: AlreadyPaidContext<'_>) ->
         .record_direct_expense(db, ctx.manager, COMPANY, &receipt)
         .await?;
     let corrected = upgrade(db, &ctx, receipt, waiting.id).await?;
-    ctx.ledger
-        .set_duty_separation(
-            db,
-            ctx.manager,
-            COMPANY,
-            true,
-            Some("Second approver again"),
-        )
-        .await?;
     assert!(direct.payment_request.already_paid);
 
     // A 4,800.00 cheque already handed over, requested as already paid.

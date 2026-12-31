@@ -6,7 +6,7 @@
 //! after a later post that a posting subscription hears, issues immutable
 //! snapshots, and ends with the refusals of the facade and the database. Every
 //! line is the facade's actual answer; nothing here is a test double.
-use crate::{sign_in, COMPANY};
+use crate::{adopter_setup::approval_grants::replace_role, sign_in, COMPANY};
 use bilibi_database::{Db, MutationBoundary};
 use bilibi_finance_fixed_assets::{
     AcquisitionInput, Assumptions, DisposalInput, EventInput, FixedAssets, Method, RevisionInput,
@@ -2200,6 +2200,11 @@ async fn statutory_statements_proof(db: &mut Db, services: &Services) -> Outcome
     // Re-review probes 1, 2, 3a, 3b on isolated empty open month m2.
     {
         let payables = services.get::<Payables>(PAYABLES)?;
+        // The admin approves these bills, so a third person releases their
+        // payments.
+        replace_role(db, services, 3, "clerk", "finance").await?;
+        crate::give_desk(db, 1, 3, COMPANY).await?;
+        let payer = sign_in(db, services, 1, 3).await?;
         let costs = accounts.iter().find(|a| a.code == "5000").unwrap().id;
         let vendor = payables
             .list_vendors(db, &manager, COMPANY, 0, 10)
@@ -2276,7 +2281,7 @@ async fn statutory_statements_proof(db: &mut Db, services: &Services) -> Outcome
             )
             .await?;
         let _eq_pay = payables
-            .approve_payment(db, &admin, COMPANY, eq_req.id)
+            .approve_payment(db, &payer, COMPANY, eq_req.id)
             .await?;
 
         let bill_only_window = Period {
@@ -2378,7 +2383,7 @@ async fn statutory_statements_proof(db: &mut Db, services: &Services) -> Outcome
             )
             .await?;
         let _ = payables
-            .approve_payment(db, &admin, COMPANY, ord_req.id)
+            .approve_payment(db, &payer, COMPANY, ord_req.id)
             .await?;
         let ord_window = Period {
             from: ord_bill_date,
@@ -2745,6 +2750,7 @@ async fn statutory_statements_proof(db: &mut Db, services: &Services) -> Outcome
         assert_eq!(cf_year_after.unexplained_difference[0], Money::ZERO);
     }
 
+    replace_role(db, services, 3, "finance", "clerk").await?;
     println!("PASS statutory statements proof: cash flow, changes in equity, snapshots & agent contracts");
     Ok(())
 }
