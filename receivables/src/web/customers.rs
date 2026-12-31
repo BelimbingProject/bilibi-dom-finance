@@ -7,6 +7,7 @@ use super::{
     company_pick::Submitted,
     customer_list::CustomerList,
     format::{self as f, Errors},
+    owing::{Owing, BALANCES},
     render, Flash, Pages, CUSTOMERS,
 };
 use crate::Customer;
@@ -73,7 +74,7 @@ pub(super) struct Customers {
     all: CustomerList,
     /// The search and the customers whose email or phone has it.
     contacts: Option<(String, HashSet<i64>)>,
-    owing: super::owing::Owing,
+    owing: Option<Owing>,
     from_invoices: bool,
     can_add: bool,
     /// Each row's actions menu: what other pages offer for its party.
@@ -85,18 +86,22 @@ pub(super) struct Customers {
 
 impl Customers {
     pub(super) fn new(pages: Pages, query: &HashMap<String, String>, framed: bool) -> Result<Self> {
-        let columns = vec![
+        let mut columns = vec![
             BuiltinColumn::new("code", "Code").sortable("code"),
             BuiltinColumn::new("name", "Name").sortable("name"),
             BuiltinColumn::new("company", "Contact status"),
             BuiltinColumn::new("email", "Email"),
             BuiltinColumn::new("phone", "Phone"),
-            BuiltinColumn::new("owed", "Owed").right(),
-            BuiltinColumn::new("overdue", "Overdue").right(),
-            BuiltinColumn::new("held", "Deposits held").right(),
+        ];
+        columns.extend(
+            BALANCES
+                .iter()
+                .map(|f| BuiltinColumn::new(f.id, f.label).right()),
+        );
+        columns.extend([
             BuiltinColumn::new("terms", "Terms").right(),
             BuiltinColumn::new("status", "Status"),
-        ];
+        ]);
         let mut list_columns = ListColumns::mount("receivables-customers-table", columns)
             .map_err(|_| Error::Internal)?;
         list_columns.set_defaults(&[
@@ -109,7 +114,7 @@ impl Customers {
             columns: list_columns,
             all: CustomerList::default(),
             contacts: None,
-            owing: Default::default(),
+            owing: None,
             from_invoices: query
                 .get("return_to")
                 .is_some_and(|path| path == super::INVOICES),
@@ -252,7 +257,7 @@ impl Customers {
 
     async fn load(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
         self.all.update(&self.pages, db, scope).await?;
-        self.owing = super::owing::Owing::read(db, &self.pages, scope).await;
+        self.owing = Owing::read(db, &self.pages, scope).await;
         self.can_add = self
             .pages
             .allowed(db, scope, crate::MANAGE_CUSTOMERS)
@@ -338,6 +343,8 @@ impl Customers {
         let framed = self.framed;
         let (rows, total) = self.shown();
         let shown: Vec<Customer> = rows.into_iter().cloned().collect();
+        self.columns
+            .set_available(BALANCES, |_| self.owing.is_some());
         self.columns.load(&shown, |c| c.id.to_string());
         let actions = if self.can_add {
             render(CreateButton {
@@ -382,7 +389,9 @@ impl Customers {
             let mut row = FlexRow::new(c.id.to_string());
             row.dom_id = Some(format!("receivables-customer-{}", c.id));
             self.actions.attach(c, &mut row)?;
-            let (owed, overdue) = self.owing.cells(c.id)?;
+            if let Some(owing) = &self.owing {
+                row = owing.cells(row, c.id)?;
+            }
             flex_rows.push(
                 row.slot(
                     "code",
@@ -399,9 +408,6 @@ impl Customers {
                 .slot("company", company_badge(c)?)
                 .cell("email", Cell::text(f::optional(&email(c).cloned())))
                 .cell("phone", Cell::text(f::optional(&phone(c).cloned())))
-                .slot("owed", owed)
-                .slot("overdue", overdue)
-                .slot("held", self.owing.held(c.id)?)
                 .slot(
                     "terms",
                     f::tabular(&if c.payment_terms_days == 0 {
@@ -418,7 +424,11 @@ impl Customers {
             self.columns.flex_columns(),
             flex_rows,
         )
-        .phone_columns(&["name", "code", "owed", "overdue", "held"])
+        .phone_columns(if self.owing.is_some() {
+            &["name", "status", "code", "owed", "overdue", "held"]
+        } else {
+            &["name", "status", "code", "phone", "email"]
+        })
         .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
         .pagination(Pagination {
             filters_event: "filter",

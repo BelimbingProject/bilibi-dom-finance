@@ -6,7 +6,7 @@ use super::{format as f, Pages, INVOICES};
 use bilibi_database::Result;
 use bilibi_finance_ledger::{MinorUnits, Money};
 use bilibi_tenancy::Scope;
-use bilibi_ui::Html;
+use bilibi_ui::{FlexRow, Html, RecordField, RecordFieldType};
 use rust_decimal::Decimal;
 use serde::Deserialize;
 use serde_json::json;
@@ -24,18 +24,25 @@ struct Row {
     bucket_totals: Vec<Decimal>,
 }
 
-/// Owed and overdue by customer; empty when the person may not read aging
-/// (it needs ledger view), and the columns then show "—".
-#[derive(Default)]
+pub(super) const BALANCES: &[RecordField] = &[
+    RecordField::new("owed", "Owed", RecordFieldType::Decimal),
+    RecordField::new("overdue", "Overdue", RecordFieldType::Decimal),
+    RecordField::new("held", "Deposits held", RecordFieldType::Decimal),
+];
+
+/// A missing customer means zero only when the aging report was read.
 pub(super) struct Owing {
     by_customer: HashMap<i64, (Decimal, Decimal)>,
     units: Option<MinorUnits>,
-    known: bool,
     deposits_held: HashMap<i64, Decimal>,
 }
 
 impl Owing {
-    pub(super) async fn read(db: &mut bilibi_database::Db, pages: &Pages, scope: &Scope) -> Self {
+    pub(super) async fn read(
+        db: &mut bilibi_database::Db,
+        pages: &Pages,
+        scope: &Scope,
+    ) -> Option<Self> {
         let today = pages.today(db, scope).await;
         let report = pages
             .read(
@@ -45,12 +52,9 @@ impl Owing {
                 json!({"as_of": today}),
             )
             .await
-            .ok()
-            .and_then(|value| serde_json::from_value::<Report>(value).ok());
-        let Some(report) = report else {
-            return Self::default();
-        };
-        Self {
+            .ok()?;
+        let report: Report = serde_json::from_value(report).ok()?;
+        Some(Self {
             units: MinorUnits::new(i64::from(report.minor_units)),
             by_customer: report
                 .customers
@@ -61,12 +65,11 @@ impl Owing {
                     (c.customer_id, (owed, overdue))
                 })
                 .collect(),
-            known: true,
             deposits_held: report.deposits_held,
-        }
+        })
     }
 
-    pub(super) fn held(&self, customer: i64) -> Result<Html> {
+    fn held(&self, customer: i64) -> Result<Html> {
         match self.deposits_held.get(&customer) {
             Some(amount) => {
                 super::deposits::held_link(customer, &Money::display_decimal(*amount, self.units))
@@ -75,12 +78,12 @@ impl Owing {
         }
     }
 
-    /// The Owed and Overdue cells of one customer: each amount opens the
-    /// invoices behind it, and nothing owed reads "—".
-    pub(super) fn cells(&self, customer: i64) -> Result<(Html, Html)> {
+    /// The Owed, Overdue and Deposits held cells of one customer: each amount
+    /// opens the invoices or deposits behind it, and none reads "—".
+    pub(super) fn cells(&self, row: FlexRow, customer: i64) -> Result<FlexRow> {
         let (owed, overdue) = self.by_customer.get(&customer).copied().unwrap_or_default();
         let cell = |amount: Decimal, status: &str| -> Result<Html> {
-            if !self.known || amount.is_zero() {
+            if amount.is_zero() {
                 return f::tabular("—");
             }
             f::link(
@@ -88,6 +91,9 @@ impl Owing {
                 &Money::display_decimal(amount, self.units),
             )
         };
-        Ok((cell(owed, "unpaid")?, cell(overdue, "overdue")?))
+        Ok(row
+            .slot("owed", cell(owed, "unpaid")?)
+            .slot("overdue", cell(overdue, "overdue")?)
+            .slot("held", self.held(customer)?))
     }
 }

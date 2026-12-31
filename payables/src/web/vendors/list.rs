@@ -13,7 +13,7 @@ use bilibi_ui::*;
 use serde_json::{json, Value};
 
 impl Vendors {
-    pub(in crate::web) fn body(&self) -> Result<String> {
+    pub(in crate::web) fn body(&mut self) -> Result<String> {
         let mut actions = Html::EMPTY;
         if self.can_manage {
             actions = render(CreateButton {
@@ -55,8 +55,10 @@ impl Vendors {
                 (None, None) => continue,
             });
         }
+        self.columns
+            .set_available(super::BALANCES, |_| self.owing.is_some());
         let mut table = FlexTable::new("payables-vendors-table", self.columns.flex_columns(), rows)
-            .phone_columns(&["company", "owed", "overdue"])
+            .phone_columns(&["company", "active", "code", "owed", "overdue"])
             .pagination(Pagination::new(
                 "vendor-pagination",
                 PageCounts::new(self.list.page, self.list.page_size, self.total),
@@ -271,9 +273,12 @@ impl Vendors {
             })?);
         }
         row = row.slot("company", company_body);
-        row = row
-            .cell("owed", self.owing_cell(v.id, false))
-            .cell("overdue", self.owing_cell(v.id, true));
+        if let Some(owing) = &self.owing {
+            let (owed, overdue) = owing.get(&v.id).copied().unwrap_or_default();
+            row = row
+                .cell("owed", self.owing_cell(owed))
+                .cell("overdue", self.owing_cell(overdue));
+        }
         row = row.slot(
             "terms",
             render(InlineEdit {
