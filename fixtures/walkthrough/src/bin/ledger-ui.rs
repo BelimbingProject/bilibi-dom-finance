@@ -154,7 +154,7 @@ async fn seed(
     reviewer: &bilibi_tenancy::Scope,
 ) -> Outcome<(i64, i64)> {
     let book = bilibi_finance_walkthrough_fixture::open_book_alone(
-        &ledger,
+        ledger,
         db,
         manager,
         COMPANY,

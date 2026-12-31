@@ -823,7 +823,7 @@ async fn four_place_proof(
     defaults: &RevisionInput,
 ) -> Outcome<()> {
     let book = bilibi_finance_walkthrough_fixture::open_book_alone(
-        &l,
+        l,
         db,
         s,
         2,

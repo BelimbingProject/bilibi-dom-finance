@@ -19,7 +19,7 @@ async fn open_company_book(
     company: i64,
 ) -> Outcome<HashMap<&'static str, i64>> {
     bilibi_finance_walkthrough_fixture::open_book_alone(
-        &ledger,
+        ledger,
         db,
         scope,
         company,
