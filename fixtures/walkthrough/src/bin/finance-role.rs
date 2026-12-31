@@ -572,6 +572,37 @@ async fn main() -> Outcome<()> {
     ));
     p.put_settings(db, &maker, COMPANY, &settings).await?;
     partners(db, &app, &maker, &addr, &token).await?;
+    // The clerk has a direct denial of ledger view from the upgrade above.
+    // Both accounts can open the lists. Only one can read the aging reports.
+    assign(db, services, 3, "finance", true).await?;
+    let clerk = app.user.login(db, "staff@example.test", PASSWORD).await?;
+    db.release();
+    for (path, name, columns) in [
+        (
+            "/finance/receivables/customers",
+            "Juniper Books",
+            &["owed", "overdue", "held"][..],
+        ),
+        (
+            "/finance/payables/vendors",
+            "Copper Mill",
+            &["owed", "overdue"],
+        ),
+    ] {
+        for (reader, balances) in [(&token, true), (&clerk.token, false)] {
+            let (status, html) = page::http_get(&addr, path, reader).await?;
+            assert_eq!(status, 200, "{path}");
+            assert!(html.contains(name), "{path} missing {name}");
+            for column in columns {
+                for element in ["header", "chip"] {
+                    let marker = format!(r#"data-{element}="{column}""#);
+                    assert_eq!(html.contains(&marker), balances, "{path} {marker}");
+                }
+            }
+        }
+    }
+    assign(db, services, 3, "finance", false).await?;
+    println!("PASS Customer and supplier balances appear only with access to aging");
     server.abort();
     let vendor = vendors::vendor(db, services, &maker, COMPANY, "SUP-1", "Stationery").await?;
     let input = payments::bill_input(vendor, "SUP-100", account("5000"), amount);

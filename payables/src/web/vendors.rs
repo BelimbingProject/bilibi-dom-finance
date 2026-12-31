@@ -24,6 +24,10 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+const BALANCES: &[RecordField] = &[
+    RecordField::new("owed", "Owed", RecordFieldType::Decimal),
+    RecordField::new("overdue", "Overdue", RecordFieldType::Decimal),
+];
 const FORM: &str = "vendor";
 const SIZES: [u64; 3] = [25, 50, 100];
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
@@ -72,6 +76,27 @@ pub(super) struct Vendors {
 }
 impl Vendors {
     pub(super) fn new(pages: Pages, query: &HashMap<String, String>) -> Result<Self> {
+        let mut columns = vec![
+            BuiltinColumn::new("code", "Code"),
+            BuiltinColumn::new("company", "Supplier"),
+        ];
+        columns.extend(
+            BALANCES
+                .iter()
+                .map(|f| BuiltinColumn::new(f.id, f.label).right()),
+        );
+        columns.extend([
+            BuiltinColumn::new("terms", "Terms (days)"),
+            BuiltinColumn::new("payable", "Payable account"),
+            BuiltinColumn::new("expense", "Default expense"),
+            BuiltinColumn::new("tax", "Default tax"),
+            BuiltinColumn::new("bank_account", "Bank account"),
+            BuiltinColumn::new("bank_code", "Bank code"),
+            BuiltinColumn::new("payee_id", "Payee ID"),
+            BuiltinColumn::new("national_id", "National ID"),
+            BuiltinColumn::new("active", "Status"),
+            BuiltinColumn::new("relationship", "Company record"),
+        ]);
         Ok(Self {
             pages,
             dropped: query.get(bilibi_records::DROP_PARAM).cloned(),
@@ -85,36 +110,8 @@ impl Vendors {
             owing: None,
             units: None,
             list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Invalid)?,
-            columns: ListColumns::mount(
-                "payables-vendors-table",
-                [
-                    ("code", "Code"),
-                    ("company", "Supplier"),
-                    ("owed", "Owed"),
-                    ("overdue", "Overdue"),
-                    ("terms", "Terms (days)"),
-                    ("payable", "Payable account"),
-                    ("expense", "Default expense"),
-                    ("tax", "Default tax"),
-                    ("bank_account", "Bank account"),
-                    ("bank_code", "Bank code"),
-                    ("payee_id", "Payee ID"),
-                    ("national_id", "National ID"),
-                    ("active", "Status"),
-                    ("relationship", "Company record"),
-                ]
-                .into_iter()
-                .map(|(k, l)| {
-                    let column = BuiltinColumn::new(k, l);
-                    if matches!(k, "owed" | "overdue") {
-                        column.right()
-                    } else {
-                        column
-                    }
-                })
-                .collect(),
-            )
-            .map_err(|_| Error::Internal)?,
+            columns: ListColumns::mount("payables-vendors-table", columns)
+                .map_err(|_| Error::Internal)?,
             can_manage: false,
             may_record: false,
             create: None,
@@ -140,6 +137,7 @@ impl Vendors {
         self.may_record = self.context().may_record(db, s).await?;
         self.read_for = company(s);
         let Some(company) = self.read_for else {
+            self.owing = None;
             self.rows.clear();
             self.total = 0;
             return Ok(());
@@ -203,16 +201,12 @@ impl Vendors {
         self.rows = found.records;
         Ok(())
     }
-    /// An Owed or Overdue cell: the amount, or "—" when nothing is owed or
-    /// the person may not read aging.
-    fn owing_cell(&self, vendor: i64, overdue: bool) -> Cell {
-        let amount = self
-            .owing
-            .as_ref()
-            .and_then(|owing| owing.get(&vendor))
-            .map(|(owed, late)| if overdue { *late } else { *owed })
-            .filter(|amount| !amount.is_zero());
-        Cell::text(amount.map_or_else(|| "—".into(), |amount| amount.display(self.units)))
+    fn owing_cell(&self, amount: Money) -> Cell {
+        if amount.is_zero() {
+            Cell::text("—")
+        } else {
+            Cell::text(amount.display(self.units))
+        }
     }
     async fn read(
         &self,
