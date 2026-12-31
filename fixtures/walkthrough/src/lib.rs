@@ -172,6 +172,19 @@ pub async fn install_staff(db: &Db) -> Result<()> {
     Ok(())
 }
 
+/// The day after Company 001's latest fiscal year: a date no period covers in
+/// whichever year the proof runs, since [`install`] opens every year up to
+/// today's.
+pub async fn beyond_fiscal_years(
+    db: &Db,
+    ledger: &Ledger,
+    manager: &Scope,
+) -> std::result::Result<Date, Box<dyn std::error::Error>> {
+    let years = ledger.list_fiscal_years(db, manager, COMPANY).await?;
+    let latest = years.iter().map(|year| year.end_date).max();
+    Ok(latest.ok_or("Company 001 has no fiscal year")?.tomorrow()?)
+}
+
 /// Installs the Platform fixture, reconciles the contributed roles, and opens
 /// Company 001's book and chart through the ledger facade as the manager.
 pub async fn install(db: &mut Db, services: &Services) -> Result<Installed> {
