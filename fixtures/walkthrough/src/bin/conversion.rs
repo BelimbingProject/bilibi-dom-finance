@@ -90,8 +90,7 @@ async fn setup(db: &mut Db, services: &Services, company: i64) -> Outcome<Value>
     let ap = services.get::<Payables>(bilibi_finance_payables::SERVICE)?;
     let assets = services.get::<FixedAssets>(bilibi_finance_fixed_assets::SERVICE)?;
     if l.get_book(db, &admin, company).await.is_err() {
-        bilibi_finance_walkthrough_fixture::open_book_alone(
-            &l,
+        l.open_book(
             db,
             &admin,
             company,
@@ -101,10 +100,6 @@ async fn setup(db: &mut Db, services: &Services, company: i64) -> Outcome<Value>
             },
         )
         .await?;
-        // An administrator who opens a book may approve their own work; these
-        // proofs need a second person.
-        l.set_duty_separation(db, &admin, company, true, None)
-            .await?;
     }
     let chart = l.list_accounts(db, &admin, company).await?;
     for (code, name, kind, retained) in bilibi_finance_walkthrough_fixture::CHART {
@@ -1240,10 +1235,11 @@ async fn prove(pool: &bilibi_database_pool::Pool, db: &mut Db, services: &Servic
     ap.void_document(db, &manager, company, note.id, "Conversion-date proof only")
         .await?;
     let amount = Money::parse("500", trial.minor_units)?;
+    // Whoever imported the opening bill cannot release its payment.
     let request = ap
         .submit_payment(
             db,
-            &manager,
+            &s,
             company,
             &bilibi_finance_payables::NewPayment {
                 payment_date: date(2026, 7, 15),
@@ -1261,7 +1257,9 @@ async fn prove(pool: &bilibi_database_pool::Pool, db: &mut Db, services: &Servic
             },
         )
         .await?;
-    let paid = ap.approve_payment(db, &s, company, request.id).await?;
+    let paid = ap
+        .approve_payment(db, &manager, company, request.id)
+        .await?;
     assert_eq!(
         ap.get_document(db, &s, company, bill)
             .await?
@@ -1531,7 +1529,7 @@ async fn prove_historical_controls(db: &mut Db, services: &Services) -> Outcome<
     let request = ap
         .submit_payment(
             db,
-            &manager,
+            &reviewer,
             company,
             &bilibi_finance_payables::NewPayment {
                 payment_date: date(2026, 7, 15),
@@ -1550,7 +1548,7 @@ async fn prove_historical_controls(db: &mut Db, services: &Services) -> Outcome<
         )
         .await?;
     let payment = ap
-        .approve_payment(db, &reviewer, company, request.id)
+        .approve_payment(db, &manager, company, request.id)
         .await?;
     ap.reverse_payment(
         db,

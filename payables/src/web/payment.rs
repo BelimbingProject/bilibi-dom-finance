@@ -963,7 +963,7 @@ impl LiveState<Scope, Error> for Request {
 /// pay.
 const OWN_REQUEST: &str = "You requested this payment, so someone else must approve it.";
 const OWN_BILL: &str =
-    "You recorded or approved a bill this pays, so someone else must approve the payment.";
+    "You recorded or approved a bill in this payment, so someone else must approve it.";
 
 fn own_part(r: &PaymentRequest, scope: &Scope) -> &'static str {
     let me = [Some(scope.user()), scope.impersonator().map(|p| p.user())];

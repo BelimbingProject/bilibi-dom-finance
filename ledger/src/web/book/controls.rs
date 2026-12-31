@@ -199,7 +199,7 @@ impl Book {
                 ControlDialog::Separation { required: false } => (
                     "duty-separation",
                     "Turn separation of duties off",
-                    "Whoever prepares a record may then approve it, and whoever records a bill may pay it. Each such approval is listed under Approval exceptions with this reason, for someone independent to review.",
+                    "Whoever prepares a record may then approve it. Whoever records a bill may then approve the payment. Each such approval is listed under Approval exceptions with this reason, for someone independent to review.",
                     "change_separation",
                     "Turn off",
                     ButtonVariant::Primary,

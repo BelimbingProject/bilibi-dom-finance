@@ -1,5 +1,5 @@
 //! NP3 running proof: Bilimbi Payables payment workflow and reproducible figures.
-use crate::{sign_in, COMPANY};
+use crate::{adopter_setup::approval_grants::replace_role, sign_in, COMPANY};
 use bilibi_authz::grants::Grants;
 use bilibi_database::{Db, Error};
 use bilibi_finance_attachments::{AttachmentError, Attachments, NewFile};
@@ -260,6 +260,12 @@ pub async fn run(
             None,
         )
         .await?;
+    // Releasing a payment takes someone who neither requested it nor recorded
+    // or approved a bill in it: the manager records these bills and the
+    // reviewer approves them, so a third person pays.
+    replace_role(db, services, 3, "clerk", "finance").await?;
+    crate::give_desk(db, 1, 3, COMPANY).await?;
+    let payer = sign_in(db, services, 1, 3).await?;
     let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
     let as_manager = {
         let c = db.get().await?;
@@ -287,7 +293,7 @@ pub async fn run(
     let outside = p.submit_payment(db, &manager, COMPANY, &outside).await?;
     refused(
         "payment outside an open fiscal period",
-        p.approve_payment(db, &reviewer, COMPANY, outside.id).await,
+        p.approve_payment(db, &payer, COMPANY, outside.id).await,
         |e| matches!(e, PayablesError::Ledger(LedgerError::Invalid(_))),
     )?;
     assert_eq!(
@@ -306,14 +312,19 @@ pub async fn run(
             .outstanding,
         Some(money("100"))
     );
-    // The page asks before it offers Approve: the requester must wait for
-    // someone else, the reviewer need not, and nothing is recorded by asking.
+    // The page asks before it offers Approve: the requester and whoever
+    // approved the bill must wait for someone else, a third person need not,
+    // and nothing is recorded by asking.
     assert!(
         p.payment_awaits_someone_else(db, &manager, COMPANY, r.id)
             .await?
     );
     assert!(
-        !p.payment_awaits_someone_else(db, &reviewer, COMPANY, r.id)
+        p.payment_awaits_someone_else(db, &reviewer, COMPANY, r.id)
+            .await?
+    );
+    assert!(
+        !p.payment_awaits_someone_else(db, &payer, COMPANY, r.id)
             .await?
     );
     assert_eq!(
@@ -321,8 +332,19 @@ pub async fn run(
         Some(r.paid_from_account_id)
     );
     println!(
-        "requester waits for someone else; a new request starts on the last paid-from account"
+        "requester and bill approver wait for someone else; a new request starts on the last paid-from account"
     );
+    refused(
+        "the bill's approver cannot release its payment",
+        p.approve_payment(db, &reviewer, COMPANY, r.id).await,
+        |e| matches!(e, PayablesError::Ledger(LedgerError::SamePerson)),
+    )?;
+    refused(
+        "an override reason does not let the bill's approver release it",
+        p.approve_payment_with_override(db, &reviewer, COMPANY, r.id, Some("Urgent".into()))
+            .await,
+        |e| matches!(e, PayablesError::Ledger(LedgerError::SamePerson)),
+    )?;
     refused(
         "same person payment approval",
         p.approve_payment(db, &manager, COMPANY, r.id).await,
@@ -339,7 +361,7 @@ pub async fn run(
     let attachment = attachments
         .replace(db, &manager, COMPANY, attachment.id, &file)
         .await?;
-    let paid = p.approve_payment(db, &reviewer, COMPANY, r.id).await?;
+    let paid = p.approve_payment(db, &payer, COMPANY, r.id).await?;
     assert!(matches!(
         attachments
             .replace(db, &manager, COMPANY, attachment.id, &file)
@@ -348,7 +370,7 @@ pub async fn run(
     ));
     assert_eq!(paid.payment_number, 1);
     assert_eq!(paid.request_id, r.id);
-    assert_eq!(paid.posted_by_user_id, reviewer.user());
+    assert_eq!(paid.posted_by_user_id, payer.user());
     assert!(
         !p.payment_awaits_someone_else(db, &manager, COMPANY, r.id)
             .await?
@@ -368,7 +390,7 @@ pub async fn run(
     );
     refused(
         "decided request",
-        p.approve_payment(db, &reviewer, COMPANY, r.id).await,
+        p.approve_payment(db, &payer, COMPANY, r.id).await,
         |e| matches!(e, PayablesError::PaymentRequestDecided),
     )?;
     let pinned = p
@@ -396,7 +418,7 @@ pub async fn run(
             &request(vendor, b.id, bank.id, money("30"), date(2026, 12, 14)),
         )
         .await?;
-    p.approve_payment(db, &reviewer, COMPANY, r2.id).await?;
+    p.approve_payment(db, &payer, COMPANY, r2.id).await?;
     let reproduced = p
         .aged_payables(
             db,
@@ -514,15 +536,15 @@ pub async fn run(
     let z = p.submit_payment(db, &manager, COMPANY, &candidate).await?;
     let competing = {
         let p = p.clone();
-        let reviewer = reviewer.clone();
+        let payer = payer.clone();
         let request_id = z.id;
         let mut work = pool.open();
         tokio::spawn(async move {
-            p.approve_payment(&mut work, &reviewer, COMPANY, request_id)
+            p.approve_payment(&mut work, &payer, COMPANY, request_id)
                 .await
         })
     };
-    let a_result = p.approve_payment(db, &reviewer, COMPANY, a.id).await;
+    let a_result = p.approve_payment(db, &payer, COMPANY, a.id).await;
     let z_result = competing.await?;
     let loser = match (a_result, z_result) {
         (Ok(_), Err(PayablesError::Invalid(_))) => z.id,
@@ -607,9 +629,7 @@ pub async fn run(
         amount: money("20"),
     });
     let combined = p.submit_payment(db, &manager, COMPANY, &combined).await?;
-    let combined = p
-        .approve_payment(db, &reviewer, COMPANY, combined.id)
-        .await?;
+    let combined = p.approve_payment(db, &payer, COMPANY, combined.id).await?;
     let entry = ledger
         .get_entry(db, &manager, COMPANY, combined.entry_id)
         .await?;
@@ -1118,5 +1138,6 @@ pub async fn run(
     println!(
         "NP3 complete: requests, independent approvals, concurrent balance refusal, reversals, temporal minima, inactive settlements, pinned aging/tax/tie-out, evidence, attachments and database guards"
     );
+    replace_role(db, services, 3, "finance", "clerk").await?;
     Ok(())
 }

@@ -224,7 +224,7 @@ impl Books {
                         render(if second_person {
                             Badge::status(BadgeKind::Success, "Required")
                         } else {
-                            Badge::status(BadgeKind::Warning, "Off")
+                            Badge::status(BadgeKind::Warning, "Not required")
                         })?,
                     );
                 match self.pages.years_in(db, scope, company.id).await? {

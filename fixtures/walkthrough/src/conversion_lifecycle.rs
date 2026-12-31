@@ -206,7 +206,7 @@ pub async fn prove(
     let request = ap
         .submit_payment(
             db,
-            &preparer,
+            &approver,
             company,
             &NewPayment {
                 payment_date: date(2026, 7, 20),
@@ -229,7 +229,7 @@ pub async fn prove(
         .await
         .is_err());
     let paid = ap
-        .approve_payment(db, &approver, company, request.id)
+        .approve_payment(db, &preparer, company, request.id)
         .await?;
     assert!(ap
         .import_opening_bills(db, &approver, company, &part_ap)

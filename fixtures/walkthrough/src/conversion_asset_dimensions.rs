@@ -50,19 +50,16 @@ async fn setup_company_with_dimensions(
     let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
     let assets = services.get::<FixedAssets>(bilibi_finance_fixed_assets::SERVICE)?;
 
-    crate::open_book_alone(
-        &ledger,
-        db,
-        &reviewer,
-        company,
-        &NewBook {
-            currency_code: "MYR".into(),
-            minor_units: 2,
-        },
-    )
-    .await?;
     ledger
-        .set_duty_separation(db, &reviewer, company, true, None)
+        .open_book(
+            db,
+            &reviewer,
+            company,
+            &NewBook {
+                currency_code: "MYR".into(),
+                minor_units: 2,
+            },
+        )
         .await?;
     for (code, name, kind) in [
         ("1000", "Cash at bank", AccountType::Asset),

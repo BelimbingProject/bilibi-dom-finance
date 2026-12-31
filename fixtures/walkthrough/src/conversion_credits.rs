@@ -836,11 +836,13 @@ pub(super) async fn prove(
         .await
         .is_err());
     payment_input.allocations[0].amount = Money::parse("5", before.minor_units)?;
+    // The reviewer imported the opening bill, so the manager releases its
+    // payment.
     let request = ap
-        .submit_payment(db, &manager, company, &payment_input)
+        .submit_payment(db, &reviewer, company, &payment_input)
         .await?;
     let payment = ap
-        .approve_payment(db, &reviewer, company, request.id)
+        .approve_payment(db, &manager, company, request.id)
         .await?;
     let registry = services.get::<bilibi_agent_api::Registry>("base/agent_api.registry")?;
     let ar_key = "finance.receivables.document.get";
