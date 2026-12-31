@@ -689,7 +689,7 @@ pub async fn run(
         |e| matches!(e, PayablesError::Ledger(LedgerError::Invalid(_))),
     )?;
     let mut early = draft(vendor, "NO-PERIOD", expense, code.id, units);
-    early.document_date = date(2027, 1, 1);
+    early.document_date = crate::beyond_fiscal_years(db, &ledger, &manager).await?;
     let early = p.create_bill(db, &manager, COMPANY, &early).await?;
     approve(db, &p, &grants, &grant_admin, &admin, early.id).await?;
     refused(
@@ -947,7 +947,9 @@ pub async fn run(
     );
     // Posting refused (no fiscal period): the approval stands, nothing posts.
     let mut outside = draft(vendor, "NO-PERIOD-2", expense, code.id, units);
-    outside.document_date = date(2027, 1, 2);
+    outside.document_date = crate::beyond_fiscal_years(db, &ledger, &manager)
+        .await?
+        .tomorrow()?;
     let outside = p.create_bill(db, &manager, COMPANY, &outside).await?;
     let kept = p.approve_document(db, &admin, COMPANY, outside.id).await?;
     assert_eq!(kept.status, "approved");

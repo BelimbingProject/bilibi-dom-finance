@@ -208,17 +208,18 @@ pub async fn run(
     }
 
     // Use a fresh year, independent of periods closed by preceding scenarios.
-    ledger
-        .open_fiscal_year(
-            db,
-            &manager,
-            1,
-            &NewFiscalYear {
-                start_date: Some(date(2027, 1, 1)),
-                end_date: None,
-            },
-        )
-        .await?;
+    // From 2027 on the shared install has already opened it.
+    let fresh = NewFiscalYear {
+        start_date: Some(date(2027, 1, 1)),
+        end_date: None,
+    };
+    let years = ledger.list_fiscal_years(db, &manager, 1).await?;
+    if !years
+        .iter()
+        .any(|year| Some(year.start_date) == fresh.start_date)
+    {
+        ledger.open_fiscal_year(db, &manager, 1, &fresh).await?;
+    }
     let units = ledger.get_book(db, &manager, 1).await?.minor_units;
     let new = NewEntry {
         entry_date: date(2027, 2, 2),

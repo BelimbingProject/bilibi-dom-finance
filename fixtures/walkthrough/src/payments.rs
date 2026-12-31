@@ -282,7 +282,8 @@ pub async fn run(
         "Impersonation separation proof",
     )
     .await?;
-    let outside = request(vendor, b.id, bank.id, money("1"), date(2027, 1, 1));
+    let beyond = crate::beyond_fiscal_years(db, &ledger, &manager).await?;
+    let outside = request(vendor, b.id, bank.id, money("1"), beyond);
     let outside = p.submit_payment(db, &manager, COMPANY, &outside).await?;
     refused(
         "payment outside an open fiscal period",
