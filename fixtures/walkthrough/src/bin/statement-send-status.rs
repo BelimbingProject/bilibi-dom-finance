@@ -515,7 +515,7 @@ async fn main() -> Outcome<()> {
         .await?
         .html;
     assert!(first_html.contains("Could not send"));
-    assert!(first_html.contains("Email is not configured for this server."));
+    assert!(first_html.contains("data-precision=\"minute\""));
     assert!(first_html.contains(&format!("receivables-aging-retry-{c_fail}")));
     assert!(first_html.contains("Outcome unknown"));
     assert!(!first_html.contains(&format!("receivables-aging-retry-{c_unknown}")));
@@ -558,6 +558,8 @@ async fn main() -> Outcome<()> {
     )
     .await?;
     assert!(failed_submit.html.contains("statement-mail-modal"));
+    assert!(failed_submit.html.contains("1 thing to fix before sending"));
+    assert!(!failed_submit.html.contains("before saving"));
     assert!(failed_submit.html.contains("not-an-email"));
     assert!(failed_submit.html.contains("Custom subject kept"));
     assert!(failed_submit.html.contains(kept_message));

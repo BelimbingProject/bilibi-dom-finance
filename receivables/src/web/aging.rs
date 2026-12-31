@@ -113,7 +113,6 @@ impl Aging {
             ("b3", "61–90 days late"),
             ("b4", "Over 90 days late"),
             ("credits", "Unapplied credits"),
-            ("statement", "Last statement"),
         ]);
         let (customer, bucket) = narrow(query);
         Ok(Self {
@@ -293,10 +292,7 @@ impl Aging {
             let mut row = FlexRow::new(c.customer_id.to_string());
             row.dom_id = Some(format!("receivables-aging-customer-{}", c.customer_id));
             row.actions = self.statement_row_action(c, held)?;
-            row = row.slot(
-                "customer",
-                f::clamped_link(&format!("{CUSTOMERS}/{}", c.customer_id), &c.name)?,
-            );
+            row = row.slot("customer", self.customer_cell(c)?);
             for (i, total) in c.bucket_totals.iter().enumerate().take(5) {
                 row = row.slot(
                     &format!("b{i}"),
@@ -306,8 +302,7 @@ impl Aging {
             rows.push(
                 row.slot("credits", self.bucket_cell(c.credit_total, None)?)
                     .slot("total", f::tabular(&self.figures.decimal(c.total))?)
-                    .slot("held", self.bucket_cell(held, None)?)
-                    .slot("statement", self.statement_status_cell(c)?),
+                    .slot("held", self.bucket_cell(held, None)?),
             );
         }
         if !r.customers.is_empty() {

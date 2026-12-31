@@ -1,5 +1,5 @@
 //! Customer statement email status, row actions, events and dialog on the Receivables aging page.
-use super::{Aging, Customer};
+use super::{Aging, Customer, CUSTOMERS};
 use crate::web::{format as f, render, Written};
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::DisplayContext;
@@ -35,13 +35,13 @@ pub(super) struct StatementDraft {
 
 #[derive(askama::Template)]
 #[template(
-    source = r#"<div class="flex flex-col items-start gap-0.5 py-1">{{ badge }}{% if !time.is_empty() %}<span class="text-xs text-ink-muted">{{ time }}</span>{% endif %}{% if !detail.is_empty() %}<p class="text-xs text-ink-muted wrap-anywhere">{{ detail }}</p>{% endif %}</div>"#,
+    source = r#"<div class="flex flex-col items-start gap-0.5">{{ name }}{% if !badge.is_empty() %}<div class="flex flex-wrap items-center gap-1.5">{{ badge }}{% if !time.is_empty() %}<span class="text-xs text-ink-muted">{{ time }}</span>{% endif %}</div>{% endif %}</div>"#,
     ext = "html"
 )]
-struct StatementStatusCell<'a> {
+struct CustomerStatementCell {
+    name: Html,
     badge: Html,
     time: Html,
-    detail: &'a str,
 }
 
 #[derive(askama::Template)]
@@ -56,57 +56,50 @@ struct PreviousStatementNote<'a> {
 }
 
 impl Aging {
-    pub(super) fn statement_status_cell(&self, c: &Customer) -> Result<Html> {
-        let Some(stmt) = &c.last_statement else {
-            return match c.statement_status.as_deref() {
-                Some("queued") => Ok(bilibi_ui::status_badge(BadgeKind::Neutral, "Queued")),
-                Some("sent") => Ok(bilibi_ui::status_badge(BadgeKind::Success, "Sent")),
-                Some("failed") => Ok(bilibi_ui::status_badge(BadgeKind::Danger, "Could not send")),
-                Some(_) => Ok(bilibi_ui::status_badge(
-                    BadgeKind::Warning,
-                    "Outcome unknown",
-                )),
-                None => Ok(Html::EMPTY),
-            };
-        };
-        let (kind, label, detail) = match stmt.status.as_str() {
-            "queued" => (BadgeKind::Neutral, "Queued", ""),
-            "sent" => (BadgeKind::Success, "Sent", ""),
-            "failed" => (
-                BadgeKind::Danger,
-                "Could not send",
-                stmt.failure_reason
-                    .as_deref()
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("Send failed."),
-            ),
-            "sending" => {
-                if let Some(reason) = stmt.failure_reason.as_deref().filter(|s| !s.is_empty()) {
-                    (BadgeKind::Warning, "Outcome unknown", reason)
-                } else {
-                    (BadgeKind::Warning, "Sending", "Outcome not yet confirmed.")
+    pub(super) fn customer_cell(&self, c: &Customer) -> Result<Html> {
+        let name = f::clamped_link(&format!("{CUSTOMERS}/{}", c.customer_id), &c.name)?;
+        let (badge, time) = if let Some(stmt) = &c.last_statement {
+            let (kind, label) = match stmt.status.as_str() {
+                "queued" => (BadgeKind::Neutral, "Queued"),
+                "sent" => (BadgeKind::Success, "Sent"),
+                "failed" => (BadgeKind::Danger, "Could not send"),
+                "sending" => {
+                    if stmt
+                        .failure_reason
+                        .as_deref()
+                        .is_some_and(|s| !s.is_empty())
+                    {
+                        (BadgeKind::Warning, "Outcome unknown")
+                    } else {
+                        (BadgeKind::Warning, "Sending")
+                    }
                 }
-            }
-            _ => (
-                BadgeKind::Warning,
-                "Outcome unknown",
-                "Check with the recipient before sending again.",
-            ),
+                _ => (BadgeKind::Warning, "Outcome unknown"),
+            };
+            let time = match self.display.as_ref() {
+                Some(display) => f::time_minute(
+                    display,
+                    &format!("receivables-aging-stmt-time-{}", c.customer_id),
+                    &stmt.updated_at,
+                )
+                .unwrap_or(Html::EMPTY),
+                None => Html::EMPTY,
+            };
+            (bilibi_ui::status_badge(kind, label), time)
+        } else {
+            let badge = match c.statement_status.as_deref() {
+                Some("queued") => bilibi_ui::status_badge(BadgeKind::Neutral, "Queued"),
+                Some("sent") => bilibi_ui::status_badge(BadgeKind::Success, "Sent"),
+                Some("failed") => bilibi_ui::status_badge(BadgeKind::Danger, "Could not send"),
+                Some(_) => bilibi_ui::status_badge(BadgeKind::Warning, "Outcome unknown"),
+                None => Html::EMPTY,
+            };
+            (badge, Html::EMPTY)
         };
-        let time = match self.display.as_ref() {
-            Some(display) => f::time(
-                display,
-                &format!("receivables-aging-stmt-time-{}", c.customer_id),
-                &stmt.updated_at,
-            )
-            .unwrap_or(Html::EMPTY),
-            None => Html::EMPTY,
-        };
-        render(StatementStatusCell {
-            badge: bilibi_ui::status_badge(kind, label),
-            time,
-            detail,
-        })
+        if badge.is_empty() {
+            return Ok(name);
+        }
+        render(CustomerStatementCell { name, badge, time })
     }
 
     pub(super) fn statement_row_action(&self, c: &Customer, held: Decimal) -> Result<Html> {
@@ -194,11 +187,12 @@ impl Aging {
                 );
                 let last_statement: Option<LastStatement> =
                     serde_json::from_value(data["last_statement"].take()).unwrap_or(None);
-                let error = retry_mail_id.and_then(|_| {
+                let error = retry_mail_id.map(|_| {
                     data["failure_reason"]
                         .as_str()
                         .filter(|s| !s.is_empty())
-                        .map(str::to_owned)
+                        .unwrap_or("The previous statement could not be sent.")
+                        .to_owned()
                 });
                 self.statement = Some(StatementDraft {
                     customer_id,
@@ -369,7 +363,11 @@ impl Aging {
                 ..Alert::default()
             })?);
         }
-        body.push(&render(d.errors.summary("statement-mail-errors", &labels))?);
+        body.push(&render(
+            d.errors
+                .summary("statement-mail-errors", &labels)
+                .before("sending"),
+        )?);
         if let Some(held) = self
             .report
             .as_ref()
@@ -464,7 +462,7 @@ fn previous_note(
     display: Option<&DisplayContext>,
 ) -> Result<Html> {
     let time = match display {
-        Some(d) => f::time(d, "statement-mail-previous-time", &prev.updated_at)
+        Some(d) => f::time_minute(d, "statement-mail-previous-time", &prev.updated_at)
             .ok()
             .unwrap_or(Html::EMPTY),
         None => Html::EMPTY,
