@@ -393,7 +393,7 @@ impl Payables {
         if r.status != "submitted" {
             return Err(PayablesError::PaymentRequestDecided);
         }
-        let release = approval(tx.sql(), s.tenant(), company, &r, override_reason).await?;
+        let release = approval(&self.ledger, tx.sql(), s, company, &r, override_reason).await?;
         self.ledger.check_approval(tx, s, company, &release).await?;
         let input = requested(&r);
         let (mut value, plan) = self
@@ -748,10 +748,10 @@ impl Payables {
         request(&**c, s.tenant(), company, id).await
     }
     /// Whether the caller must leave this waiting request to someone else:
-    /// they requested it, or recorded or approved a bill it pays (or acted
-    /// for whoever did), and the company requires separation of duties. It is
-    /// the ledger's own decision, read without
-    /// recording anything, so a page offers Approve only to someone whose
+    /// they requested it or recorded a bill it pays (or approved one, where
+    /// the company takes three people), or acted for whoever did, and the
+    /// company requires separation of duties. It is the ledger's own
+    /// decision, read without recording anything, so a page offers Approve only to someone whose
     /// approval the ledger would take. False for a decided request.
     pub async fn payment_awaits_someone_else(
         &self,
@@ -766,7 +766,7 @@ impl Payables {
         if r.status != "submitted" {
             return Ok(false);
         }
-        let release = approval(&**c, s.tenant(), company, &r, None).await?;
+        let release = approval(&self.ledger, &**c, s, company, &r, None).await?;
         match self
             .ledger
             .preview_approval_on(&**c, s, company, &release)
@@ -776,6 +776,13 @@ impl Payables {
             Err(e) => Err(e.into()),
             Ok(_) => Ok(false),
         }
+    }
+    /// Whether the company takes three people to pay a bill, so whoever
+    /// approved it cannot release its payment either.
+    pub async fn payment_takes_three(&self, db: &Db, s: &Scope, company: i64) -> Result<bool> {
+        let c = db.get().await.map_err(Error::from)?;
+        authorize(&**c, s, company, VIEW).await?;
+        Ok(self.ledger.three_people_on(&**c, s, company).await?)
     }
     /// The account the company's latest payment request was paid from, for a
     /// new request to start on (`finance.payables.view`).
@@ -944,24 +951,27 @@ fn valid_status(status: &Option<String>) -> bool {
         .as_ref()
         .is_none_or(|v| Payables::payment_request_statuses().contains(&v.as_str()))
 }
-/// What releasing `r` approves. A payment takes two people: besides whoever
-/// requested it, whoever recorded or approved a bill it pays (its match
-/// exceptions included) prepared the money leaving, so the ledger counts them
-/// too.
+/// What releasing `r` approves. A payment takes at least two people: besides
+/// whoever requested it, whoever recorded a bill it pays prepared the money
+/// leaving. Where the company takes three, so did whoever approved the bill or
+/// its match exception.
 pub(super) async fn approval(
+    ledger: &Ledger,
     c: &dyn OperationClient,
-    tenant: i64,
+    s: &Scope,
     company: i64,
     r: &PaymentRequest,
     override_reason: Option<String>,
 ) -> Result<Approval> {
+    let tenant = s.tenant();
+    let three = ledger.three_people_on(c, s, company).await?;
     let bills: Vec<i64> = r.allocations.iter().map(|a| a.document_id).collect();
     let billed = c
         .query(
             "SELECT created_by_user_id, created_by_impersonator_id FROM finance_payables_documents WHERE tenant_id=$1 AND company_id=$2 AND id=ANY($3) \
-             UNION SELECT approved_by_user_id, approved_by_impersonator_id FROM finance_payables_documents WHERE tenant_id=$1 AND company_id=$2 AND id=ANY($3) AND approved_by_user_id IS NOT NULL \
-             UNION SELECT actor_user_id, actor_impersonator_id FROM finance_payables_match_events WHERE tenant_id=$1 AND company_id=$2 AND document_id=ANY($3) AND event='exception_approved'",
-            &[&tenant, &company, &bills],
+             UNION SELECT approved_by_user_id, approved_by_impersonator_id FROM finance_payables_documents WHERE tenant_id=$1 AND company_id=$2 AND id=ANY($3) AND approved_by_user_id IS NOT NULL AND $4 \
+             UNION SELECT actor_user_id, actor_impersonator_id FROM finance_payables_match_events WHERE tenant_id=$1 AND company_id=$2 AND document_id=ANY($3) AND event='exception_approved' AND $4",
+            &[&tenant, &company, &bills, &three],
         )
         .await?;
     let requester = Preparer {

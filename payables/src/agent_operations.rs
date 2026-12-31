@@ -823,7 +823,7 @@ impl Write {
                 }
                 let posting = if let Some(r) = &request {
                     let release =
-                        payments::approval(c, s.tenant(), company, r, opt(v, "override_reason"))
+                        payments::approval(&p.ledger, c, s, company, r, opt(v, "override_reason"))
                             .await?;
                     let approval = p
                         .ledger

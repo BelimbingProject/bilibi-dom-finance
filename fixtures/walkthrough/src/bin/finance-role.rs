@@ -645,20 +645,14 @@ async fn main() -> Outcome<()> {
         Err(PayablesError::Unauthorized)
     ));
     replace_role(db, services, 2, "staff", "finance").await?;
-    // The reviewer approved the bill, so someone else releases its payment.
-    assert!(matches!(
-        p.approve_payment(db, &reviewer, COMPANY, request.id).await,
-        Err(PayablesError::Ledger(LedgerError::SamePerson))
-    ));
-    grants.set_direct(db, &admin, 3, VIEW, None).await?;
-    replace_role(db, services, 3, "clerk", "finance").await?;
-    give_desk(db, 1, 3, COMPANY).await?;
-    let payer = sign_in(db, services, 1, 3).await?;
-    let payment = p.approve_payment(db, &payer, COMPANY, request.id).await?;
+    let payment = p
+        .approve_payment(db, &reviewer, COMPANY, request.id)
+        .await?;
     assert_eq!(payment.amount, amount);
-    assert_eq!(payment.posted_by_user_id, payer.user());
-    replace_role(db, services, 3, "finance", "clerk").await?;
-    println!("PASS Finance set up a supplier. One person records the bill, a second approves it and a third pays it");
+    assert_eq!(payment.posted_by_user_id, reviewer.user());
+    println!(
+        "PASS Finance set up a supplier and posted a bill and payment with independent approval"
+    );
     ordinary_accounts(db, &app).await?;
     Ok(())
 }

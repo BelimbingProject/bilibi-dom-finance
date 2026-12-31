@@ -34,6 +34,18 @@ fn note(input: &Value) -> Option<&str> {
     }
 }
 
+/// The `people` of a separation change; omitted keeps the company's number.
+fn count(input: &Value) -> Result<Option<i16>> {
+    match &input["people"] {
+        Value::Null => Ok(None),
+        value => value
+            .as_i64()
+            .and_then(|count| i16::try_from(count).ok())
+            .map(Some)
+            .ok_or_else(|| LedgerError::Invalid(vec![FieldError::new("people", "must be 2 or 3")])),
+    }
+}
+
 fn flag(input: &Value, field: &'static str) -> Result<bool> {
     input[field]
         .as_bool()
@@ -63,6 +75,7 @@ fn separation_schema() -> Value {
         "properties": {
             "company_id": {"type": "integer", "minimum": 1},
             "required": {"type": "boolean", "description": "True requires someone else to approve. False allows same-person approvals and lists them."},
+            "people": {"type": "integer", "enum": [2, 3], "description": "People a payment takes where required. 2: whoever recorded a bill cannot approve it or release its payment. 3: whoever approved it cannot release it either. Omit to keep the company's number."},
             "reason": {"type": "string", "maxLength": 500, "description": "Required when turning separation of duties off."}
         }
     })
@@ -200,9 +213,11 @@ fn bookkeeping_view(view: &crate::ControlledBookkeeping) -> Value {
 fn separation_summary(view: &crate::DutySeparation) -> Value {
     json!({
         "required": view.required,
+        "people": view.people,
         "change": view.change.as_ref().map(|change| json!({
             "change_number": change.change_number,
             "required": change.required,
+            "people": change.people,
             "reason": change.reason,
             "changed_at": change.changed_at.to_string(),
         })),
@@ -300,6 +315,7 @@ impl Ledger {
         scope: &Scope,
         company_id: i64,
         required: bool,
+        people_needed: Option<i16>,
         reason: Option<&str>,
     ) -> Result<(crate::DutySeparation, bool)> {
         join(tx, scope, company_id, MANAGE_DUTY_SEPARATION).await?;
@@ -309,10 +325,16 @@ impl Ledger {
         // gets it back, whether or not this call changes the setting.
         let reads = allowed_on(tx.sql(), scope, company_id, VIEW).await?;
         let latest = duties::latest_change(tx.sql(), tenant, company_id).await?;
-        if duties::required(latest.as_ref()) == required {
+        // Omitted keeps the company's number, also across off and on again.
+        let count = people_needed.unwrap_or_else(|| duties::payment_people(latest.as_ref()));
+        duties::validate_people(count).map_err(LedgerError::Invalid)?;
+        if duties::required(latest.as_ref()) == required
+            && duties::payment_people(latest.as_ref()) == count
+        {
             return Ok((
                 crate::DutySeparation {
                     required,
+                    people: count,
                     change: latest.filter(|_| reads),
                 },
                 false,
@@ -328,6 +350,7 @@ impl Ledger {
                     actor,
                     impersonator,
                     required,
+                    count,
                     reason.as_deref(),
                 )
                 .await?;
@@ -418,10 +441,13 @@ impl Control {
                 let reason = duties::validate_change(required, reason(input))
                     .map_err(LedgerError::Invalid)?;
                 let before = separation_view(client, scope.tenant(), company).await?;
+                let count = count(input)?.unwrap_or(before.people);
+                duties::validate_people(count).map_err(LedgerError::Invalid)?;
                 Ok(json!({
                     "required": required,
+                    "people": count,
                     "current": before.required,
-                    "changes": before.required != required,
+                    "changes": before.required != required || before.people != count,
                     "reason": reason,
                     "before": separation_summary(&before),
                 }))
@@ -480,7 +506,7 @@ impl WriteHandler for Control {
                         json!({"company_id": company, "controlled": review["controlled"]})
                     }
                     Self::Separation => {
-                        json!({"company_id": company, "required": review["required"]})
+                        json!({"company_id": company, "required": review["required"], "people": review["people"]})
                     }
                     Self::Review => {
                         json!({"company_id": company, "exception_id": input["exception_id"], "outcome": "reviewed"})
@@ -534,6 +560,7 @@ impl WriteHandler for Control {
                         scope,
                         company,
                         flag(input, "required").map_err(invalid)?,
+                        count(input).map_err(invalid)?,
                         reason(input),
                     )
                     .await
@@ -541,7 +568,7 @@ impl WriteHandler for Control {
                     if can_read {
                         separation_summary(&view)
                     } else {
-                        json!({"company_id": company, "required": view.required})
+                        json!({"company_id": company, "required": view.required, "people": view.people})
                     }
                 }
                 Self::Review => {
@@ -599,7 +626,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, "finance/ledger.controls", P
     Operation {
         key: "finance.ledger.duty_separation.set",
         title: "Set separation of duties",
-        summary: "Turn the company's separation of duties on or off. Turning it off needs a reason; same-person approvals are then listed.",
+        summary: "Turn the company's separation of duties on or off, or choose whether two or three people pay a bill. Turning it off needs a reason; same-person approvals are then listed.",
         keywords: &["approval", "separation", "duties"],
         capability: MANAGE_DUTY_SEPARATION,
         input: separation_schema,

@@ -40,6 +40,7 @@ pub(super) struct Request {
     /// pays, so the ledger would refuse their approval: the page says who it
     /// waits for instead of offering Approve.
     awaits_someone_else: bool,
+    takes_three: bool,
     can_change_approval: bool,
     dialog: Option<Dialog>,
     reason: String,
@@ -76,6 +77,7 @@ impl Request {
             pay_units: None,
             can_decide: false,
             awaits_someone_else: false,
+            takes_three: false,
             can_change_approval: false,
             dialog: None,
             reason: String::new(),
@@ -150,6 +152,12 @@ impl Request {
             .pages
             .payables
             .payment_awaits_someone_else(db, scope, company, self.id)
+            .await
+            .unwrap_or(false);
+        self.takes_three = self
+            .pages
+            .payables
+            .payment_takes_three(db, scope, company)
             .await
             .unwrap_or(false);
         self.can_change_approval = self.awaits_someone_else
@@ -637,7 +645,7 @@ impl Request {
                 alert: render(Alert {
                     kind: StatusKind::Info,
                     id: "payables-payment-waiting",
-                    body: Html::text(own_part(r, scope)),
+                    body: Html::text(own_part(r, scope, self.takes_three)),
                     ..Alert::default()
                 })?,
                 settings: if self.can_change_approval {
@@ -900,7 +908,7 @@ impl Request {
                 let part = self
                     .request
                     .as_ref()
-                    .map_or(OWN_BILL, |r| own_part(r, scope));
+                    .map_or(OWN_BILL, |r| own_part(r, scope, self.takes_three));
                 (StatusKind::Error, part.to_owned())
             }
             Written::Fields(fields) => (StatusKind::Error, f::refused(doing, &fields)),
@@ -965,13 +973,17 @@ impl LiveState<Scope, Error> for Request {
 /// pay.
 const OWN_REQUEST: &str = "You requested this payment, so someone else must approve it.";
 const OWN_BILL: &str =
+    "You recorded a bill in this payment, so someone else must approve the payment.";
+const OWN_BILL_OF_THREE: &str =
     "You recorded or approved a bill in this payment, so someone else must approve the payment.";
 
-fn own_part(r: &PaymentRequest, scope: &Scope) -> &'static str {
+fn own_part(r: &PaymentRequest, scope: &Scope, takes_three: bool) -> &'static str {
     let me = [Some(scope.user()), scope.impersonator().map(|p| p.user())];
     let requester = [Some(r.submitted_by_user_id), r.submitted_by_impersonator_id];
     if me.iter().flatten().any(|id| requester.contains(&Some(*id))) {
         OWN_REQUEST
+    } else if takes_three {
+        OWN_BILL_OF_THREE
     } else {
         OWN_BILL
     }

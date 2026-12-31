@@ -12,7 +12,7 @@ use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     params, Alert, Attrs, BackLink, Badge, BadgeKind, Button, ButtonVariant, Card, Choice,
     Combobox, ConfirmDialog, Fact, Facts, Field, Form, Header, Html, InputKind, Modal, PageVariant,
-    SectionHeading, StatusKind, Toggle,
+    RadioGroup, SectionHeading, StatusKind, Toggle,
 };
 use controls::ControlDialog;
 use serde::Deserialize;
@@ -565,7 +565,7 @@ impl LiveState<Scope, Error> for Book {
                             .await?
                     }
                     event @ ("open_dialog" | "close_dialog" | "control_text" | "turn_on"
-                    | "turn_off" | "change_separation") => {
+                    | "turn_off" | "change_separation" | "change_people") => {
                         self.control_event(r.db, r.scope, r.credential, value, event)
                             .await?
                     }

@@ -16,6 +16,7 @@ pub(crate) async fn separation_view(
     let change = duties::latest_change(client, tenant, company_id).await?;
     Ok(DutySeparation {
         required: duties::required(change.as_ref()),
+        people: duties::payment_people(change.as_ref()),
         change,
     })
 }

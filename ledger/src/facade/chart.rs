@@ -174,6 +174,7 @@ impl Ledger {
                                 actor,
                                 impersonator,
                                 false,
+                                2,
                                 Some(duties::SELF_APPROVAL_REASON),
                             )
                             .await?,

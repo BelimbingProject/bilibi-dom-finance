@@ -7,7 +7,11 @@ use super::*;
 #[derive(Clone, Copy)]
 pub(super) enum ControlDialog {
     ControlledOff,
-    Separation { required: bool },
+    /// `takes_three` is the number the company keeps for requiring again.
+    Separation {
+        required: bool,
+        takes_three: bool,
+    },
 }
 
 /// Buttons that lead from a control to where it is acted on, in one row.
@@ -46,6 +50,7 @@ impl Book {
             .as_ref()
             .and_then(|c| c.required)
             .unwrap_or(true);
+        let takes_three = state.duty_separation.as_ref().and_then(|c| c.people) == Some(3);
         let no_fiscal_year = controlled
             && matches!(
                 self.pages.years_in(db, scope, self.company).await?,
@@ -110,6 +115,41 @@ impl Book {
                 },
             ],
         })?);
+        if required {
+            controls.push(&render(Facts {
+                id: "ledger-book-payment",
+                items: vec![Fact {
+                    title: "People to pay a bill",
+                    id: "ledger-book-people",
+                    value: if can_manage_separation {
+                        render(Form {
+                            id: "payment-people-form",
+                            event: "change_people",
+                            change: true,
+                            body: render(
+                                RadioGroup::in_form(
+                                    "payment",
+                                    "people",
+                                    vec![
+                                        Choice::new("Two people: bill approver may pay", "2"),
+                                        Choice::new("Three people: bill approver cannot pay", "3"),
+                                    ],
+                                )
+                                .value(if takes_three { "3" } else { "2" })
+                                .aria_label("People to pay a bill"),
+                            )?,
+                            ..Form::default()
+                        })?
+                    } else {
+                        Html::text(if takes_three {
+                            "Three people: bill approver cannot pay"
+                        } else {
+                            "Two people: bill approver may pay"
+                        })
+                    },
+                }],
+            })?);
+        }
         if no_fiscal_year {
             controls.push(&render(Alert {
                 id: "no-fiscal-year",
@@ -196,20 +236,34 @@ impl Book {
                     "Reason (1 to 500 characters)",
                     true,
                 ),
-                ControlDialog::Separation { required: false } => (
+                ControlDialog::Separation {
+                    required: false,
+                    takes_three,
+                } => (
                     "duty-separation",
                     "Turn separation of duties off",
-                    "Whoever prepares a record may then approve it. Whoever records or approves a bill may then approve its payment. Each such approval is listed under Approval exceptions with this reason, for someone independent to review.",
+                    if takes_three {
+                        "Whoever prepares a record may then approve it. Whoever records or approves a bill may then approve its payment. Each such approval is listed under Approval exceptions with this reason, for someone independent to review."
+                    } else {
+                        "Whoever prepares a record may then approve it. Whoever records a bill may then approve its payment. Each such approval is listed under Approval exceptions with this reason, for someone independent to review."
+                    },
                     "change_separation",
                     "Turn off",
                     ButtonVariant::Primary,
                     "Reason (1 to 500 characters)",
                     true,
                 ),
-                ControlDialog::Separation { required: true } => (
+                ControlDialog::Separation {
+                    required: true,
+                    takes_three,
+                } => (
                     "duty-separation",
                     "Require separation of duties again",
-                    "Nobody may then approve, post, or finalise a record they prepared, or approve a payment for a bill they recorded or approved.",
+                    if takes_three {
+                        "Nobody may then approve, post, or finalise a record they prepared, or approve a payment for a bill they recorded or approved."
+                    } else {
+                        "Nobody may then approve, post, or finalise a record they prepared, or approve a payment for a bill they recorded."
+                    },
                     "change_separation",
                     "Require again",
                     ButtonVariant::Primary,
@@ -300,20 +354,27 @@ impl Book {
                         self.flash.error(denied());
                         return Ok(());
                     }
-                    let current = match self.pages.book_in(db, scope, self.company).await? {
-                        Ok(state) => state
-                            .duty_separation
-                            .as_ref()
-                            .and_then(|c| c.required)
-                            .unwrap_or(true),
-                        Err(_) => {
-                            self.flash
-                                .error("Nothing was changed. Reload the page and try again.");
-                            return Ok(());
-                        }
-                    };
+                    let (current, takes_three) =
+                        match self.pages.book_in(db, scope, self.company).await? {
+                            Ok(state) => (
+                                state
+                                    .duty_separation
+                                    .as_ref()
+                                    .and_then(|c| c.required)
+                                    .unwrap_or(true),
+                                state.duty_separation.as_ref().and_then(|c| c.people) == Some(3),
+                            ),
+                            Err(_) => {
+                                self.flash
+                                    .error("Nothing was changed. Reload the page and try again.");
+                                return Ok(());
+                            }
+                        };
                     self.flash = Flash::default();
-                    self.control_dialog = Some(ControlDialog::Separation { required: !current });
+                    self.control_dialog = Some(ControlDialog::Separation {
+                        required: !current,
+                        takes_three,
+                    });
                     self.control_text.clear();
                 }
                 _ => {}
@@ -404,6 +465,42 @@ impl Book {
                     }
                 }
             }
+            "change_people" => {
+                let Some(people) = value["payment[people]"]
+                    .as_str()
+                    .and_then(|people| people.parse::<i16>().ok())
+                else {
+                    return Ok(());
+                };
+                if !self
+                    .pages
+                    .allowed(db, scope, MANAGE_DUTY_SEPARATION)
+                    .await?
+                {
+                    self.flash.error(denied());
+                    return Ok(());
+                }
+                match self
+                    .pages
+                    .submit_in(
+                        db,
+                        scope,
+                        self.company,
+                        credential,
+                        "change_people",
+                        "finance.ledger.duty_separation.set",
+                        json!({"required": true, "people": people}),
+                    )
+                    .await?
+                {
+                    Ok(_) => self.flash.success(if people == 3 {
+                        "Three people are now needed to pay a bill."
+                    } else {
+                        "Two people are now needed to pay a bill."
+                    }),
+                    Err(failure) => self.flash.error(failure.text("Separation of duties")),
+                }
+            }
             "change_separation" => {
                 if !self
                     .pages
@@ -415,7 +512,7 @@ impl Book {
                     self.flash.error(denied());
                     return Ok(());
                 }
-                let Some(ControlDialog::Separation { required }) = self.control_dialog else {
+                let Some(ControlDialog::Separation { required, .. }) = self.control_dialog else {
                     return Ok(());
                 };
                 let text = match value.get("dialog[text]") {

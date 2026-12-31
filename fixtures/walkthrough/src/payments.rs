@@ -260,9 +260,9 @@ pub async fn run(
             None,
         )
         .await?;
-    // Releasing a payment takes someone who neither requested it nor recorded
-    // or approved a bill in it: the manager records these bills and the
-    // reviewer approves them, so a third person pays.
+    // The manager records these bills and the reviewer approves them. A
+    // payment takes two people by default, or three where the company says so;
+    // the payer is the third.
     replace_role(db, services, 3, "clerk", "finance").await?;
     crate::give_desk(db, 1, 3, COMPANY).await?;
     let payer = sign_in(db, services, 1, 3).await?;
@@ -312,13 +312,40 @@ pub async fn run(
             .outstanding,
         Some(money("100"))
     );
-    // The page asks before it offers Approve: the requester and whoever
-    // approved the bill must wait for someone else, a third person need not,
-    // and nothing is recorded by asking.
+    // The page asks before it offers Approve: the requester waits for someone
+    // else, the bill's approver need not, and nothing is recorded by asking.
     assert!(
         p.payment_awaits_someone_else(db, &manager, COMPANY, r.id)
             .await?
     );
+    assert!(
+        !p.payment_awaits_someone_else(db, &reviewer, COMPANY, r.id)
+            .await?
+    );
+    assert_eq!(
+        p.last_paid_from(db, &manager, COMPANY).await?,
+        Some(r.paid_from_account_id)
+    );
+    println!(
+        "the requester waits for someone else; a new request starts on the last paid-from account"
+    );
+    // Two people: recording the bill is enough to be kept from releasing it,
+    // even where someone else requested the payment.
+    let other = request(vendor, b.id, bank.id, money("1"), date(2026, 12, 14));
+    let other = p.submit_payment(db, &payer, COMPANY, &other).await?;
+    refused(
+        "two people: the bill's recorder cannot release its payment",
+        p.approve_payment(db, &manager, COMPANY, other.id).await,
+        |e| matches!(e, PayablesError::Ledger(LedgerError::SamePerson)),
+    )?;
+    assert!(
+        !p.payment_awaits_someone_else(db, &reviewer, COMPANY, other.id)
+            .await?
+    );
+    p.reject_payment(db, &reviewer, COMPANY, other.id, "Two-person proof")
+        .await?;
+    // Three people: the bill's approver is kept from releasing it too.
+    ledger.set_payment_people(db, &manager, COMPANY, 3).await?;
     assert!(
         p.payment_awaits_someone_else(db, &reviewer, COMPANY, r.id)
             .await?
@@ -327,15 +354,8 @@ pub async fn run(
         !p.payment_awaits_someone_else(db, &payer, COMPANY, r.id)
             .await?
     );
-    assert_eq!(
-        p.last_paid_from(db, &manager, COMPANY).await?,
-        Some(r.paid_from_account_id)
-    );
-    println!(
-        "requester and bill approver wait for someone else; a new request starts on the last paid-from account"
-    );
     refused(
-        "the bill's approver cannot release its payment",
+        "three people: the bill's approver cannot release its payment",
         p.approve_payment(db, &reviewer, COMPANY, r.id).await,
         |e| matches!(e, PayablesError::Ledger(LedgerError::SamePerson)),
     )?;
@@ -1138,6 +1158,7 @@ pub async fn run(
     println!(
         "NP3 complete: requests, independent approvals, concurrent balance refusal, reversals, temporal minima, inactive settlements, pinned aging/tax/tie-out, evidence, attachments and database guards"
     );
+    ledger.set_payment_people(db, &manager, COMPANY, 2).await?;
     replace_role(db, services, 3, "finance", "clerk").await?;
     Ok(())
 }

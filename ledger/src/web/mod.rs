@@ -292,6 +292,7 @@ inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, Provenance { module: 
         ("turn_on", "finance.ledger.controlled_bookkeeping.set"),
         ("turn_off", "finance.ledger.controlled_bookkeeping.set"),
         ("change_separation", "finance.ledger.duty_separation.set"),
+        ("change_people", "finance.ledger.duty_separation.set"),
         ("create", "finance.ledger.account.create"),
         ("save_field", "finance.ledger.account.update"),
         ("ask_deactivate", "finance.ledger.account.update"),
