@@ -156,7 +156,7 @@ pub async fn prove_fx_opening_import(
 ) -> Outcome<()> {
     let company2 = 2i64;
     crate::open_book_alone(
-        &ledger,
+        ledger,
         db,
         manager,
         company2,

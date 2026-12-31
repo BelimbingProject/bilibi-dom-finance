@@ -248,7 +248,10 @@ they govern this code and are not copied here.
   that company's lock on another connection, which would wait on itself.
 - A new book is controlled, so it posts only into a fiscal period opened with
   `Ledger::open_fiscal_year`: a fixture opens one before posting, and a sibling
-  reports the ledger's `entry_date` refusal instead of picking another date. A
+  reports the ledger's `entry_date` refusal instead of picking another date. It
+  also needs a second person to approve unless its opener says otherwise: a
+  walkthrough where one person does both opens it with
+  `bilibi_finance_walkthrough_fixture::open_book_alone`. A
   period's or year's status is its latest closing event's, never a column;
   inside the ledger read it through `periods::state` and record each override
   of a control (a reopen, controlled bookkeeping off) with
@@ -372,7 +375,7 @@ they govern this code and are not copied here.
   create a Core party and link it in a second write. Receivables freezes the
   Core facts and dated billing address at issue, refusing masked facts.
 - Order a "Paid from" or "Deposited to" list with the ledger's `money_first` and `bank_linked_account_ids` (`ledger/src/bank_links.rs`; `bank_linked` on `finance.ledger.account.list` for a page on contracts), and start it on the account used last (`Payables::last_paid_from`, the latest receipt): accounts linked to a bank account come first, then other asset accounts. Never reach Reconciliation for it or drop an account the facade accepts; it is an order, not a rule.
-- Offer Approve only to someone the ledger would let approve: ask the owner (`Payables::payment_awaits_someone_else`, which reads `preview_approval_on`) and show "Waiting for someone else to approve" to the person who prepared the record, never a button that answers a refusal.
+- Offer Approve only to someone the ledger would let approve: ask the owner (`Payables::payment_awaits_someone_else`, which reads `preview_approval_on`) with the same preparers the posting checks (`payments::approval`: the requester and whoever recorded, approved or excepted a bill in the payment) and show "Waiting for someone else to approve" to the person who prepared the record, never a button that answers a refusal.
 - Approving a payable document posts it in the same write (`Payables::approve_document`); it stays approved only when `NotPosted` says why (match, permission, refused), and a company with no Payables setup refuses the approval before anything is saved (`documents::require_setup`). A fixture that needs it posted calls `payables::approve_then_post`, never approve then an unconditional `post_document`.
 - Never offer or accept an account receipts were paid into (`finance_receivables_payments.deposit_account_id`) as the receivable control account, nor the current control account, or an allocated invoice's saved control, as a receipt's deposit: `prepare_setup` (`receivables/src/configuration.rs`) and `record_payment` (`receivables/src/posting.rs`) refuse them for a person and an agent alike, and the settings page and receipt dialog leave them out of their choices. Receivables knows no account as "bank" beyond its own receipts.
 - Change receivable drafts through `Receivables`, not its tables: null/missing

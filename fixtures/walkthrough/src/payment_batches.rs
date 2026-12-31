@@ -415,7 +415,7 @@ pub async fn verify_extension_archive_evidence_and_pages(
 
     // 8. Archived-company refusal (writes refused, historical reads and downloads preserved).
     crate::open_book_alone(
-        &ctx.ledger,
+        ctx.ledger,
         db,
         ctx.admin,
         3,
