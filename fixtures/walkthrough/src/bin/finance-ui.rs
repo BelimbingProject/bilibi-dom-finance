@@ -146,15 +146,17 @@ async fn main() -> Outcome<()> {
     let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
     let book = match ledger.get_book(db, &manager, COMPANY).await {
         Err(bilibi_finance_ledger::LedgerError::BookNotOpen) => {
-            bilibi_finance_walkthrough_fixture::open_book_alone(&ledger, db,
-                    &manager,
-                    COMPANY,
-                    &bilibi_finance_ledger::NewBook {
-                        currency_code: "MYR".into(),
-                        minor_units: 2,
-                    },
-                )
-                .await?
+            bilibi_finance_walkthrough_fixture::open_book_alone(
+                &ledger,
+                db,
+                &manager,
+                COMPANY,
+                &bilibi_finance_ledger::NewBook {
+                    currency_code: "MYR".into(),
+                    minor_units: 2,
+                },
+            )
+            .await?
         }
         other => other?,
     };

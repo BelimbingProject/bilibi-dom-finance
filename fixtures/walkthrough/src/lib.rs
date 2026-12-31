@@ -250,15 +250,17 @@ pub async fn install(db: &mut Db, services: &Services) -> Result<Installed> {
     let manager = sign_in(db, services, 1, MANAGER).await?;
     let book = match ledger.get_book(db, &manager, COMPANY).await {
         Err(LedgerError::BookNotOpen) => {
-            crate::open_book_alone(&ledger, db,
-                    &manager,
-                    COMPANY,
-                    &NewBook {
-                        currency_code: CURRENCY.into(),
-                        minor_units: MINOR_UNITS,
-                    },
-                )
-                .await?
+            crate::open_book_alone(
+                &ledger,
+                db,
+                &manager,
+                COMPANY,
+                &NewBook {
+                    currency_code: CURRENCY.into(),
+                    minor_units: MINOR_UNITS,
+                },
+            )
+            .await?
         }
         other => other?,
     };

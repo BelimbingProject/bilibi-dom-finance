@@ -143,15 +143,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let plans = services.get::<Plans>("base/agent_api.plans")?;
     let authority = Authority(services.get::<Authentication>("base/tenancy.authentication")?);
 
-    bilibi_finance_walkthrough_fixture::open_book_alone(&ledger, db,
-            &manager,
-            1,
-            &NewBook {
-                currency_code: CURRENCY.into(),
-                minor_units: MINOR_UNITS,
-            },
-        )
-        .await?;
+    bilibi_finance_walkthrough_fixture::open_book_alone(
+        &ledger,
+        db,
+        &manager,
+        1,
+        &NewBook {
+            currency_code: CURRENCY.into(),
+            minor_units: MINOR_UNITS,
+        },
+    )
+    .await?;
     for (code, name, kind, retained) in CHART {
         let mut account = NewAccount::new(code, name, kind);
         account.retained_earnings = retained;

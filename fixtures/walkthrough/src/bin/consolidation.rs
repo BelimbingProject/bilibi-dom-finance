@@ -138,15 +138,17 @@ async fn set_up(
 ) -> Outcome<HashMap<String, i64>> {
     let ledger = services.get::<Ledger>(LEDGER)?;
     if ledger.get_book(db, manager, company).await.is_err() {
-        bilibi_finance_walkthrough_fixture::open_book_alone(&ledger, db,
-                manager,
-                company,
-                &NewBook {
-                    currency_code: "MYR".into(),
-                    minor_units: 2,
-                },
-            )
-            .await?;
+        bilibi_finance_walkthrough_fixture::open_book_alone(
+            &ledger,
+            db,
+            manager,
+            company,
+            &NewBook {
+                currency_code: "MYR".into(),
+                minor_units: 2,
+            },
+        )
+        .await?;
         ledger
             .open_fiscal_year(
                 db,

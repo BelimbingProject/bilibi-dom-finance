@@ -284,15 +284,17 @@ pub async fn run(
         targets.push(company);
     }
     for &company in &targets[..2] {
-        crate::open_book_alone(&ledger, db,
-                &manager,
-                company,
-                &NewBook {
-                    currency_code: "MYR".into(),
-                    minor_units: 2,
-                },
-            )
-            .await?;
+        crate::open_book_alone(
+            &ledger,
+            db,
+            &manager,
+            company,
+            &NewBook {
+                currency_code: "MYR".into(),
+                minor_units: 2,
+            },
+        )
+        .await?;
         ensure(
             ledger
                 .list_accounts(db, &manager, company)

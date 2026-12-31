@@ -1447,15 +1447,17 @@ async fn main() -> Outcome<()> {
     // === 6. Foreign-currency opening bank bridge on Company 2 ===
     println!("== 6. Foreign-currency opening bank bridge (Company 2)");
     let company2 = 2i64;
-    bilibi_finance_walkthrough_fixture::open_book_alone(&ledger, db,
-            &manager,
-            company2,
-            &NewBook {
-                currency_code: "MYR".into(),
-                minor_units: 2,
-            },
-        )
-        .await?;
+    bilibi_finance_walkthrough_fixture::open_book_alone(
+        &ledger,
+        db,
+        &manager,
+        company2,
+        &NewBook {
+            currency_code: "MYR".into(),
+            minor_units: 2,
+        },
+    )
+    .await?;
     ledger
         .open_fiscal_year(
             db,

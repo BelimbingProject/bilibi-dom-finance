@@ -95,15 +95,17 @@ async fn main() -> Outcome<()> {
         Err(bilibi_finance_ledger::LedgerError::BookNotOpen)
     ) {
         for (company, currency, units) in [(2, "JPY", 0), (3, "USD", 2)] {
-            bilibi_finance_walkthrough_fixture::open_book_alone(&ledger, db,
-                    &manager,
-                    company,
-                    &NewBook {
-                        currency_code: currency.into(),
-                        minor_units: units,
-                    },
-                )
-                .await?;
+            bilibi_finance_walkthrough_fixture::open_book_alone(
+                &ledger,
+                db,
+                &manager,
+                company,
+                &NewBook {
+                    currency_code: currency.into(),
+                    minor_units: units,
+                },
+            )
+            .await?;
         }
         // Company 002 gets the walkthrough chart; Company 003 stays bare.
         for (code, name, kind, retained) in bilibi_finance_walkthrough_fixture::CHART {

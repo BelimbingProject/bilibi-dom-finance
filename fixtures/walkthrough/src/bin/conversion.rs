@@ -90,7 +90,9 @@ async fn setup(db: &mut Db, services: &Services, company: i64) -> Outcome<Value>
     let ap = services.get::<Payables>(bilibi_finance_payables::SERVICE)?;
     let assets = services.get::<FixedAssets>(bilibi_finance_fixed_assets::SERVICE)?;
     if l.get_book(db, &admin, company).await.is_err() {
-        bilibi_finance_walkthrough_fixture::open_book_alone(&l, db,
+        bilibi_finance_walkthrough_fixture::open_book_alone(
+            &l,
+            db,
             &admin,
             company,
             &NewBook {

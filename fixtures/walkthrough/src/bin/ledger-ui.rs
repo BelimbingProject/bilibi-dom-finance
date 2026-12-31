@@ -109,15 +109,17 @@ async fn main() -> Outcome<()> {
     } else if unopened && std::env::args().any(|arg| arg == "bare") {
         // An adopter who has opened the book and nothing else: the chart is
         // empty, so the starter charts are offered.
-        bilibi_finance_walkthrough_fixture::open_book_alone(&ledger, db,
-                &manager,
-                COMPANY,
-                &NewBook {
-                    currency_code: "MYR".into(),
-                    minor_units: 2,
-                },
-            )
-            .await?;
+        bilibi_finance_walkthrough_fixture::open_book_alone(
+            &ledger,
+            db,
+            &manager,
+            COMPANY,
+            &NewBook {
+                currency_code: "MYR".into(),
+                minor_units: 2,
+            },
+        )
+        .await?;
     } else if unopened && !std::env::args().any(|arg| arg == "empty") {
         let (account, pin) = seed(db, &ledger, &manager, &reviewer).await?;
         if std::env::args().any(|arg| arg == "opening-proof") {
@@ -151,15 +153,17 @@ async fn seed(
     manager: &bilibi_tenancy::Scope,
     reviewer: &bilibi_tenancy::Scope,
 ) -> Outcome<(i64, i64)> {
-    let book = bilibi_finance_walkthrough_fixture::open_book_alone(&ledger, db,
-            manager,
-            COMPANY,
-            &NewBook {
-                currency_code: "MYR".into(),
-                minor_units: 2,
-            },
-        )
-        .await?;
+    let book = bilibi_finance_walkthrough_fixture::open_book_alone(
+        &ledger,
+        db,
+        manager,
+        COMPANY,
+        &NewBook {
+            currency_code: "MYR".into(),
+            minor_units: 2,
+        },
+    )
+    .await?;
     let units = book.minor_units;
     let mut ids = std::collections::HashMap::new();
     let chart: [(&str, &str, AccountType, bool); 14] = [

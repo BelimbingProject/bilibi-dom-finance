@@ -210,15 +210,17 @@ async fn main() -> Outcome<()> {
     let reviewer_scope = sign_in(db, &services, 1, 7).await?;
     let viewer = sign_in(db, &services, 1, 7).await?;
     let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
-    bilibi_finance_walkthrough_fixture::open_book_alone(&ledger, db,
-            &manager,
-            1,
-            &NewBook {
-                currency_code: "MYR".into(),
-                minor_units: 2,
-            },
-        )
-        .await?;
+    bilibi_finance_walkthrough_fixture::open_book_alone(
+        &ledger,
+        db,
+        &manager,
+        1,
+        &NewBook {
+            currency_code: "MYR".into(),
+            minor_units: 2,
+        },
+    )
+    .await?;
     let mut book = mount_book(db, &services, &manager, 1).await?;
     let page = refresh(db, book.as_mut(), &manager).await?;
     contains(

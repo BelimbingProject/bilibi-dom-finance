@@ -142,15 +142,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let checker_auth = CheckerAuthority(auth_svc);
 
     // 1. Open MYR book, chart of accounts (with FX gain, FX loss & cash discount accounts), and fiscal year.
-    bilibi_finance_walkthrough_fixture::open_book_alone(&ledger, db,
-            &manager,
-            1,
-            &NewBook {
-                currency_code: CURRENCY.into(),
-                minor_units: MINOR_UNITS,
-            },
-        )
-        .await?;
+    bilibi_finance_walkthrough_fixture::open_book_alone(
+        &ledger,
+        db,
+        &manager,
+        1,
+        &NewBook {
+            currency_code: CURRENCY.into(),
+            minor_units: MINOR_UNITS,
+        },
+    )
+    .await?;
     for (code, name, kind, retained) in CHART {
         let mut new = NewAccount::new(code, name, kind);
         new.retained_earnings = retained;

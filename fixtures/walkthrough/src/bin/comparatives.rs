@@ -166,15 +166,17 @@ async fn main() -> Outcome<()> {
     let ledger = services.get::<Ledger>(LEDGER)?;
 
     println!("== 1. A July-June book over two fiscal years");
-    bilibi_finance_walkthrough_fixture::open_book_alone(&ledger, db,
-            &person,
-            COMPANY,
-            &NewBook {
-                currency_code: "MYR".into(),
-                minor_units: 2,
-            },
-        )
-        .await?;
+    bilibi_finance_walkthrough_fixture::open_book_alone(
+        &ledger,
+        db,
+        &person,
+        COMPANY,
+        &NewBook {
+            currency_code: "MYR".into(),
+            minor_units: 2,
+        },
+    )
+    .await?;
     let mut accounts = HashMap::new();
     for (code, name, kind) in [
         ("1000", "Cash at bank", AccountType::Asset),

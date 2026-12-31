@@ -176,15 +176,17 @@ async fn main() -> Outcome<()> {
     for company in [1, 2] {
         // Fresh bootstrap only: opening an existing book fails instead of
         // silently changing a previous proof's data.
-        let book = bilibi_finance_walkthrough_fixture::open_book_alone(&ledger, db,
-                &manager,
-                company,
-                &NewBook {
-                    currency_code: "MYR".into(),
-                    minor_units: 2,
-                },
-            )
-            .await?;
+        let book = bilibi_finance_walkthrough_fixture::open_book_alone(
+            &ledger,
+            db,
+            &manager,
+            company,
+            &NewBook {
+                currency_code: "MYR".into(),
+                minor_units: 2,
+            },
+        )
+        .await?;
         ledger
             .open_fiscal_year(
                 db,

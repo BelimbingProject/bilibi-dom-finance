@@ -394,9 +394,7 @@ impl Payables {
             return Err(PayablesError::PaymentRequestDecided);
         }
         let release = approval(tx.sql(), s.tenant(), company, &r, override_reason).await?;
-        self.ledger
-            .check_approval(tx, s, company, &release)
-            .await?;
+        self.ledger.check_approval(tx, s, company, &release).await?;
         let input = requested(&r);
         let (mut value, plan) = self
             .validate_payment(tx.sql(), s, company, &input, true)
