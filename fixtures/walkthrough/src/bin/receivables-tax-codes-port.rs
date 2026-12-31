@@ -180,17 +180,17 @@ async fn main() -> Outcome<()> {
         .await?;
 
     // Open Company 2's book + tax liability account and add its own tax codes.
-    ledger
-        .open_book(
-            db,
-            &manager,
-            COMPANY_2,
-            &NewBook {
-                currency_code: CURRENCY.into(),
-                minor_units: MINOR_UNITS,
-            },
-        )
-        .await?;
+    bilibi_finance_walkthrough_fixture::open_book_alone(
+        &ledger,
+        db,
+        &manager,
+        COMPANY_2,
+        &NewBook {
+            currency_code: CURRENCY.into(),
+            minor_units: MINOR_UNITS,
+        },
+    )
+    .await?;
     let c2_tax_account = ledger
         .create_account(
             db,

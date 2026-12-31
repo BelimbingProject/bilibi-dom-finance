@@ -414,17 +414,17 @@ pub async fn verify_extension_archive_evidence_and_pages(
     println!("PASS: pluggable custom PaymentFileFormat export and confirmation succeeded");
 
     // 8. Archived-company refusal (writes refused, historical reads and downloads preserved).
-    ctx.ledger
-        .open_book(
-            db,
-            ctx.admin,
-            3,
-            &NewBook {
-                currency_code: "MYR".into(),
-                minor_units: 2,
-            },
-        )
-        .await?;
+    crate::open_book_alone(
+        ctx.ledger,
+        db,
+        ctx.admin,
+        3,
+        &NewBook {
+            currency_code: "MYR".into(),
+            minor_units: 2,
+        },
+    )
+    .await?;
     db.get()
         .await?
         .execute(

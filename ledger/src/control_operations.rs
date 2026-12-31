@@ -34,10 +34,65 @@ fn note(input: &Value) -> Option<&str> {
     }
 }
 
+/// The `people` of a separation change; omitted keeps the company's number.
+fn count(input: &Value) -> Result<Option<i16>> {
+    match &input["people"] {
+        Value::Null => Ok(None),
+        value => value
+            .as_i64()
+            .and_then(|count| i16::try_from(count).ok())
+            .map(Some)
+            .ok_or_else(|| LedgerError::Invalid(vec![FieldError::new("people", "must be 2 or 3")])),
+    }
+}
+
 fn flag(input: &Value, field: &'static str) -> Result<bool> {
     input[field]
         .as_bool()
         .ok_or_else(|| LedgerError::Invalid(vec![FieldError::new(field, "is required")]))
+}
+
+fn optional_flag(input: &Value, field: &'static str) -> Result<Option<bool>> {
+    match &input[field] {
+        Value::Null => Ok(None),
+        Value::Bool(value) => Ok(Some(*value)),
+        _ => Err(LedgerError::Invalid(vec![FieldError::new(
+            field,
+            "must be a boolean",
+        )])),
+    }
+}
+
+fn resolve_separation(
+    current_required: bool,
+    current_people: i16,
+    required: Option<bool>,
+    people_needed: Option<i16>,
+    reason: Option<&str>,
+) -> Result<(bool, i16, Option<String>)> {
+    if let Some(count) = people_needed {
+        duties::validate_people(count).map_err(LedgerError::Invalid)?;
+    }
+    let required = match (required, people_needed) {
+        (Some(required), _) => required,
+        (None, Some(_)) if current_required => true,
+        (None, Some(_)) => {
+            return Err(LedgerError::Invalid(vec![FieldError::new(
+                "required",
+                "is off; turn separation of duties on first",
+            )]));
+        }
+        (None, None) => {
+            return Err(LedgerError::Invalid(vec![FieldError::new(
+                "required",
+                "is required",
+            )]));
+        }
+    };
+    let reason = duties::validate_change(required, reason).map_err(LedgerError::Invalid)?;
+    let count = people_needed.unwrap_or(current_people);
+    duties::validate_people(count).map_err(LedgerError::Invalid)?;
+    Ok((required, count, reason))
 }
 
 fn output() -> Value {
@@ -59,10 +114,11 @@ fn controlled_schema() -> Value {
 fn separation_schema() -> Value {
     json!({
         "type": "object",
-        "required": ["required"],
+        "required": [],
         "properties": {
             "company_id": {"type": "integer", "minimum": 1},
-            "required": {"type": "boolean", "description": "True requires someone else to approve. False allows same-person approvals and lists them."},
+            "required": {"type": "boolean", "description": "True requires someone else to approve. False allows same-person approvals and lists them. Omit with people to change the payment count only while separation is required."},
+            "people": {"type": "integer", "enum": [2, 3], "description": "People a payment takes where required. 2: whoever recorded a bill cannot approve it or release its payment. 3: whoever approved it cannot release it either. Omit to keep the company's number."},
             "reason": {"type": "string", "maxLength": 500, "description": "Required when turning separation of duties off."}
         }
     })
@@ -200,9 +256,11 @@ fn bookkeeping_view(view: &crate::ControlledBookkeeping) -> Value {
 fn separation_summary(view: &crate::DutySeparation) -> Value {
     json!({
         "required": view.required,
+        "people": view.people,
         "change": view.change.as_ref().map(|change| json!({
             "change_number": change.change_number,
             "required": change.required,
+            "people": change.people,
             "reason": change.reason,
             "changed_at": change.changed_at.to_string(),
         })),
@@ -299,20 +357,30 @@ impl Ledger {
         tx: &mut MutationTransaction<'_>,
         scope: &Scope,
         company_id: i64,
-        required: bool,
+        required: Option<bool>,
+        people_needed: Option<i16>,
         reason: Option<&str>,
     ) -> Result<(crate::DutySeparation, bool)> {
         join(tx, scope, company_id, MANAGE_DUTY_SEPARATION).await?;
         let tenant = scope.tenant();
-        let reason = duties::validate_change(required, reason).map_err(LedgerError::Invalid)?;
         // Who changed it, when and why is ledger history: only a ledger reader
         // gets it back, whether or not this call changes the setting.
         let reads = allowed_on(tx.sql(), scope, company_id, VIEW).await?;
         let latest = duties::latest_change(tx.sql(), tenant, company_id).await?;
-        if duties::required(latest.as_ref()) == required {
+        let current_required = duties::required(latest.as_ref());
+        let current_people = duties::payment_people(latest.as_ref());
+        let (required, count, reason) = resolve_separation(
+            current_required,
+            current_people,
+            required,
+            people_needed,
+            reason,
+        )?;
+        if current_required == required && current_people == count {
             return Ok((
                 crate::DutySeparation {
                     required,
+                    people: count,
                     change: latest.filter(|_| reads),
                 },
                 false,
@@ -328,6 +396,7 @@ impl Ledger {
                     actor,
                     impersonator,
                     required,
+                    count,
                     reason.as_deref(),
                 )
                 .await?;
@@ -414,14 +483,19 @@ impl Control {
                 }))
             }
             Self::Separation => {
-                let required = flag(input, "required")?;
-                let reason = duties::validate_change(required, reason(input))
-                    .map_err(LedgerError::Invalid)?;
                 let before = separation_view(client, scope.tenant(), company).await?;
+                let (required, count, reason) = resolve_separation(
+                    before.required,
+                    before.people,
+                    optional_flag(input, "required")?,
+                    count(input)?,
+                    reason(input),
+                )?;
                 Ok(json!({
                     "required": required,
+                    "people": count,
                     "current": before.required,
-                    "changes": before.required != required,
+                    "changes": before.required != required || before.people != count,
                     "reason": reason,
                     "before": separation_summary(&before),
                 }))
@@ -480,7 +554,7 @@ impl WriteHandler for Control {
                         json!({"company_id": company, "controlled": review["controlled"]})
                     }
                     Self::Separation => {
-                        json!({"company_id": company, "required": review["required"]})
+                        json!({"company_id": company, "required": review["required"], "people": review["people"]})
                     }
                     Self::Review => {
                         json!({"company_id": company, "exception_id": input["exception_id"], "outcome": "reviewed"})
@@ -533,7 +607,8 @@ impl WriteHandler for Control {
                         tx,
                         scope,
                         company,
-                        flag(input, "required").map_err(invalid)?,
+                        optional_flag(input, "required").map_err(invalid)?,
+                        count(input).map_err(invalid)?,
                         reason(input),
                     )
                     .await
@@ -541,7 +616,7 @@ impl WriteHandler for Control {
                     if can_read {
                         separation_summary(&view)
                     } else {
-                        json!({"company_id": company, "required": view.required})
+                        json!({"company_id": company, "required": view.required, "people": view.people})
                     }
                 }
                 Self::Review => {
@@ -599,7 +674,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, "finance/ledger.controls", P
     Operation {
         key: "finance.ledger.duty_separation.set",
         title: "Set separation of duties",
-        summary: "Turn the company's separation of duties on or off. Turning it off needs a reason; same-person approvals are then listed.",
+        summary: "Turn the company's separation of duties on or off, or choose whether two or three people pay a bill. Turning it off needs a reason; same-person approvals are then listed.",
         keywords: &["approval", "separation", "duties"],
         capability: MANAGE_DUTY_SEPARATION,
         input: separation_schema,
@@ -633,3 +708,40 @@ inventory::submit! { Contribution::new(DEFINITIONS, "finance/ledger.controls", P
         step_up: &[],
     },
 ], guides: &[] }) }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn payment_people_change_refuses_when_separation_is_off() {
+        assert_eq!(
+            resolve_separation(true, 2, None, Some(3), None).unwrap(),
+            (true, 3, None)
+        );
+        assert!(matches!(
+            resolve_separation(false, 2, None, Some(3), None),
+            Err(LedgerError::Invalid(ref fields)) if fields.iter().any(|f| f.field == "required")
+        ));
+        assert!(matches!(
+            resolve_separation(false, 2, None, Some(2), None),
+            Err(LedgerError::Invalid(ref fields)) if fields.iter().any(|f| f.field == "required")
+        ));
+        assert!(matches!(
+            resolve_separation(true, 2, None, None, None),
+            Err(LedgerError::Invalid(ref fields)) if fields.iter().any(|f| f.field == "required")
+        ));
+        assert!(matches!(
+            resolve_separation(false, 2, None, Some(4), None),
+            Err(LedgerError::Invalid(ref fields)) if fields.iter().any(|f| f.field == "people")
+        ));
+        assert_eq!(
+            resolve_separation(false, 2, Some(true), Some(3), None).unwrap(),
+            (true, 3, None)
+        );
+        assert_eq!(
+            resolve_separation(true, 3, Some(false), None, Some("Small team")).unwrap(),
+            (false, 3, Some("Small team".into()))
+        );
+    }
+}

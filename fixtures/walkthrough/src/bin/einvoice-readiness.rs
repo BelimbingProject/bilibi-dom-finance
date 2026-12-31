@@ -352,17 +352,17 @@ async fn main() -> Outcome<()> {
     );
 
     // 4. Open book + receivables setup, create bare customer company, issue INV-1 with blank frozen buyer facts.
-    ledger
-        .open_book(
-            db,
-            &admin,
-            COMPANY,
-            &NewBook {
-                currency_code: "MYR".into(),
-                minor_units: 2,
-            },
-        )
-        .await?;
+    bilibi_finance_walkthrough_fixture::open_book_alone(
+        &ledger,
+        db,
+        &admin,
+        COMPANY,
+        &NewBook {
+            currency_code: "MYR".into(),
+            minor_units: 2,
+        },
+    )
+    .await?;
     ledger
         .open_fiscal_year(
             db,

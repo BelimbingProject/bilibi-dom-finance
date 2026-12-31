@@ -270,7 +270,18 @@ impl Bill {
         match d.status.as_str() {
             "draft" => {
                 if can.approve && !needs_setup {
-                    primary = Some(event("payables-bill-approve", "approve", "Approve")?);
+                    // Approving posts in the same write, so the button says
+                    // what goes into the books.
+                    let label = if can.post {
+                        format!(
+                            "Approve and post {} {}",
+                            d.currency_code,
+                            d.total.display(self.doc_units.or(self.units))
+                        )
+                    } else {
+                        "Approve".into()
+                    };
+                    primary = Some(event("payables-bill-approve", "approve", &label)?);
                 }
                 if can.create && can.approve && bill {
                     items.push(RecordAction::local(

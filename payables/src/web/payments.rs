@@ -652,13 +652,12 @@ impl Payments {
                 .slot("batch", batch_slot);
             if r.status == "submitted" && self.can_batch && self.approvable.contains(&r.id) {
                 // The payment page still approves. The row only opens it.
+                let verb = if r.already_paid { "post" } else { "pay" };
+                let label = format!("Approve and {verb}");
                 row.actions = RecordActions::row(
                     &format!("payables-payment-{}-actions", r.id),
                     &format!("Request #{} to {}", r.request_number, r.party_name),
-                    vec![RecordAction::next(
-                        "Approve and pay",
-                        format!("{PAYMENTS}/{}", r.id),
-                    )],
+                    vec![RecordAction::next(&label, format!("{PAYMENTS}/{}", r.id))],
                 )?;
             }
             rows.push(row);

@@ -243,17 +243,17 @@ async fn main() -> Outcome<()> {
     println!("PASS: /finance/receivables/invoices renders setup checklist with every link");
 
     // 4. Complete each step and verify status transitions missing -> ready.
-    ledger
-        .open_book(
-            db,
-            &manager,
-            COMPANY,
-            &NewBook {
-                currency_code: "MYR".into(),
-                minor_units: 2,
-            },
-        )
-        .await?;
+    bilibi_finance_walkthrough_fixture::open_book_alone(
+        &ledger,
+        db,
+        &manager,
+        COMPANY,
+        &NewBook {
+            currency_code: "MYR".into(),
+            minor_units: 2,
+        },
+    )
+    .await?;
     let after_book = read_contract(db, &contracts, &manager, COMPANY, None).await?;
     assert!(!after_book.ready);
     assert_eq!(status_of(&after_book, "book"), ReadinessStatus::Ready);
@@ -265,17 +265,17 @@ async fn main() -> Outcome<()> {
     // Partial chart edge case on Company 2: adding only an asset account switches operation to account.create.
     bilibi_finance_walkthrough_fixture::give_desk(db, 1, 4, SECOND_COMPANY).await?;
     let admin = sign_in(db, &app.services, 1, 4).await?;
-    ledger
-        .open_book(
-            db,
-            &admin,
-            SECOND_COMPANY,
-            &NewBook {
-                currency_code: "MYR".into(),
-                minor_units: 2,
-            },
-        )
-        .await?;
+    bilibi_finance_walkthrough_fixture::open_book_alone(
+        &ledger,
+        db,
+        &admin,
+        SECOND_COMPANY,
+        &NewBook {
+            currency_code: "MYR".into(),
+            minor_units: 2,
+        },
+    )
+    .await?;
     ledger
         .create_account(
             db,

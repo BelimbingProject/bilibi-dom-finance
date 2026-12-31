@@ -264,6 +264,7 @@ pub(super) const DATASETS: &[(&str, &str, &[&str])] = &[
             "company_id",
             "change_number",
             "required",
+            "people",
             "reason",
             "changed_by_user_id",
             "changed_by_impersonator_id",

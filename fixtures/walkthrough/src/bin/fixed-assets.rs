@@ -822,17 +822,17 @@ async fn four_place_proof(
     s: &Scope,
     defaults: &RevisionInput,
 ) -> Outcome<()> {
-    let book = l
-        .open_book(
-            db,
-            s,
-            2,
-            &NewBook {
-                currency_code: "MYR".into(),
-                minor_units: 4,
-            },
-        )
-        .await?;
+    let book = bilibi_finance_walkthrough_fixture::open_book_alone(
+        l,
+        db,
+        s,
+        2,
+        &NewBook {
+            currency_code: "MYR".into(),
+            minor_units: 4,
+        },
+    )
+    .await?;
     l.open_fiscal_year(
         db,
         s,

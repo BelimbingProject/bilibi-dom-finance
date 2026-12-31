@@ -923,17 +923,17 @@ pub async fn earnings_split(db: &mut Db, services: &Services) -> Outcome<()> {
     let money = |value: &str| {
         Money::parse(value, MinorUnits::new(2).expect("minor units")).expect("fixture amount")
     };
-    ledger
-        .open_book(
-            db,
-            &admin,
-            company,
-            &NewBook {
-                currency_code: "MYR".into(),
-                minor_units: 2,
-            },
-        )
-        .await?;
+    crate::open_book_alone(
+        &ledger,
+        db,
+        &admin,
+        company,
+        &NewBook {
+            currency_code: "MYR".into(),
+            minor_units: 2,
+        },
+    )
+    .await?;
     let cash = ledger
         .create_account(
             db,

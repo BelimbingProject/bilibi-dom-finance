@@ -173,17 +173,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let authority = Authority(services.get::<Authentication>("base/tenancy.authentication")?);
 
     // Open book, chart of accounts (including contra-revenue and expense discount accounts), and fiscal year.
-    ledger
-        .open_book(
-            db,
-            &manager,
-            1,
-            &NewBook {
-                currency_code: CURRENCY.into(),
-                minor_units: MINOR_UNITS,
-            },
-        )
-        .await?;
+    bilibi_finance_walkthrough_fixture::open_book_alone(
+        &ledger,
+        db,
+        &manager,
+        1,
+        &NewBook {
+            currency_code: CURRENCY.into(),
+            minor_units: MINOR_UNITS,
+        },
+    )
+    .await?;
     for (code, name, kind, retained) in CHART {
         let mut new = NewAccount::new(code, name, kind);
         new.retained_earnings = retained;

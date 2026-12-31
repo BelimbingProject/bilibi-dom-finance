@@ -79,13 +79,68 @@ impl Ledger {
             )
             .await?;
         let (view, wrote) =
-            Self::set_duty_separation_on(&mut tx, scope, company_id, required, reason).await?;
+            Self::set_duty_separation_on(&mut tx, scope, company_id, Some(required), None, reason)
+                .await?;
         if wrote {
             tx.commit().await?;
         } else {
             tx.rollback().await?;
         }
         Ok(view)
+    }
+
+    /// Requires separation of duties with `people` to a payment
+    /// (`finance.ledger.duty-separation.manage`): 2, so whoever recorded what
+    /// a payment pays cannot release it, or 3, so neither can whoever
+    /// approved it. Recorded as [`Ledger::set_duty_separation`] records a
+    /// change; another number is `Invalid`.
+    pub async fn set_payment_people(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company_id: i64,
+        people: i16,
+    ) -> Result<DutySeparation> {
+        let client = db.get_mut().await.map_err(Error::from)?;
+        let mut tx = self
+            .write(
+                client,
+                scope,
+                company_id,
+                &[MANAGE_DUTY_SEPARATION],
+                "finance.ledger.set_duty_separation",
+            )
+            .await?;
+        let (view, wrote) = Self::set_duty_separation_on(
+            &mut tx,
+            scope,
+            company_id,
+            Some(true),
+            Some(people),
+            None,
+        )
+        .await?;
+        if wrote {
+            tx.commit().await?;
+        } else {
+            tx.rollback().await?;
+        }
+        Ok(view)
+    }
+
+    /// Whether the company takes three people to a payment
+    /// (`finance.ledger.view`). The module that releases money then counts
+    /// whoever approved what it pays among who prepared it: refused where
+    /// separation is required, listed as a same-person approval where off.
+    pub async fn three_people_on(
+        &self,
+        client: &dyn bilibi_agent_api::OperationClient,
+        scope: &Scope,
+        company_id: i64,
+    ) -> Result<bool> {
+        agent_operations::authorize_on(client, scope, company_id, VIEW).await?;
+        let latest = duties::latest_change(client, scope.tenant(), company_id).await?;
+        Ok(duties::three_people(latest.as_ref()))
     }
 
     /// Every change of the company's separation of duties, oldest first

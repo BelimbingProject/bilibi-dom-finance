@@ -183,17 +183,17 @@ async fn main() -> Outcome<()> {
     println!("PASS: a person who cannot fix it is told whom to ask, with no link to a page they cannot use");
 
     // 2. The book is open: the chart, the supplier and Payables setup remain.
-    ledger
-        .open_book(
-            db,
-            &manager,
-            COMPANY,
-            &NewBook {
-                currency_code: "MYR".into(),
-                minor_units: 2,
-            },
-        )
-        .await?;
+    bilibi_finance_walkthrough_fixture::open_book_alone(
+        &ledger,
+        db,
+        &manager,
+        COMPANY,
+        &NewBook {
+            currency_code: "MYR".into(),
+            minor_units: 2,
+        },
+    )
+    .await?;
     let html = dialog(db, &pages, &manager).await?;
     says(&html, "Set up before recording a bill");
     says(&html, "A few steps are left");

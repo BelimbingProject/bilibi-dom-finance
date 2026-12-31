@@ -18,17 +18,17 @@ async fn open_company_book(
     scope: &Scope,
     company: i64,
 ) -> Outcome<HashMap<&'static str, i64>> {
-    ledger
-        .open_book(
-            db,
-            scope,
-            company,
-            &NewBook {
-                currency_code: "MYR".into(),
-                minor_units: 2,
-            },
-        )
-        .await?;
+    bilibi_finance_walkthrough_fixture::open_book_alone(
+        ledger,
+        db,
+        scope,
+        company,
+        &NewBook {
+            currency_code: "MYR".into(),
+            minor_units: 2,
+        },
+    )
+    .await?;
     let mut ids = HashMap::new();
     for (code, name, kind, retained) in [
         ("1000", "Cash at bank", AccountType::Asset, false),

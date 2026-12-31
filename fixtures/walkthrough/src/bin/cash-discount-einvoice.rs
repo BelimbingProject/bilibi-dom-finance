@@ -264,17 +264,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Open Company 1 MYR book, chart, fiscal year, and USD exchange rates.
     let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
-    let _ = ledger
-        .open_book(
-            db,
-            &manager,
-            company,
-            &NewBook {
-                currency_code: CURRENCY.into(),
-                minor_units: MINOR_UNITS,
-            },
-        )
-        .await?;
+    let _ = bilibi_finance_walkthrough_fixture::open_book_alone(
+        &ledger,
+        db,
+        &manager,
+        company,
+        &NewBook {
+            currency_code: CURRENCY.into(),
+            minor_units: MINOR_UNITS,
+        },
+    )
+    .await?;
     let mut by_code = HashMap::new();
     for (code, name, account_type, retained_earnings) in CHART {
         let mut new = NewAccount::new(code, name, account_type);

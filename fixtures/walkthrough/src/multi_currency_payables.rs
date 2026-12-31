@@ -155,17 +155,17 @@ pub async fn prove_fx_opening_import(
     approver: &Scope,
 ) -> Outcome<()> {
     let company2 = 2i64;
-    ledger
-        .open_book(
-            db,
-            manager,
-            company2,
-            &NewBook {
-                currency_code: "MYR".into(),
-                minor_units: 2,
-            },
-        )
-        .await?;
+    crate::open_book_alone(
+        ledger,
+        db,
+        manager,
+        company2,
+        &NewBook {
+            currency_code: "MYR".into(),
+            minor_units: 2,
+        },
+    )
+    .await?;
     ledger
         .open_fiscal_year(
             db,

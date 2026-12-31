@@ -29,7 +29,7 @@ pub(crate) fn output() -> Value {
 pub(crate) fn book_schema() -> Value {
     schema(
         &["currency_code"],
-        json!({"currency_code":{"type":"string","maxLength":3,"description":"A currency from finance.ledger.book.currencies, by its three-letter code. Permanent."},"minor_units":{"type":"integer","minimum":0,"maximum":4,"description":"Decimal places. Omit to use the currency's ISO 4217 standard, which the review shows; a different value is allowed and flagged as nonstandard. Required when the currency list is unavailable. Permanent."},"separation_required":{"type":"boolean","description":"True: someone else must approve bills, payments and other Finance records. False: the preparer may approve their own, which needs finance.ledger.duty-separation.manage. Omit for false when the opener holds that permission, else true. A company's saved setting stands."},"approval_reason":string(500)}),
+        json!({"currency_code":{"type":"string","maxLength":3,"description":"A currency from finance.ledger.book.currencies, by its three-letter code. Permanent."},"minor_units":{"type":"integer","minimum":0,"maximum":4,"description":"Decimal places. Omit to use the currency's ISO 4217 standard, which the review shows; a different value is allowed and flagged as nonstandard. Required when the currency list is unavailable. Permanent."},"separation_required":{"type":"boolean","description":"True: someone else must approve bills, payments and other Finance records. False: the preparer may approve their own, which needs finance.ledger.duty-separation.manage. Omit for true. A company's saved setting stands."},"approval_reason":string(500)}),
     )
 }
 pub(crate) fn account_schema() -> Value {

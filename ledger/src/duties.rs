@@ -33,7 +33,7 @@ const STAMP: &str = "'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'";
 fn change_columns() -> String {
     format!(
         "id,change_number,required,reason,changed_by_user_id,changed_by_impersonator_id,\
-         to_char(changed_at,{STAMP})"
+         to_char(changed_at,{STAMP}),people"
     )
 }
 
@@ -90,7 +90,8 @@ pub(super) async fn can_choose(
     crate::agent_operations::allowed_on(client, scope, company, crate::MANAGE_DUTY_SEPARATION).await
 }
 
-/// A saved policy stands. Only an authorized opener can record self-approval.
+/// A saved policy stands. A new one requires a second person unless an
+/// authorized opener asks for self-approval.
 pub(super) async fn opening_required(
     client: &dyn OperationClient,
     scope: &bilibi_tenancy::Scope,
@@ -101,19 +102,39 @@ pub(super) async fn opening_required(
     if let Some(change) = saved {
         return Ok(change.required);
     }
-    if requested == Some(true) {
+    if requested != Some(false) {
         return Ok(true);
     }
-    match (can_choose(client, scope, company).await?, requested) {
-        (true, _) => Ok(false),
-        (false, None) => Ok(true),
-        (false, Some(_)) => Err(LedgerError::Unauthorized),
+    if can_choose(client, scope, company).await? {
+        Ok(false)
+    } else {
+        Err(LedgerError::Unauthorized)
     }
 }
 
 /// No change means a second person must approve.
 pub(crate) fn required(latest: Option<&DutySeparationChange>) -> bool {
     latest.map(|change| change.required).unwrap_or(true)
+}
+
+/// People a payment takes where separation is required.
+pub(crate) fn payment_people(latest: Option<&DutySeparationChange>) -> i16 {
+    latest.map_or(2, |change| change.people)
+}
+
+/// Whether whoever approved what a payment pays counts among who prepared its
+/// release: the company set three people. It holds with separation off too, so
+/// such a release is then listed rather than refused.
+pub(crate) fn three_people(latest: Option<&DutySeparationChange>) -> bool {
+    payment_people(latest) == 3
+}
+
+pub(crate) fn validate_people(people: i16) -> std::result::Result<(), Vec<FieldError>> {
+    if (2..=3).contains(&people) {
+        Ok(())
+    } else {
+        Err(vec![FieldError::new("people", "must be 2 or 3")])
+    }
 }
 
 /// `DutySeparationChange.changeset/2`'s `reason`: trimmed, blank as none, at
@@ -142,14 +163,15 @@ pub(crate) async fn record_change(
     actor: i64,
     impersonator: Option<i64>,
     required: bool,
+    people: i16,
     reason: Option<&str>,
 ) -> Result<Change> {
     let row = client
         .query_one(
             "INSERT INTO finance_ledger_duty_separation_changes(tenant_id,company_id,change_number,required,reason,\
-             changed_by_user_id,changed_by_impersonator_id,changed_at) \
-             VALUES($1,$2,NULL,$3,$4,$5,$6,NULL) RETURNING id,change_number",
-            &[&tenant, &company_id, &required, &reason, &actor, &impersonator],
+             changed_by_user_id,changed_by_impersonator_id,changed_at,people) \
+             VALUES($1,$2,NULL,$3,$4,$5,$6,NULL,$7) RETURNING id,change_number",
+            &[&tenant, &company_id, &required, &reason, &actor, &impersonator, &people],
         )
         .await?;
     Ok(Change {
@@ -160,6 +182,7 @@ pub(crate) async fn record_change(
             "company_id": company_id,
             "change_number": row.get::<_, i64>(1),
             "required": required,
+            "people": people,
             "reason": reason,
             "changed_by_user_id": actor,
             "changed_by_impersonator_id": impersonator,
@@ -176,6 +199,7 @@ fn change_from_row(row: &Row) -> Result<DutySeparationChange> {
         changed_by_user_id: row.get(4),
         changed_by_impersonator_id: row.get(5),
         changed_at: parse(row.get(6))?,
+        people: row.get(7),
     })
 }
 
@@ -606,6 +630,7 @@ mod tests {
             id: 3,
             change_number: 1,
             required,
+            people: 2,
             reason: Some(reason.into()),
             changed_by_user_id: AMINAH,
             changed_by_impersonator_id: None,
@@ -631,6 +656,17 @@ mod tests {
             judge(None, (BEN, None), &prepared_by(AMINAH, None)),
             Ok(None)
         ));
+    }
+
+    #[test]
+    fn three_people_is_the_company_number_with_separation_on_or_off() {
+        assert!(!three_people(None));
+        let mut change = separation(true, "Payments").unwrap();
+        assert!(!three_people(Some(&change)));
+        change.people = 3;
+        assert!(three_people(Some(&change)));
+        change.required = false;
+        assert!(three_people(Some(&change)));
     }
 
     #[test]

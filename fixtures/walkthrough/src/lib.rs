@@ -55,6 +55,31 @@ mod einvoice_bridge;
 // NC2: reconciliation matching, reconciliations and statement-line posting.
 pub mod reconciliation_matching;
 
+/// Opens a book as one person runs it: the opener's own approvals stand, where
+/// they may choose that and the company has saved nothing. A new book
+/// otherwise needs a second person, whom a proof acting alone does not have.
+pub async fn open_book_alone(
+    ledger: &Ledger,
+    db: &mut Db,
+    scope: &Scope,
+    company: i64,
+    new: &NewBook,
+) -> Result<Book> {
+    let book = ledger.open_book(db, scope, company, new).await?;
+    let saved = ledger.get_duty_separation(db, scope, company).await?.change;
+    if saved.is_none() {
+        let reason = Some("One person runs the books");
+        match ledger
+            .set_duty_separation(db, scope, company, false, reason)
+            .await
+        {
+            Ok(_) | Err(LedgerError::Unauthorized) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(book)
+}
+
 /// Every fixture account's password.
 pub use bilibi_walkthrough_fixture::PASSWORD;
 #[doc(hidden)]
@@ -225,17 +250,17 @@ pub async fn install(db: &mut Db, services: &Services) -> Result<Installed> {
     let manager = sign_in(db, services, 1, MANAGER).await?;
     let book = match ledger.get_book(db, &manager, COMPANY).await {
         Err(LedgerError::BookNotOpen) => {
-            ledger
-                .open_book(
-                    db,
-                    &manager,
-                    COMPANY,
-                    &NewBook {
-                        currency_code: CURRENCY.into(),
-                        minor_units: MINOR_UNITS,
-                    },
-                )
-                .await?
+            crate::open_book_alone(
+                &ledger,
+                db,
+                &manager,
+                COMPANY,
+                &NewBook {
+                    currency_code: CURRENCY.into(),
+                    minor_units: MINOR_UNITS,
+                },
+            )
+            .await?
         }
         other => other?,
     };

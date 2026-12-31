@@ -61,9 +61,6 @@ async fn setup_company_with_dimensions(
             },
         )
         .await?;
-    ledger
-        .set_duty_separation(db, &reviewer, company, true, None)
-        .await?;
     for (code, name, kind) in [
         ("1000", "Cash at bank", AccountType::Asset),
         ("1200", "Equipment", AccountType::Asset),

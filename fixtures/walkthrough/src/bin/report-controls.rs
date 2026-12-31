@@ -210,17 +210,17 @@ async fn main() -> Outcome<()> {
     let reviewer_scope = sign_in(db, &services, 1, 7).await?;
     let viewer = sign_in(db, &services, 1, 7).await?;
     let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
-    ledger
-        .open_book(
-            db,
-            &manager,
-            1,
-            &NewBook {
-                currency_code: "MYR".into(),
-                minor_units: 2,
-            },
-        )
-        .await?;
+    bilibi_finance_walkthrough_fixture::open_book_alone(
+        &ledger,
+        db,
+        &manager,
+        1,
+        &NewBook {
+            currency_code: "MYR".into(),
+            minor_units: 2,
+        },
+    )
+    .await?;
     let mut book = mount_book(db, &services, &manager, 1).await?;
     let page = refresh(db, book.as_mut(), &manager).await?;
     contains(
@@ -458,6 +458,19 @@ async fn main() -> Outcome<()> {
     )
     .await?;
     assert!(!ledger.get_duty_separation(db, &manager, 1).await?.required);
+    let stale_people = event(
+        db,
+        book.as_mut(),
+        &manager,
+        json!({"type":"change_people","payment[people]":"3"}),
+    )
+    .await?;
+    contains(
+        &stale_people,
+        "Nothing was changed. Reload the page and try again.",
+    );
+    let still_off = ledger.get_duty_separation(db, &manager, 1).await?;
+    assert!(!still_off.required && still_off.people == 2);
     event(
         db,
         book.as_mut(),

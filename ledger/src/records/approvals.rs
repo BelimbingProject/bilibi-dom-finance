@@ -9,6 +9,8 @@ pub struct DutySeparationChange {
     pub id: i64,
     pub change_number: i64,
     pub required: bool,
+    /// People a payment takes where separation is required: 2 or 3.
+    pub people: i16,
     pub reason: Option<String>,
     pub changed_by_user_id: i64,
     pub changed_by_impersonator_id: Option<i64>,
@@ -20,6 +22,9 @@ pub struct DutySeparationChange {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct DutySeparation {
     pub required: bool,
+    /// People a payment takes while `required`: 2, so whoever recorded what it
+    /// pays cannot release it, or 3, so neither can whoever approved it.
+    pub people: i16,
     pub change: Option<DutySeparationChange>,
 }
 /// Someone whose work an approval approves: an account and, when they acted

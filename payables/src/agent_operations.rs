@@ -822,14 +822,12 @@ impl Write {
                     capacity.push(json!({"document_id":a.document_id,"lowest_outstanding":balances::lowest(c,s.tenant(),company,a.document_id,input.payment_date).await?}));
                 }
                 let posting = if let Some(r) = &request {
+                    let release =
+                        payments::approval(&p.ledger, c, s, company, r, opt(v, "override_reason"))
+                            .await?;
                     let approval = p
                         .ledger
-                        .preview_approval_on(
-                            c,
-                            s,
-                            company,
-                            &payments::approval(r, opt(v, "override_reason")),
-                        )
+                        .preview_approval_on(c, s, company, &release)
                         .await?;
                     // A future payment ID is allocated ONLY during commit. The
                     // entry is owned by that payment, not this request's ID.

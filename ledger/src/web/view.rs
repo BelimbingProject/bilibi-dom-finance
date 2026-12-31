@@ -22,6 +22,7 @@ pub(crate) struct BookCurrency {
 pub(crate) struct Change {
     pub controlled: Option<bool>,
     pub required: Option<bool>,
+    pub people: Option<i16>,
 }
 
 #[derive(Clone, Debug, Deserialize)]

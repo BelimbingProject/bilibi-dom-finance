@@ -82,7 +82,8 @@ impl Ledger {
 
     /// Opens the company's book once (`finance.ledger.accounts.manage`); a
     /// second call is `BookAlreadyOpen`. The new book is controlled from the
-    /// start.
+    /// start, and needs a second person to approve unless the company has
+    /// saved otherwise.
     pub async fn open_book(
         &self,
         db: &mut Db,
@@ -173,6 +174,7 @@ impl Ledger {
                                 actor,
                                 impersonator,
                                 false,
+                                2,
                                 Some(duties::SELF_APPROVAL_REASON),
                             )
                             .await?,

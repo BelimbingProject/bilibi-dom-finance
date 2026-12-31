@@ -146,17 +146,17 @@ pub async fn run(db: &mut Db, services: &Services) -> Outcome<()> {
         "company 1's chart before and after the refused application: {before} and {after} rows"
     );
 
-    ledger
-        .open_book(
-            db,
-            &manager,
-            COMPANY,
-            &NewBook {
-                currency_code: "MYR".into(),
-                minor_units: 2,
-            },
-        )
-        .await?;
+    crate::open_book_alone(
+        &ledger,
+        db,
+        &manager,
+        COMPANY,
+        &NewBook {
+            currency_code: "MYR".into(),
+            minor_units: 2,
+        },
+    )
+    .await?;
     println!("manager opens company 100's book; its chart is empty");
 
     // The operation contract an agent calls, and the page calls: list, get,
