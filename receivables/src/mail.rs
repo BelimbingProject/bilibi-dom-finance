@@ -49,8 +49,8 @@ fn ending_reason(code: Option<&str>) -> &'static str {
     }
 }
 
-fn permanent_config_failure(error: &bilibi_mail::Error) -> bool {
-    matches!(error, bilibi_mail::Error::Config(detail) if detail.contains("MAIL_HOST"))
+fn is_stranded_sending(row: &Value) -> bool {
+    row["status"] == "sending" && row["failure_reason"].as_str().is_none_or(str::is_empty)
 }
 fn args(value: Value) -> bilibi_database::Result<Value> {
     if value.as_object().is_some_and(|v| v.len() == 2)
@@ -100,24 +100,36 @@ impl Ending for MailEnded {
             else {
                 return Ok(());
             };
-            if old["status"] != "queued" {
+            let (next_status, reason) = if old["status"] == "queued" {
+                bilibi_module_registry::server_log!(
+                    Warning,
+                    "receivables mail job ended before sending" =>
+                    "warning: receivables mail job ended before sending: company_id={company} mail_id={id} job_id={job_id} code={code}",
+                    company = company,
+                    id = id,
+                    job_id = job.job_id,
+                    code = job.failure_code.as_deref().unwrap_or("unknown")
+                );
+                ("failed", ending_reason(job.failure_code.as_deref()))
+            } else if is_stranded_sending(&old) {
+                bilibi_module_registry::server_log!(
+                    Warning,
+                    "receivables mail job ended with unknown delivery outcome" =>
+                    "warning: receivables mail job ended with unknown delivery outcome: company_id={company} mail_id={id} job_id={job_id} code={code}",
+                    company = company,
+                    id = id,
+                    job_id = job.job_id,
+                    code = job.failure_code.as_deref().unwrap_or("unknown")
+                );
+                ("sending", UNKNOWN_OUTCOME_REASON)
+            } else {
                 return Ok(());
-            }
-            let reason = ending_reason(job.failure_code.as_deref());
-            bilibi_module_registry::server_log!(
-                Warning,
-                "receivables mail job ended before sending" =>
-                "warning: receivables mail job ended before sending: company_id={company} mail_id={id} job_id={job_id} code={code}",
-                company = company,
-                id = id,
-                job_id = job.job_id,
-                code = job.failure_code.as_deref().unwrap_or("unknown")
-            );
+            };
             let tenant = scope.tenant();
             tx.mutate(move |sql| {
                 Box::pin(async move {
                     let mut data = old.clone();
-                    data["status"] = json!("failed");
+                    data["status"] = json!(next_status);
                     data["failure_reason"] = json!(reason);
                     let mut changes = Vec::new();
                     store::save(sql, MAIL, tenant, company, Some(old), data, &mut changes).await?;
@@ -312,7 +324,33 @@ impl SendInvoice {
             .await?
             .ok_or(Error::NotFound)?;
         if row["status"] != "queued" {
+            let stranded = is_stranded_sending(&row);
             tx.commit().await?;
+            if stranded {
+                bilibi_module_registry::server_log!(
+                    Warning,
+                    "receivables mail stranded in sending state" =>
+                    "warning: receivables mail stranded in sending state: company_id={company} mail_id={id} job_id={job_id} attempt={attempt}",
+                    company = company,
+                    id = id,
+                    job_id = execution.job_id,
+                    attempt = execution.attempt
+                );
+                self.record_outcome(
+                    db,
+                    execution,
+                    scope,
+                    company,
+                    id,
+                    OutcomeTransition {
+                        action: "finance.receivables.invoice_sending_unknown",
+                        expected_status: "sending",
+                        next_status: "sending",
+                        failure_reason: Some(UNKNOWN_OUTCOME_REASON),
+                    },
+                )
+                .await?;
+            }
             return Ok(());
         }
         tx.commit().await?;
@@ -334,8 +372,9 @@ impl SendInvoice {
             .await?;
             return Ok(());
         };
-        if let Err(error) = self.mailer.ready(db).await {
-            if permanent_config_failure(&error) {
+        match self.mailer.ready(db).await {
+            Ok(_) => {}
+            Err(bilibi_mail::Error::Config(_)) => {
                 bilibi_module_registry::server_log!(
                     Warning,
                     "receivables mail refused before send: mail not configured" =>
@@ -361,7 +400,7 @@ impl SendInvoice {
                 .await?;
                 return Ok(());
             }
-            return Err(Error::Internal.into());
+            Err(_) => return Err(Error::Internal.into()),
         }
         let pdf = if let Some(document_id) = row["document_id"].as_i64() {
             self.receivables
@@ -411,7 +450,16 @@ impl SendInvoice {
                 .await?;
                 return Ok(());
             }
-            Err(ref error) if permanent_config_failure(error) => {
+            Err(bilibi_mail::Error::Config(_)) => {
+                bilibi_module_registry::server_log!(
+                    Warning,
+                    "receivables mail refused before send: mail not configured" =>
+                    "warning: receivables mail refused before send (not configured): company_id={company} mail_id={id} job_id={job_id} attempt={attempt}",
+                    company = company,
+                    id = id,
+                    job_id = execution.job_id,
+                    attempt = execution.attempt
+                );
                 self.record_outcome(
                     db,
                     execution,
@@ -465,21 +513,20 @@ impl SendInvoice {
                     job_id = execution.job_id,
                     attempt = execution.attempt
                 );
-                let _ = self
-                    .record_outcome(
-                        db,
-                        execution,
-                        scope,
-                        company,
-                        id,
-                        OutcomeTransition {
-                            action: "finance.receivables.invoice_sending_unknown",
-                            expected_status: "sending",
-                            next_status: "sending",
-                            failure_reason: Some(UNKNOWN_OUTCOME_REASON),
-                        },
-                    )
-                    .await;
+                self.record_outcome(
+                    db,
+                    execution,
+                    scope,
+                    company,
+                    id,
+                    OutcomeTransition {
+                        action: "finance.receivables.invoice_sending_unknown",
+                        expected_status: "sending",
+                        next_status: "sending",
+                        failure_reason: Some(UNKNOWN_OUTCOME_REASON),
+                    },
+                )
+                .await?;
                 return Ok(());
             }
         };

@@ -48,7 +48,6 @@ struct Customer {
     credit_total: Decimal,
     bucket_totals: Vec<Decimal>,
     total: Decimal,
-    statement_status: Option<String>,
     #[serde(default)]
     last_statement: Option<LastStatement>,
 }
@@ -322,8 +321,7 @@ impl Aging {
                             r.currency_code
                         ))?,
                     )
-                    .slot("held", self.bucket_cell(held_total, None)?)
-                    .slot("statement", Html::EMPTY),
+                    .slot("held", self.bucket_cell(held_total, None)?),
             );
         }
         let has_foreign = r.customers.iter().any(|c| {

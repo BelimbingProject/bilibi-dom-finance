@@ -399,13 +399,57 @@ async fn main() -> Outcome<()> {
     db.get()
         .await?
         .execute(
-            "UPDATE finance_receivables_mail SET status='sending', failure_reason=$2 WHERE id=$1",
-            &[
-                &unknown_mail_id,
-                &"Delivery could not be confirmed. Check with the recipient before sending again.",
-            ],
+            "UPDATE finance_receivables_mail SET status='sending', failure_reason=NULL WHERE id=$1",
+            &[&unknown_mail_id],
         )
         .await?;
+    db.release();
+    let executor2 = queue::Executor::from_services(
+        &app.services,
+        &pool,
+        queue::Config {
+            concurrency: 1,
+            poll_interval: Duration::from_millis(50),
+            ..queue::Config::default()
+        },
+    )?;
+    let (stop2, stopped2) = tokio::sync::watch::channel(false);
+    let worker2 = tokio::spawn(executor2.run(stopped2));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let state: String = db
+                .get()
+                .await
+                .unwrap()
+                .query_one(
+                    "SELECT state FROM base_queue_jobs WHERE args->>'mail_id'=$1::text",
+                    &[&unknown_mail_id.to_string()],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            if state == "completed" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await?;
+    let _ = stop2.send(true);
+    worker2.await??;
+    let unknown_row = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT status, failure_reason FROM finance_receivables_mail WHERE id=$1",
+            &[&unknown_mail_id],
+        )
+        .await?;
+    assert_eq!(unknown_row.get::<_, String>(0), "sending");
+    assert_eq!(
+        unknown_row.get::<_, Option<String>>(1).as_deref(),
+        Some("Delivery could not be confirmed. Check with the recipient before sending again.")
+    );
 
     let retry_unknown = registry
         .read(

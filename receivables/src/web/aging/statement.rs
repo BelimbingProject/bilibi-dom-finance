@@ -58,47 +58,36 @@ struct PreviousStatementNote<'a> {
 impl Aging {
     pub(super) fn customer_cell(&self, c: &Customer) -> Result<Html> {
         let name = f::clamped_link(&format!("{CUSTOMERS}/{}", c.customer_id), &c.name)?;
-        let (badge, time) = if let Some(stmt) = &c.last_statement {
-            let (kind, label) = match stmt.status.as_str() {
-                "queued" => (BadgeKind::Neutral, "Queued"),
-                "sent" => (BadgeKind::Success, "Sent"),
-                "failed" => (BadgeKind::Danger, "Could not send"),
-                "sending" => {
-                    if stmt
-                        .failure_reason
-                        .as_deref()
-                        .is_some_and(|s| !s.is_empty())
-                    {
-                        (BadgeKind::Warning, "Outcome unknown")
-                    } else {
-                        (BadgeKind::Warning, "Sending")
-                    }
-                }
-                _ => (BadgeKind::Warning, "Outcome unknown"),
-            };
-            let time = match self.display.as_ref() {
-                Some(display) => f::time_minute(
-                    display,
-                    &format!("receivables-aging-stmt-time-{}", c.customer_id),
-                    &stmt.updated_at,
-                )
-                .unwrap_or(Html::EMPTY),
-                None => Html::EMPTY,
-            };
-            (bilibi_ui::status_badge(kind, label), time)
-        } else {
-            let badge = match c.statement_status.as_deref() {
-                Some("queued") => bilibi_ui::status_badge(BadgeKind::Neutral, "Queued"),
-                Some("sent") => bilibi_ui::status_badge(BadgeKind::Success, "Sent"),
-                Some("failed") => bilibi_ui::status_badge(BadgeKind::Danger, "Could not send"),
-                Some(_) => bilibi_ui::status_badge(BadgeKind::Warning, "Outcome unknown"),
-                None => Html::EMPTY,
-            };
-            (badge, Html::EMPTY)
-        };
-        if badge.is_empty() {
+        let Some(stmt) = &c.last_statement else {
             return Ok(name);
-        }
+        };
+        let (kind, label) = match stmt.status.as_str() {
+            "queued" => (BadgeKind::Neutral, "Queued"),
+            "sent" => (BadgeKind::Success, "Sent"),
+            "failed" => (BadgeKind::Danger, "Could not send"),
+            "sending" => {
+                if stmt
+                    .failure_reason
+                    .as_deref()
+                    .is_some_and(|s| !s.is_empty())
+                {
+                    (BadgeKind::Warning, "Outcome unknown")
+                } else {
+                    (BadgeKind::Warning, "Sending")
+                }
+            }
+            _ => (BadgeKind::Warning, "Outcome unknown"),
+        };
+        let time = match self.display.as_ref() {
+            Some(display) => f::time_minute(
+                display,
+                &format!("receivables-aging-stmt-time-{}", c.customer_id),
+                &stmt.updated_at,
+            )
+            .unwrap_or(Html::EMPTY),
+            None => Html::EMPTY,
+        };
+        let badge = bilibi_ui::status_badge(kind, label);
         render(CustomerStatementCell { name, badge, time })
     }
 
@@ -208,11 +197,7 @@ impl Aging {
             Err(Error::Refused(message)) => self.flash.set(StatusKind::Error, message),
             Err(Error::Invalid) => self.flash.set(
                 StatusKind::Error,
-                if retry {
-                    "Only a failed statement can be retried."
-                } else {
-                    "This customer has no open balance on that date."
-                },
+                "This customer has no open balance on that date.",
             ),
             Err(other) => return Err(other),
         }
