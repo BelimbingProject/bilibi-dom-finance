@@ -4,9 +4,10 @@ mod statement;
 
 use super::{
     format::{self as f},
-    fx, render, Flash, Pages, Written, AGING, CUSTOMERS, INVOICES,
+    fx, render, Flash, Pages, AGING, CUSTOMERS, INVOICES,
 };
 use bilibi_database::{Error, Result};
+use bilibi_datetime::DisplayContext;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
@@ -16,6 +17,7 @@ use bilibi_ui::{
 use rust_decimal::Decimal;
 use serde::Deserialize;
 use serde_json::json;
+use statement::{LastStatement, StatementDraft};
 use std::collections::HashMap;
 
 #[derive(Deserialize)]
@@ -47,6 +49,8 @@ struct Customer {
     bucket_totals: Vec<Decimal>,
     total: Decimal,
     statement_status: Option<String>,
+    #[serde(default)]
+    last_statement: Option<LastStatement>,
 }
 #[derive(Deserialize)]
 struct Invoice {
@@ -61,14 +65,6 @@ struct Invoice {
     functional_outstanding: Decimal,
     days_overdue: i64,
     bucket: usize,
-}
-
-pub(super) struct StatementDraft {
-    pub customer_id: i64,
-    pub name: String,
-    pub as_of: String,
-    pub values: HashMap<String, String>,
-    pub errors: f::Errors,
 }
 
 fn bucket_label(b: &Bucket) -> String {
@@ -88,6 +84,7 @@ pub(super) struct Aging {
     bucket: Option<usize>,
     error: Option<String>,
     report: Option<Report>,
+    display: Option<DisplayContext>,
     figures: f::Figures,
     flash: Flash,
     statement: Option<StatementDraft>,
@@ -126,6 +123,7 @@ impl Aging {
             bucket,
             error: None,
             report: None,
+            display: None,
             figures: f::Figures::default(),
             flash: Flash::default(),
             statement: None,
@@ -170,10 +168,11 @@ impl Aging {
     }
 
     async fn load(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
+        let display = self.pages.display(db, scope).await?;
         if self.as_of.is_empty() {
-            let display = self.pages.display(db, scope).await?;
             self.as_of = today(&display.timezone);
         }
+        self.display = Some(display);
         self.error = None;
         self.can_send = self
             .pages
@@ -293,21 +292,7 @@ impl Aging {
             held_total += held;
             let mut row = FlexRow::new(c.customer_id.to_string());
             row.dom_id = Some(format!("receivables-aging-customer-{}", c.customer_id));
-            if self.can_send {
-                let label = if held.is_zero() && c.documents.iter().any(|d| d.days_overdue > 0) {
-                    "Chase"
-                } else {
-                    "Send statement"
-                };
-                row.actions = render(Button {
-                    button_type: "button",
-                    event: "ask_statement",
-                    name: "customer_id",
-                    value: &c.customer_id.to_string(),
-                    body: Html::text(label),
-                    ..Button::default()
-                })?;
-            }
+            row.actions = self.statement_row_action(c, held)?;
             row = row.slot(
                 "customer",
                 f::clamped_link(&format!("{CUSTOMERS}/{}", c.customer_id), &c.name)?,
@@ -322,16 +307,7 @@ impl Aging {
                 row.slot("credits", self.bucket_cell(c.credit_total, None)?)
                     .slot("total", f::tabular(&self.figures.decimal(c.total))?)
                     .slot("held", self.bucket_cell(held, None)?)
-                    .cell(
-                        "statement",
-                        Cell::text(match c.statement_status.as_deref() {
-                            Some("queued") => "Queued",
-                            Some("sent") => "Sent",
-                            Some("failed") => "Could not send",
-                            Some(_) => "Delivery unconfirmed",
-                            None => "",
-                        }),
-                    ),
+                    .slot("statement", self.statement_status_cell(c)?),
             );
         }
         if !r.customers.is_empty() {
@@ -629,81 +605,14 @@ impl LiveState<Scope, Error> for Aging {
                         self.flash.clear();
                     }
                     "ask_statement" => {
-                        self.flash.clear();
-                        let customer_id =
-                            params::positive_id(v["customer_id"].as_str()).ok_or(Error::Invalid)?;
-                        if self.can_send
-                            && self.report.as_ref().is_some_and(|r| {
-                                r.customers.iter().any(|c| c.customer_id == customer_id)
-                            })
-                        {
-                            let draft = self
-                                .pages
-                                .read(
-                                    r.db,
-                                    r.scope,
-                                    crate::statement_mail::DRAFT,
-                                    json!({"customer_id":customer_id,"as_of":self.as_of}),
-                                )
-                                .await;
-                            match draft {
-                                Ok(mut data) => {
-                                    let mut values: HashMap<String, String> =
-                                        serde_json::from_value(data["slots"].take())
-                                            .map_err(|_| Error::Internal)?;
-                                    values.insert(
-                                        "recipient".into(),
-                                        data["recipient"].as_str().unwrap_or("").into(),
-                                    );
-                                    self.statement = Some(StatementDraft {
-                                        customer_id,
-                                        name: data["name"].as_str().ok_or(Error::Internal)?.into(),
-                                        as_of: self.as_of.clone(),
-                                        values,
-                                        errors: f::Errors::default(),
-                                    });
-                                }
-                                Err(Error::Refused(message)) => {
-                                    self.flash.set(StatusKind::Error, message)
-                                }
-                                Err(other) => return Err(other),
-                            }
-                        }
+                        self.open_statement_draft(r.db, r.scope, v, false).await?;
+                    }
+                    "retry_statement" => {
+                        self.open_statement_draft(r.db, r.scope, v, true).await?;
                     }
                     "send_statement" => {
-                        if let Some(draft) = &mut self.statement {
-                            draft.values.extend(
-                                params::form_values_checked(
-                                    v,
-                                    "statement",
-                                    crate::statement_mail::BODY_LIMIT,
-                                )
-                                .map_err(bilibi_database::Error::refused)?,
-                            );
-                            let input = json!({"customer_id":draft.customer_id,"as_of":draft.as_of,"recipient":draft.values.get("recipient"),"subject":draft.values.get("subject"),"body":draft.values.get("body")});
-                            match self
-                                .pages
-                                .write(
-                                    r.db,
-                                    r.scope,
-                                    r.credential,
-                                    "send_statement",
-                                    "finance.receivables.statement.send",
-                                    input,
-                                )
-                                .await?
-                            {
-                                Written::Done(_) => {
-                                    self.statement = None;
-                                    self.flash
-                                        .set(StatusKind::Success, "Statement queued for sending.");
-                                }
-                                Written::Invalid(fields) => draft.errors = f::Errors(fields),
-                                Written::Refused(message) => {
-                                    self.flash.set(StatusKind::Error, message)
-                                }
-                            }
-                        }
+                        self.submit_statement(r.db, r.scope, r.credential, v)
+                            .await?;
                     }
                     "customers_grid" => {
                         self.customers.handle(
@@ -737,6 +646,7 @@ impl LiveState<Scope, Error> for Aging {
                 },
             }
             self.load(r.db, r.scope).await?;
+            self.sync_statement_draft();
             let mut query = HashMap::from([("as_of".into(), self.as_of.clone())]);
             if let (Some(customer), Some(bucket)) = (self.customer, self.bucket) {
                 query.insert("customer".into(), customer.to_string());

@@ -73,6 +73,7 @@ WALKTHROUGHS=(
   'return-matching|return-matching|absent'
   'party-code|party-code|'
   'receivables-companies|receivables-companies|'
+  'statement-send-status|statement-send-status|'
   'receivables-readiness|receivables-readiness|'
   'receivables-tax-codes-port|receivables-tax-codes-port|'
   'report-controls|report-controls|'

@@ -117,7 +117,8 @@ inventory::submit! {
             ("finance-receivables-026-price-includes-tax", include_str!("../migrations/026-price-includes-tax.sql")),
             ("finance-receivables-027-sales-billing", include_str!("../migrations/027-sales-billing.sql")),
             ("finance-receivables-028-discarded-sales-draft-links", include_str!("../migrations/028-discarded-sales-draft-links.sql")),
-            ("finance-receivables-029-default-tax", include_str!("../migrations/029-default-tax.sql"))],
+            ("finance-receivables-029-default-tax", include_str!("../migrations/029-default-tax.sql")),
+            ("finance-receivables-030-mail-failure-reason", include_str!("../migrations/030-mail-failure-reason.sql"))],
         services: &[Service { id: SERVICE, factory: |services| {
             let receivables = Arc::new(Receivables {
                 ledger: services.get(bilibi_finance_ledger::SERVICE)?,
@@ -306,16 +307,40 @@ impl Receivables {
         self.authorize_on(client, scope, company, capability)
             .await?;
         // Match Ledger::write's company lock. Account and desk proofs may
-        // hold KEY SHARE while their mutations wait for the company.
-        let sql = if nowait {
-            "SELECT status FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL FOR NO KEY UPDATE NOWAIT"
+        // hold KEY SHARE while their mutations wait for the company. Non-waiting
+        // previews use SKIP LOCKED so a competing writer returns Conflict
+        // without aborting the transaction (55P03).
+        let row = if nowait {
+            let Some(row) = client
+                .query_opt(
+                    "SELECT status FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL FOR NO KEY UPDATE SKIP LOCKED",
+                    &[&scope.tenant(), &company],
+                )
+                .await?
+            else {
+                let live = client
+                    .query_opt(
+                        "SELECT 1 FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL",
+                        &[&scope.tenant(), &company],
+                    )
+                    .await?
+                    .is_some();
+                return Err(if live {
+                    ReceivableError::Failed(Error::Conflict)
+                } else {
+                    ReceivableError::CompanyNotFound
+                });
+            };
+            row
         } else {
-            "SELECT status FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL FOR NO KEY UPDATE"
+            client
+                .query_opt(
+                    "SELECT status FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL FOR NO KEY UPDATE",
+                    &[&scope.tenant(), &company],
+                )
+                .await?
+                .ok_or(ReceivableError::CompanyNotFound)?
         };
-        let row = client
-            .query_opt(sql, &[&scope.tenant(), &company])
-            .await?
-            .ok_or(ReceivableError::CompanyNotFound)?;
         if row.get::<_, String>(0) == "archived" {
             return Err(ReceivableError::CompanyArchived);
         }

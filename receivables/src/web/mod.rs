@@ -555,6 +555,15 @@ impl Pages {
             Err(ContractError::Backend(Error::Conflict)) => {
                 Ok(Written::Refused(bilibi_ui::stale_record().into()))
             }
+            Err(ContractError::Backend(Error::Refused(message)))
+            | Err(ContractError::Backend(Error::UnrecoveredTransaction(message))) => {
+                Ok(Written::Refused(message))
+            }
+            Err(ContractError::Backend(ref error)) if error.is_retryable_lock_contention() => {
+                Ok(Written::Refused(
+                    "Another action is updating this company right now. Wait a moment and try again.".into(),
+                ))
+            }
             Err(ContractError::NotFound | ContractError::Backend(Error::NotFound)) => Ok(
                 Written::Refused("That record no longer exists. Reload the page.".into()),
             ),

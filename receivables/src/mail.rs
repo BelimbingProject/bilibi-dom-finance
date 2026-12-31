@@ -31,9 +31,27 @@ pub(super) const MAIL: store::Table = store::Table {
         "subject",
         "body",
         "status",
+        "failure_reason",
     ],
     timestamps: true,
 };
+const NOT_CONFIGURED_REASON: &str = "Email is not configured for this server.";
+const PREPARE_FAILED_REASON: &str = "The email could not be prepared. Check the message and size.";
+const INVALID_RECIPIENT_REASON: &str = "Recipient email address is not valid.";
+const UNKNOWN_OUTCOME_REASON: &str =
+    "Delivery could not be confirmed. Check with the recipient before sending again.";
+
+fn ending_reason(code: Option<&str>) -> &'static str {
+    match code {
+        Some("actor_refused") => "Email sending is not enabled for this workspace.",
+        Some("worker_args_refused") => "The email request could not be processed.",
+        _ => "The email could not be sent after several attempts.",
+    }
+}
+
+fn permanent_config_failure(error: &bilibi_mail::Error) -> bool {
+    matches!(error, bilibi_mail::Error::Config(detail) if detail.contains("MAIL_HOST"))
+}
 fn args(value: Value) -> bilibi_database::Result<Value> {
     if value.as_object().is_some_and(|v| v.len() == 2)
         && value["company_id"].as_i64().is_some_and(|v| v > 0)
@@ -65,10 +83,19 @@ impl Ending for MailEnded {
             let Some(id) = job.args["mail_id"].as_i64() else {
                 return Ok(());
             };
-            self.receivables
-                .join(tx.sql(), scope, company, MONITOR_CAPABILITY)
+            match self
+                .receivables
+                .join_waiting(tx.sql(), scope, company, MONITOR_CAPABILITY)
                 .await
-                .map_err(|_| Error::Forbidden)?;
+            {
+                Ok(()) => {}
+                Err(ReceivableError::Unauthorized) => return Err(Error::Forbidden),
+                Err(ReceivableError::CompanyNotFound | ReceivableError::CompanyArchived) => {
+                    return Ok(());
+                }
+                Err(ReceivableError::Failed(error)) => return Err(error),
+                Err(_) => return Err(Error::Internal),
+            }
             let Some(old) = store::find(tx.sql(), MAIL, scope.tenant(), company, Some(id)).await?
             else {
                 return Ok(());
@@ -76,11 +103,22 @@ impl Ending for MailEnded {
             if old["status"] != "queued" {
                 return Ok(());
             }
+            let reason = ending_reason(job.failure_code.as_deref());
+            bilibi_module_registry::server_log!(
+                Warning,
+                "receivables mail job ended before sending" =>
+                "warning: receivables mail job ended before sending: company_id={company} mail_id={id} job_id={job_id} code={code}",
+                company = company,
+                id = id,
+                job_id = job.job_id,
+                code = job.failure_code.as_deref().unwrap_or("unknown")
+            );
             let tenant = scope.tenant();
             tx.mutate(move |sql| {
                 Box::pin(async move {
                     let mut data = old.clone();
                     data["status"] = json!("failed");
+                    data["failure_reason"] = json!(reason);
                     let mut changes = Vec::new();
                     store::save(sql, MAIL, tenant, company, Some(old), data, &mut changes).await?;
                     Ok(((), changes))
@@ -205,7 +243,53 @@ impl Handler for SendInvoice {
         })
     }
 }
+struct OutcomeTransition<'a> {
+    action: &'a str,
+    expected_status: &'a str,
+    next_status: &'a str,
+    failure_reason: Option<&'a str>,
+}
+
 impl SendInvoice {
+    async fn record_outcome(
+        &self,
+        db: &mut Db,
+        execution: &Execution,
+        scope: &Scope,
+        company: i64,
+        id: i64,
+        transition: OutcomeTransition<'_>,
+    ) -> Result<bool> {
+        let client = db.get_mut().await.map_err(Error::from)?;
+        let mut tx = execution.begin(client, transition.action).await?;
+        self.receivables
+            .join_waiting(tx.sql(), scope, company, MANAGE_DOCUMENTS)
+            .await?;
+        let old = store::find(tx.sql(), MAIL, scope.tenant(), company, Some(id))
+            .await?
+            .ok_or(Error::NotFound)?;
+        if old["status"] != transition.expected_status {
+            tx.commit().await?;
+            return Ok(false);
+        }
+        let tenant = scope.tenant();
+        let next = transition.next_status.to_owned();
+        let reason = transition.failure_reason.map(str::to_owned);
+        tx.mutate(move |sql| {
+            Box::pin(async move {
+                let mut data = old.clone();
+                data["status"] = json!(next);
+                data["failure_reason"] = reason.map_or(Value::Null, Value::String);
+                let mut changes = Vec::new();
+                store::save(sql, MAIL, tenant, company, Some(old), data, &mut changes).await?;
+                Ok(((), changes))
+            })
+        })
+        .await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+
     async fn run(&self, db: &mut Db, execution: &Execution, args: Value) -> Result<()> {
         let scope = execution.scope().ok_or(ReceivableError::Unauthorized)?;
         if scope.principal() != Some(PRINCIPAL) {
@@ -222,7 +306,7 @@ impl SendInvoice {
             .begin(client, "finance.receivables.send_invoice_check")
             .await?;
         self.receivables
-            .join(tx.sql(), scope, company, MANAGE_DOCUMENTS)
+            .join_waiting(tx.sql(), scope, company, MANAGE_DOCUMENTS)
             .await?;
         let row = store::find(tx.sql(), MAIL, scope.tenant(), company, Some(id))
             .await?
@@ -232,6 +316,53 @@ impl SendInvoice {
             return Ok(());
         }
         tx.commit().await?;
+        let Ok(address) = bilibi_mail::Address::new(None, row["recipient"].as_str().unwrap_or(""))
+        else {
+            self.record_outcome(
+                db,
+                execution,
+                scope,
+                company,
+                id,
+                OutcomeTransition {
+                    action: "finance.receivables.invoice_failed",
+                    expected_status: "queued",
+                    next_status: "failed",
+                    failure_reason: Some(INVALID_RECIPIENT_REASON),
+                },
+            )
+            .await?;
+            return Ok(());
+        };
+        if let Err(error) = self.mailer.ready(db).await {
+            if permanent_config_failure(&error) {
+                bilibi_module_registry::server_log!(
+                    Warning,
+                    "receivables mail refused before send: mail not configured" =>
+                    "warning: receivables mail refused before send (not configured): company_id={company} mail_id={id} job_id={job_id} attempt={attempt}",
+                    company = company,
+                    id = id,
+                    job_id = execution.job_id,
+                    attempt = execution.attempt
+                );
+                self.record_outcome(
+                    db,
+                    execution,
+                    scope,
+                    company,
+                    id,
+                    OutcomeTransition {
+                        action: "finance.receivables.invoice_failed",
+                        expected_status: "queued",
+                        next_status: "failed",
+                        failure_reason: Some(NOT_CONFIGURED_REASON),
+                    },
+                )
+                .await?;
+                return Ok(());
+            }
+            return Err(Error::Internal.into());
+        }
         let pdf = if let Some(document_id) = row["document_id"].as_i64() {
             self.receivables
                 .print_document(db, scope, company, document_id)
@@ -241,9 +372,6 @@ impl SendInvoice {
                 .print_statement(db, scope, company, id, &row["statement"])
                 .await?
         };
-        let address =
-            bilibi_mail::Address::new(None, row["recipient"].as_str().ok_or(Error::Invalid)?)
-                .map_err(|_| Error::Invalid)?;
         let mut message = bilibi_mail::Message::text(
             address,
             row["subject"].as_str().ok_or(Error::Invalid)?,
@@ -254,68 +382,121 @@ impl SendInvoice {
             content_type: "application/pdf".into(),
             bytes: pdf.bytes,
         });
-        self.mailer.ready(db).await.map_err(|_| Error::Internal)?;
-        let rendered = self
-            .mailer
-            .render(db, &message)
-            .await
-            .map_err(|_| Error::Invalid)?;
+        let rendered = match self.mailer.render(db, &message).await {
+            Ok(rendered) => rendered,
+            Err(error @ bilibi_mail::Error::Invalid) => {
+                bilibi_module_registry::server_log!(
+                    Warning,
+                    "receivables mail refused before send: invalid message" =>
+                    "warning: receivables mail refused before send ({error}): company_id={company} mail_id={id} job_id={job_id} attempt={attempt}",
+                    error = error,
+                    company = company,
+                    id = id,
+                    job_id = execution.job_id,
+                    attempt = execution.attempt
+                );
+                self.record_outcome(
+                    db,
+                    execution,
+                    scope,
+                    company,
+                    id,
+                    OutcomeTransition {
+                        action: "finance.receivables.invoice_failed",
+                        expected_status: "queued",
+                        next_status: "failed",
+                        failure_reason: Some(PREPARE_FAILED_REASON),
+                    },
+                )
+                .await?;
+                return Ok(());
+            }
+            Err(ref error) if permanent_config_failure(error) => {
+                self.record_outcome(
+                    db,
+                    execution,
+                    scope,
+                    company,
+                    id,
+                    OutcomeTransition {
+                        action: "finance.receivables.invoice_failed",
+                        expected_status: "queued",
+                        next_status: "failed",
+                        failure_reason: Some(NOT_CONFIGURED_REASON),
+                    },
+                )
+                .await?;
+                return Ok(());
+            }
+            Err(_) => return Err(Error::Internal.into()),
+        };
         // Claim the external effect before SMTP: a crash after delivery must not
         // cause Queue to send the same message again. A stranded attempt is
         // shown as uncertain so a person can check before sending again.
-        let client = db.get_mut().await.map_err(Error::from)?;
-        let mut tx = execution
-            .begin(client, "finance.receivables.invoice_sending")
+        let claimed = self
+            .record_outcome(
+                db,
+                execution,
+                scope,
+                company,
+                id,
+                OutcomeTransition {
+                    action: "finance.receivables.invoice_sending",
+                    expected_status: "queued",
+                    next_status: "sending",
+                    failure_reason: None,
+                },
+            )
             .await?;
-        self.receivables
-            .join(tx.sql(), scope, company, MANAGE_DOCUMENTS)
-            .await?;
-        let old = store::find(tx.sql(), MAIL, scope.tenant(), company, Some(id))
-            .await?
-            .ok_or(Error::NotFound)?;
-        if old["status"] != "queued" {
-            tx.commit().await?;
+        if !claimed {
             return Ok(());
         }
-        let tenant = scope.tenant();
-        tx.mutate(move |sql| {
-            Box::pin(async move {
-                let mut data = old.clone();
-                data["status"] = json!("sending");
-                let mut changes = Vec::new();
-                store::save(sql, MAIL, tenant, company, Some(old), data, &mut changes).await?;
-                Ok(((), changes))
-            })
-        })
-        .await?;
-        tx.commit().await?;
-        let status = match self.mailer.deliver_rendered(db, rendered).await {
-            Ok(_) => "sent",
-            Err(bilibi_mail::Error::Invalid | bilibi_mail::Error::Config(_)) => "failed",
-            Err(_) => return Ok(()),
+        let (status, reason) = match self.mailer.deliver_rendered(db, rendered).await {
+            Ok(_) => ("sent", None),
+            Err(bilibi_mail::Error::Invalid) => ("failed", Some(PREPARE_FAILED_REASON)),
+            Err(bilibi_mail::Error::Config(_)) => ("failed", Some(NOT_CONFIGURED_REASON)),
+            Err(_) => {
+                bilibi_module_registry::server_log!(
+                    Warning,
+                    "receivables mail delivery outcome unknown" =>
+                    "warning: receivables mail delivery outcome unknown: company_id={company} mail_id={id} job_id={job_id} attempt={attempt}",
+                    company = company,
+                    id = id,
+                    job_id = execution.job_id,
+                    attempt = execution.attempt
+                );
+                let _ = self
+                    .record_outcome(
+                        db,
+                        execution,
+                        scope,
+                        company,
+                        id,
+                        OutcomeTransition {
+                            action: "finance.receivables.invoice_sending_unknown",
+                            expected_status: "sending",
+                            next_status: "sending",
+                            failure_reason: Some(UNKNOWN_OUTCOME_REASON),
+                        },
+                    )
+                    .await;
+                return Ok(());
+            }
         };
-        let client = db.get_mut().await.map_err(Error::from)?;
-        let mut tx = execution
-            .begin(client, "finance.receivables.invoice_sent")
-            .await?;
-        self.receivables
-            .join_waiting(tx.sql(), scope, company, MANAGE_DOCUMENTS)
-            .await?;
-        let old = store::find(tx.sql(), MAIL, scope.tenant(), company, Some(id))
-            .await?
-            .ok_or(Error::NotFound)?;
-        let tenant = scope.tenant();
-        tx.mutate(move |sql| {
-            Box::pin(async move {
-                let mut data = old.clone();
-                data["status"] = json!(status);
-                let mut changes = Vec::new();
-                store::save(sql, MAIL, tenant, company, Some(old), data, &mut changes).await?;
-                Ok(((), changes))
-            })
-        })
+        self.record_outcome(
+            db,
+            execution,
+            scope,
+            company,
+            id,
+            OutcomeTransition {
+                action: "finance.receivables.invoice_sent",
+                expected_status: "sending",
+                next_status: status,
+                failure_reason: reason,
+            },
+        )
         .await?;
-        tx.commit().await?;
         Ok(())
     }
 }
