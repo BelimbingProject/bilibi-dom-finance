@@ -78,8 +78,8 @@ impl Owing {
         }
     }
 
-    /// The Owed and Overdue cells of one customer: each amount opens the
-    /// invoices behind it, and nothing owed reads "—".
+    /// The Owed, Overdue and Deposits held cells of one customer: each amount
+    /// opens the invoices or deposits behind it, and none reads "—".
     pub(super) fn cells(&self, row: FlexRow, customer: i64) -> Result<FlexRow> {
         let (owed, overdue) = self.by_customer.get(&customer).copied().unwrap_or_default();
         let cell = |amount: Decimal, status: &str| -> Result<Html> {
