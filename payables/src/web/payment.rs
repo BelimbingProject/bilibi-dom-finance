@@ -697,7 +697,7 @@ impl Request {
         .map_err(|_| Error::Internal)
     }
 
-    /// Back, the local Reject and Reverse icons, then Approve and pay
+    /// Back, the local Reject and Reverse icons, then Approve and pay (or post)
     /// while the request waits.
     fn header_actions(&self, r: &PaymentRequest, subject: &str) -> Result<Html> {
         let here = format!("{PAYMENTS}/{}", r.id);
@@ -982,7 +982,7 @@ impl LiveState<Scope, Error> for Request {
 }
 
 /// What someone who prepared this payment reads where others read Approve and
-/// pay.
+/// pay (or post).
 const OWN_REQUEST: &str = "You requested this payment, so someone else must approve it.";
 const OWN_BILL: &str =
     "You recorded a bill in this payment, so someone else must approve the payment.";
