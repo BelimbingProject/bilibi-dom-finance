@@ -702,8 +702,10 @@ impl Request {
         if waiting && self.awaits_someone_else {
             primary = Some(render(WaitingNote)?);
         } else if self.can_decide && waiting {
+            // A payment already made is only recorded by approving it.
+            let verb = if r.already_paid { "post" } else { "pay" };
             let label = format!(
-                "Approve and pay {} {}",
+                "Approve and {verb} {} {}",
                 r.currency_code,
                 r.amount.display(self.pay_units.or(self.units))
             );
@@ -963,7 +965,7 @@ impl LiveState<Scope, Error> for Request {
 /// pay.
 const OWN_REQUEST: &str = "You requested this payment, so someone else must approve it.";
 const OWN_BILL: &str =
-    "You recorded or approved a bill in this payment, so someone else must approve it.";
+    "You recorded or approved a bill in this payment, so someone else must approve the payment.";
 
 fn own_part(r: &PaymentRequest, scope: &Scope) -> &'static str {
     let me = [Some(scope.user()), scope.impersonator().map(|p| p.user())];
