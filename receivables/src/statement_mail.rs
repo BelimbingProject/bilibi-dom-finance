@@ -19,6 +19,7 @@ use bilibi_templates::{
 };
 use bilibi_tenancy::{ProofFuture, Scope};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use tokio_postgres::Transaction;
 
 const KEY: &str = "finance.receivables.statement_cover";
@@ -55,7 +56,8 @@ struct DraftStatement;
 fn draft_input() -> Value {
     json!({"type":"object","required": ["customer_id","as_of"],"properties":{
         "company_id":{"type":"integer","minimum":1},"customer_id":{"type":"integer","minimum":1},
-        "as_of":{"type":"string","format":"date"},"language":{"type":"string","maxLength":80}
+        "as_of":{"type":"string","format":"date"},"language":{"type":"string","maxLength":80},
+        "retry_mail_id":{"type":"integer","minimum":1}
     }})
 }
 
@@ -66,6 +68,10 @@ impl ReadHandler for DraftStatement {
 
     fn requires_transaction(&self) -> bool {
         true
+    }
+
+    fn isolation(&self) -> tokio_postgres::IsolationLevel {
+        tokio_postgres::IsolationLevel::RepeatableRead
     }
 
     fn call<'a>(
@@ -102,6 +108,110 @@ fn statement_request(scope: &Scope, input: &Value) -> Result<(i64, i64, jiff::ci
     Ok((company, id("customer_id")?, date))
 }
 
+pub(super) async fn attach_latest(
+    client: &dyn OperationClient,
+    tenant: i64,
+    company: i64,
+    customer_ids: &[i64],
+    report: &mut Value,
+) -> Result<()> {
+    let latest = latest_by_customer(client, tenant, company, customer_ids).await?;
+    if let Some(customers) = report["customers"].as_array_mut() {
+        for customer in customers {
+            if let Some(last) = customer["customer_id"]
+                .as_i64()
+                .and_then(|id| latest.get(&id))
+            {
+                customer["statement_status"] = last["status"].clone();
+                customer["last_statement"] = last.clone();
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn latest_by_customer(
+    client: &dyn OperationClient,
+    tenant: i64,
+    company: i64,
+    customer_ids: &[i64],
+) -> Result<BTreeMap<i64, Value>> {
+    if customer_ids.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let rows = client
+        .query(
+            "SELECT DISTINCT ON (customer_id) \
+                 customer_id, id, status, recipient, statement->>'as_of', failure_reason, \
+                 inserted_at::text, updated_at::text \
+             FROM finance_receivables_mail \
+             WHERE tenant_id=$1 AND company_id=$2 AND customer_id=ANY($3) \
+             ORDER BY customer_id, id DESC",
+            &[&tenant, &company, &customer_ids],
+        )
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let customer_id: i64 = row.get(0);
+            let value = json!({
+                "mail_id": row.get::<_, i64>(1),
+                "status": row.get::<_, String>(2),
+                "recipient": row.get::<_, String>(3),
+                "as_of": row.get::<_, Option<String>>(4),
+                "failure_reason": row.get::<_, Option<String>>(5),
+                "queued_at": row.get::<_, String>(6),
+                "updated_at": row.get::<_, String>(7),
+            });
+            (customer_id, value)
+        })
+        .collect())
+}
+
+async fn latest_statement(
+    tx: &Transaction<'_>,
+    tenant: i64,
+    company: i64,
+    customer_id: i64,
+) -> Result<
+    Option<(
+        i64,
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        String,
+        String,
+    )>,
+> {
+    let row = tx
+        .query_opt(
+            "SELECT id, status, recipient, subject, body, statement->>'as_of', failure_reason, \
+                    inserted_at::text, updated_at::text \
+             FROM finance_receivables_mail \
+             WHERE tenant_id=$1 AND company_id=$2 AND customer_id=$3 \
+             ORDER BY id DESC LIMIT 1",
+            &[&tenant, &company, &customer_id],
+        )
+        .await
+        .map_err(Error::from)?;
+    Ok(row.map(|r| {
+        (
+            r.get(0),
+            r.get(1),
+            r.get(2),
+            r.get(3),
+            r.get(4),
+            r.get(5),
+            r.get(6),
+            r.get(7),
+            r.get(8),
+        )
+    }))
+}
+
 async fn draft(
     service: &Receivables,
     tx: &Transaction<'_>,
@@ -136,6 +246,36 @@ async fn draft(
     .await?
     .ok_or(ReceivableError::CustomerNotFound)?;
     let customer = service.customer(tx, scope, row).await?;
+    let latest = latest_statement(tx, scope.tenant(), company, customer_id).await?;
+    let latest_json = latest.as_ref().map(
+        |(id, status, recipient, _, _, as_of, reason, queued_at, updated_at)| {
+            json!({
+                "mail_id": id,
+                "status": status,
+                "recipient": recipient,
+                "as_of": as_of,
+                "failure_reason": reason,
+                "queued_at": queued_at,
+                "updated_at": updated_at,
+            })
+        },
+    );
+    if let Some(retry_id) = input["retry_mail_id"].as_i64() {
+        let Some((id, status, recipient, subject, body, _, reason, _, _)) = latest else {
+            return Err(Error::refused("Only a failed statement can be retried.").into());
+        };
+        if id != retry_id || status != "failed" {
+            return Err(Error::refused("Only a failed statement can be retried.").into());
+        }
+        return Ok(json!({
+            "name": customer.name,
+            "recipient": recipient,
+            "slots": {"subject": subject, "body": body},
+            "retry_mail_id": id,
+            "failure_reason": reason,
+            "last_statement": latest_json,
+        }));
+    }
     let company = OrganisationId::new(company).map_err(|_| ReceivableError::InvalidOption)?;
     let template = service.templates.get(KEY)?;
     let resolved = service
@@ -165,8 +305,11 @@ async fn draft(
         .render(&resolved.slots, &facts)
         .map_err(|problem| Error::refused(problem.to_string()))?;
     Ok(json!({
-        "name":customer.name,"recipient":customer.party.email.unwrap_or_default(),"slots":slots,
-        "template":{"language":resolved.language,"origin":resolved.origin}
+        "name": customer.name,
+        "recipient": customer.party.email.unwrap_or_default(),
+        "slots": slots,
+        "template": {"language": resolved.language, "origin": resolved.origin},
+        "last_statement": latest_json,
     }))
 }
 
@@ -187,7 +330,8 @@ struct SendStatement;
 fn input() -> Value {
     json!({"type":"object","required": ["customer_id","as_of","recipient","subject","body"],"properties":{
         "company_id":{"type":"integer","minimum":1},"customer_id":{"type":"integer","minimum":1},"as_of":{"type":"string","format":"date"},
-        "recipient":{"type":"string","maxLength":254},"subject":{"type":"string","maxLength":SUBJECT_LIMIT},"body":{"type":"string","maxLength":BODY_LIMIT}}})
+        "recipient":{"type":"string","maxLength":254},"subject":{"type":"string","maxLength":SUBJECT_LIMIT},"body":{"type":"string","maxLength":BODY_LIMIT},
+        "confirm_resend_unknown":{"type":"boolean"}}})
 }
 fn output() -> Value {
     json!({"type":"object"})
@@ -203,9 +347,16 @@ async fn review(
     tx: &Transaction<'_>,
     scope: &Scope,
     input: &Value,
+    wait: bool,
 ) -> Result<Value> {
     let (company, customer, as_of) = statement_request(scope, input)?;
-    service.join(tx, scope, company, MANAGE_DOCUMENTS).await?;
+    if wait {
+        service
+            .join_waiting(tx, scope, company, MANAGE_DOCUMENTS)
+            .await?;
+    } else {
+        service.join(tx, scope, company, MANAGE_DOCUMENTS).await?;
+    }
     let recipient = input["recipient"].as_str().unwrap_or("").trim();
     bilibi_mail::Address::new(None, recipient)
         .map_err(|_| invalid("recipient", "Enter a valid email address."))?;
@@ -226,6 +377,27 @@ async fn review(
         return Err(invalid(
             "body",
             "Enter a message of up to 16,000 characters.",
+        ));
+    }
+    let latest = latest_statement(tx, scope.tenant(), company, customer).await?;
+    let previous = latest
+        .as_ref()
+        .map(|(id, status, recipient, _, _, _, _, _, updated_at)| {
+            json!({
+                "mail_id": id,
+                "status": status,
+                "recipient": recipient,
+                "updated_at": updated_at,
+            })
+        });
+    if latest
+        .as_ref()
+        .is_some_and(|(_, status, ..)| status == "sending")
+        && input["confirm_resend_unknown"].as_bool() != Some(true)
+    {
+        return Err(invalid(
+            "confirm_resend_unknown",
+            "The previous statement outcome is unknown and may have arrived. Confirm before sending another.",
         ));
     }
     let report = service
@@ -250,6 +422,7 @@ async fn review(
     let after = owed_after_deposits(party, &deposits);
     Ok(
         json!({"company_id":company,"customer_id":customer,"recipient":recipient,"subject":subject,"body":body,
+        "previous_statement":previous,
         "statement":{"as_of":report.as_of,"currency":report.currency_code,"minor_units":report.minor_units.get(),"customer":party,"deposits_held":held,"owed_after_deposits":after},
         "through_entry_number":report.through_entry_number,"through_opening_batch_id":report.through_opening_batch_id,"through_settlement_number":report.through_settlement_number}),
     )
@@ -293,7 +466,23 @@ impl WriteHandler for SendStatement {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let tx = client.transaction().ok_or(Error::Internal)?;
-            let facts = review(agent_operations::owner()?, tx, scope, input)
+            let facts = review(agent_operations::owner()?, tx, scope, input, false)
+                .await
+                .map_err(|e| agent_operations::failure(e, "lines"))?;
+            agent_operations::fence(client, &facts, false).await?;
+            Ok(facts.into())
+        })
+    }
+    fn preview_for_commit<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+        _prepared: Option<&'a Value>,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let tx = client.transaction().ok_or(Error::Internal)?;
+            let facts = review(agent_operations::owner()?, tx, scope, input, true)
                 .await
                 .map_err(|e| agent_operations::failure(e, "lines"))?;
             agent_operations::fence(client, &facts, false).await?;
@@ -308,7 +497,7 @@ impl WriteHandler for SendStatement {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let service = agent_operations::owner()?;
-            let facts = review(service, tx.sql(), scope, input)
+            let facts = review(service, tx.sql(), scope, input, true)
                 .await
                 .map_err(|e| agent_operations::failure(e, "lines"))?;
             agent_operations::fence(tx.sql(), &facts, true).await?;

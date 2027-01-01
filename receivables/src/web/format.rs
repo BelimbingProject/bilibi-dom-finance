@@ -127,11 +127,26 @@ pub(super) fn timestamp(at: &str) -> Result<jiff::Timestamp> {
 }
 
 pub(super) fn time(display: &DisplayContext, id: &str, at: &str) -> Result<Html> {
+    time_with_precision(display, id, at, Precision::Second, "second")
+}
+
+pub(super) fn time_minute(display: &DisplayContext, id: &str, at: &str) -> Result<Html> {
+    time_with_precision(display, id, at, Precision::Minute, "minute")
+}
+
+fn time_with_precision(
+    display: &DisplayContext,
+    id: &str,
+    at: &str,
+    precision: Precision,
+    precision_attr: &'static str,
+) -> Result<Html> {
     let at = timestamp(at)?;
-    let r = display.render(at, Format::DateTime, Precision::Second);
+    let r = display.render(at, Format::DateTime, precision);
     render(Time {
         element_id: id,
         iso: r.iso,
+        precision: precision_attr,
         text: r.text,
         company: r.company,
         utc: r.utc,
@@ -141,12 +156,13 @@ pub(super) fn time(display: &DisplayContext, id: &str, at: &str) -> Result<Html>
 
 #[derive(askama::Template)]
 #[template(
-    source = r#"<time id="{{ element_id }}" datetime="{{ iso }}" data-format="datetime" data-precision="second" data-mode="{{ mode }}" data-text-company="{{ company }}" data-text-utc="{{ utc }}" data-follow-shell="true" data-hook="DateTime" class="tabular-nums">{{ text }}</time>"#,
+    source = r#"<time id="{{ element_id }}" datetime="{{ iso }}" data-format="datetime" data-precision="{{ precision }}" data-mode="{{ mode }}" data-text-company="{{ company }}" data-text-utc="{{ utc }}" data-follow-shell="true" data-hook="DateTime" class="tabular-nums">{{ text }}</time>"#,
     ext = "html"
 )]
 struct Time<'a> {
     element_id: &'a str,
     iso: String,
+    precision: &'static str,
     text: String,
     company: String,
     utc: String,

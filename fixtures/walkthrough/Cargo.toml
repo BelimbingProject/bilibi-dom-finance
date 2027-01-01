@@ -187,3 +187,8 @@ path = "src/bin/reconciliation-statement-import.rs"
 [[bin]]
 name = "exchange-rate-feed"
 path = "src/bin/exchange-rate-feed.rs"
+
+# Customer statement send status, concurrent posting + sending, retry and unknown outcome proof.
+[[bin]]
+name = "statement-send-status"
+path = "src/bin/statement-send-status.rs"
