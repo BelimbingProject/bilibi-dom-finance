@@ -71,6 +71,50 @@ async fn create_customer_with_invoice(
     Ok(customer_id)
 }
 
+async fn run_mail_job(
+    services: &bilibi_module_registry::Services,
+    pool: &bilibi_database_pool::Pool,
+    db: &bilibi_database::Db,
+    mail_id: i64,
+) -> Outcome<String> {
+    let executor = queue::Executor::from_services(
+        services,
+        pool,
+        queue::Config {
+            concurrency: 1,
+            poll_interval: Duration::from_millis(50),
+            ..queue::Config::default()
+        },
+    )?;
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let worker = tokio::spawn(executor.run(stopped));
+    let mail_id_text = mail_id.to_string();
+    let waited = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let state: String = db
+                .get()
+                .await?
+                .query_one(
+                    "SELECT state FROM base_queue_jobs WHERE args->>'mail_id'=$1::text",
+                    &[&mail_id_text],
+                )
+                .await?
+                .get(0);
+            if !matches!(
+                state.as_str(),
+                "available" | "scheduled" | "executing" | "retryable"
+            ) {
+                return Ok::<_, Box<dyn std::error::Error>>(state);
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    let _ = stop.send(true);
+    worker.await??;
+    waited?
+}
+
 #[tokio::main]
 async fn main() -> Outcome<()> {
     let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
@@ -291,40 +335,9 @@ async fn main() -> Outcome<()> {
     });
     locked2_rx.await?;
 
-    let executor = queue::Executor::from_services(
-        &app.services,
-        &pool,
-        queue::Config {
-            concurrency: 1,
-            poll_interval: Duration::from_millis(50),
-            ..queue::Config::default()
-        },
-    )?;
-    let (stop, stopped) = tokio::sync::watch::channel(false);
-    let worker = tokio::spawn(executor.run(stopped));
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let status: String = db
-                .get()
-                .await
-                .unwrap()
-                .query_one(
-                    "SELECT status FROM finance_receivables_mail WHERE id=$1",
-                    &[&failed_mail_id],
-                )
-                .await
-                .unwrap()
-                .get(0);
-            if status != "queued" {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await?;
-    let _ = stop.send(true);
-    worker.await??;
+    let failed_job_state = run_mail_job(&app.services, &pool, db, failed_mail_id).await?;
     poster2.await?;
+    assert_eq!(failed_job_state, "completed");
 
     let mail_row = db
         .get()
@@ -404,39 +417,8 @@ async fn main() -> Outcome<()> {
         )
         .await?;
     db.release();
-    let executor2 = queue::Executor::from_services(
-        &app.services,
-        &pool,
-        queue::Config {
-            concurrency: 1,
-            poll_interval: Duration::from_millis(50),
-            ..queue::Config::default()
-        },
-    )?;
-    let (stop2, stopped2) = tokio::sync::watch::channel(false);
-    let worker2 = tokio::spawn(executor2.run(stopped2));
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let state: String = db
-                .get()
-                .await
-                .unwrap()
-                .query_one(
-                    "SELECT state FROM base_queue_jobs WHERE args->>'mail_id'=$1::text",
-                    &[&unknown_mail_id.to_string()],
-                )
-                .await
-                .unwrap()
-                .get(0);
-            if state == "completed" {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await?;
-    let _ = stop2.send(true);
-    worker2.await??;
+    let unknown_job_state = run_mail_job(&app.services, &pool, db, unknown_mail_id).await?;
+    assert_eq!(unknown_job_state, "completed");
     let unknown_row = db
         .get()
         .await?
