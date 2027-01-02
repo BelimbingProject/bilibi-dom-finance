@@ -103,7 +103,7 @@ pub(crate) fn parse_rate_type(raw: Option<&Value>, field: &str) -> Result<Option
 }
 
 /// Validates that `id` is a postable active income or expense account in `chart`.
-pub(crate) fn validate_fx_account(chart: &[Account], id: i64, field: &str) -> Result<()> {
+pub(crate) fn validate_profit_loss_account(chart: &[Account], id: i64, field: &str) -> Result<()> {
     let Some(account) = chart.iter().find(|a| a.id == id) else {
         return Err(invalid(field, "is not a ledger account of this company"));
     };
@@ -155,7 +155,7 @@ pub(crate) fn resolve_fx_posting_account(
     let account_id = setup[field]
         .as_i64()
         .ok_or_else(|| invalid(field, missing_msg))?;
-    validate_fx_account(chart, account_id, field)?;
+    validate_profit_loss_account(chart, account_id, field)?;
     let money =
         Money::new(abs_amount, book_units).map_err(|e| invalid("exchange_rate", e.to_string()))?;
     Ok(Some((account_id, money, is_gain)))

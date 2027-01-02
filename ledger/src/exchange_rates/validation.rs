@@ -4,6 +4,7 @@ use super::{
     NewExchangeRateType, SupersedeExchangeRate,
 };
 use crate::rates::{check_rate, read_rate, RateError};
+use crate::support::clean_opt;
 use crate::{currency, FieldError, LedgerError, Result};
 use bilibi_agent_api::OperationClient;
 use bilibi_tenancy::Scope;
@@ -57,22 +58,6 @@ pub(crate) fn parse_rate_text(text: &str) -> std::result::Result<Decimal, FieldE
 
 pub(crate) fn validate_rate_value(rate: Decimal) -> std::result::Result<Decimal, FieldError> {
     check_rate(rate).map_err(rate_field)
-}
-
-fn clean_opt(
-    value: Option<&str>,
-    field: &'static str,
-    max: usize,
-    errors: &mut Vec<FieldError>,
-) -> Option<String> {
-    let trimmed = value.map(str::trim).filter(|s| !s.is_empty())?;
-    if trimmed.chars().count() > max {
-        errors.push(FieldError::new(
-            field,
-            format!("should be at most {max} character(s)"),
-        ));
-    }
-    Some(trimmed.to_owned())
 }
 
 fn valid_type_code(raw: &str) -> std::result::Result<String, FieldError> {

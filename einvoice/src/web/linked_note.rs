@@ -5,7 +5,7 @@
 //! For a self-billed e-invoice linked to Payables, it opens the bill's debit
 //! note dialog. For a standalone e-invoice without a source module, it opens a
 //! modal backed by `finance.einvoice.note.issue` and `finance.einvoice.document.submit`.
-use super::{company, new_document, render, type_label, Pages, ADDRESS, PAGES};
+use super::{company, line_field, new_document, render, type_label, Pages, ADDRESS, PAGES};
 use crate::{Authority, DocumentView, Einvoice};
 use bilibi_agent_api::{page::Call, Error as ContractError};
 use bilibi_currency::Places;
@@ -137,11 +137,6 @@ fn suggested_number(doc_type: &str, original_code: &str) -> String {
 /// stays as typed, so it is refused instead of reading `1,25` as 125.
 fn clean_decimal(raw: &str) -> String {
     bilibi_locale::ungrouped(raw).unwrap_or_else(|| raw.trim().to_owned())
-}
-
-fn line_field(path: &str) -> Option<(usize, &str)> {
-    let (n, field) = path.strip_prefix("lines.")?.split_once('.')?;
-    Some((n.parse().ok()?, field))
 }
 
 impl LinkedNoteModal {

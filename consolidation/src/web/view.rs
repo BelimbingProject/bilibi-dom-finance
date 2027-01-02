@@ -1,8 +1,7 @@
 //! The Consolidation page's markup: one card per group, its members as
 //! read-first facts, and the create, add and remove dialogs.
-use super::{alert_html, render, Dialog, Screen};
+use super::{alert_html, dialog_actions, render, Dialog, Screen};
 use crate::MemberMethod;
-use askama::Template;
 use bilibi_database::Error;
 use bilibi_ui::{
     ActionLink, BuiltinColumn, Button, ButtonVariant, Card, Choice, Combobox, ConfirmDialog,
@@ -333,7 +332,7 @@ impl Screen {
             change: false,
             class: "mt-4",
             body,
-            actions: self.dialog_actions("consolidation-new-group-cancel", "Create group")?,
+            actions: dialog_actions("consolidation-new-group-cancel", "Create group")?,
         };
         render(Modal {
             id: "consolidation-new-group-modal",
@@ -420,7 +419,7 @@ impl Screen {
             change: false,
             class: "mt-4",
             body,
-            actions: self.dialog_actions("consolidation-member-cancel", "Add member")?,
+            actions: dialog_actions("consolidation-member-cancel", "Add member")?,
         };
         render(Modal {
             id: "consolidation-member-modal",
@@ -430,31 +429,4 @@ impl Screen {
             ..Modal::default()
         })
     }
-
-    fn dialog_actions(&self, cancel_id: &str, primary: &str) -> Result<Html, Error> {
-        let mut buttons = render(Button {
-            id: cancel_id,
-            button_type: "button",
-            event: "cancel_dialog",
-            body: Html::text("Cancel"),
-            ..Button::default()
-        })?;
-        buttons.push(&render(Button {
-            id: &format!("{cancel_id}-submit"),
-            button_type: "submit",
-            variant: ButtonVariant::Primary,
-            body: Html::text(primary),
-            ..Button::default()
-        })?);
-        render(Actions { buttons })
-    }
-}
-
-#[derive(Template)]
-#[template(
-    source = r#"<div class="flex w-full flex-wrap justify-end gap-2">{{ buttons|safe }}</div>"#,
-    ext = "html"
-)]
-struct Actions {
-    buttons: Html,
 }

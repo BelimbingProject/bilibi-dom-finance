@@ -1,5 +1,5 @@
 //! Modals, currency choices and view DTOs for `/finance/ledger/exchange-rates`.
-use super::super::{dialog_actions, error_text, render, Refusal};
+use super::super::{dialog_actions, dialog_alert, field_errors, render, Refusal};
 use crate::{dates, People};
 use bilibi_database::{Error, Result};
 use bilibi_datetime::DisplayContext;
@@ -103,30 +103,6 @@ pub(super) struct HistoryDialog {
 )]
 struct PairRow {
     fields: Html,
-}
-
-fn dialog_alert(id: &str, refusal: &Refusal, placed: &[&str], notice: &str) -> Result<Html> {
-    let mut messages = refusal.alert(placed);
-    if !notice.is_empty() {
-        messages.push(notice.to_owned());
-    }
-    if messages.is_empty() {
-        return Ok(Html::EMPTY);
-    }
-    render(Alert {
-        id,
-        kind: StatusKind::Error,
-        class: "mb-3",
-        body: Html::text(&messages.join(" ")),
-    })
-}
-
-fn field_errors(refusal: &Refusal, field: &str) -> Vec<String> {
-    refusal
-        .field(field)
-        .iter()
-        .map(|m| error_text(field, m))
-        .collect()
 }
 
 pub(super) fn currency_control(

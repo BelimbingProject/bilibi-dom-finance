@@ -147,14 +147,10 @@ impl Receivables {
                 if old.as_ref().and_then(|o| o[field].as_i64()) != Some(account_id) {
                     if field.starts_with("counter_") {
                         v::account(&mut data, field, &chart, AccountType::Asset)?;
-                    } else if field == "cash_discount_account_id" {
-                        crate::cash_discounts::validate_discount_account(
-                            &chart, account_id, field,
-                        )?;
                     } else if field == "customer_deposit_account_id" {
                         v::account(&mut data, field, &chart, AccountType::Liability)?;
                     } else {
-                        crate::fx::validate_fx_account(&chart, account_id, field)?;
+                        crate::fx::validate_profit_loss_account(&chart, account_id, field)?;
                     }
                 }
             }

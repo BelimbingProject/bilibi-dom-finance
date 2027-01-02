@@ -2,6 +2,7 @@
 //! layout over the existing profit and loss or balance sheet sections. The
 //! period filter's end date is the anchor: its fiscal year is BASE and its
 //! month is the elapsed month.
+use super::activity::page_error;
 use super::figures::{self, render};
 use super::{company, PATH};
 use crate::{patterns, ColumnSpec, ComparativeKind, ComparativeLayout, ComparativeRequest};
@@ -231,15 +232,6 @@ impl View {
             "report": self.report.as_str(),
             "columns": self.columns.columns,
         })
-    }
-}
-
-fn page_error(error: crate::ReportsError) -> Error {
-    match error {
-        crate::ReportsError::Failed(error) => error,
-        crate::ReportsError::Unauthorized => Error::Forbidden,
-        crate::ReportsError::CompanyNotFound => Error::NotFound,
-        _ => Error::Internal,
     }
 }
 

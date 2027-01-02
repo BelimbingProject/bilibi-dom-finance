@@ -23,13 +23,6 @@ pub struct Export {
     pub content: String,
 }
 
-fn tax_name(tax_type: TaxType) -> &'static str {
-    match tax_type {
-        TaxType::SalesTax => "Sales tax",
-        TaxType::ServiceTax => "Service tax",
-    }
-}
-
 pub(crate) fn render(report: &ReturnReport, company: &str, format: ExportFormat) -> Result<Export> {
     let figures = report.figures.as_ref().ok_or(SstError::ReturnDiscarded)?;
     let r = &report.tax_return;

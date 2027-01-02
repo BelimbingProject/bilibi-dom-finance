@@ -1,10 +1,10 @@
 //! Modals, drafts, view DTOs, and formatting helpers for `/finance/ledger/dimensions`.
-use super::super::{dialog_actions, error_text, render, Refusal};
+use super::super::{dialog_actions, dialog_alert, field_errors, render, Refusal};
 use crate::AccountType;
 use bilibi_database::{Error, Result};
 use bilibi_ui::{
-    Alert, Badge, BadgeKind, Button, ButtonVariant, Choice, ConfirmDialog, Field, Form, Html,
-    InputKind, Modal, StatusKind,
+    Badge, BadgeKind, Button, ButtonVariant, Choice, ConfirmDialog, Field, Form, Html, InputKind,
+    Modal,
 };
 use serde::Deserialize;
 
@@ -162,30 +162,6 @@ impl RuleDraft {
 )]
 struct PairRow {
     fields: Html,
-}
-
-fn dialog_alert(id: &str, refusal: &Refusal, placed: &[&str], notice: &str) -> Result<Html> {
-    let mut messages = refusal.alert(placed);
-    if !notice.is_empty() {
-        messages.push(notice.to_owned());
-    }
-    if messages.is_empty() {
-        return Ok(Html::EMPTY);
-    }
-    render(Alert {
-        id,
-        kind: StatusKind::Error,
-        class: "mb-3",
-        body: Html::text(&messages.join(" ")),
-    })
-}
-
-fn field_errors(refusal: &Refusal, field: &str) -> Vec<String> {
-    refusal
-        .field(field)
-        .iter()
-        .map(|m| error_text(field, m))
-        .collect()
 }
 
 fn modal_actions(

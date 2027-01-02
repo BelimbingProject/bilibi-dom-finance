@@ -1,9 +1,10 @@
 //! Shared askama templates and small HTML/param helpers for ledger pages.
+use super::contracts::{error_text, Refusal};
 use super::view;
 use askama::Template;
 use bilibi_database::{Error, Result};
 use bilibi_datetime::{DisplayContext, Format, Precision};
-use bilibi_ui::Html;
+use bilibi_ui::{Alert, Html, StatusKind};
 use jiff::Timestamp;
 use serde_json::Value;
 
@@ -24,6 +25,37 @@ struct DialogActions {
 
 pub(crate) fn render(template: impl Template) -> Result<Html> {
     Html::render(&template).map_err(|_| Error::Internal)
+}
+
+/// The alert at the top of a dialog: its field errors, then its notice.
+pub(crate) fn dialog_alert(
+    id: &str,
+    refusal: &Refusal,
+    placed: &[&str],
+    notice: &str,
+) -> Result<Html> {
+    let mut messages = refusal.alert(placed);
+    if !notice.is_empty() {
+        messages.push(notice.to_owned());
+    }
+    if messages.is_empty() {
+        return Ok(Html::EMPTY);
+    }
+    render(Alert {
+        id,
+        kind: StatusKind::Error,
+        class: "mb-3",
+        body: Html::text(&messages.join(" ")),
+    })
+}
+
+/// The words of a refusal's errors on one field.
+pub(crate) fn field_errors(refusal: &Refusal, field: &str) -> Vec<String> {
+    refusal
+        .field(field)
+        .iter()
+        .map(|m| error_text(field, m))
+        .collect()
 }
 
 /// A timestamp from a contract answer, in the person's own display mode.

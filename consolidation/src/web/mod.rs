@@ -15,7 +15,8 @@ use bilibi_ui::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, Page, PageBody, PageFuture,
         PageRequest,
     },
-    CommitStates, CommitStatus, FlashGroup, FlashMap, Html, PageVariant, StatusKind,
+    Button, ButtonVariant, CommitStates, CommitStatus, FlashGroup, FlashMap, Html, PageVariant,
+    StatusKind,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -187,6 +188,34 @@ fn field_name(key: &str) -> &'static str {
 
 fn render(template: impl askama::Template) -> Result<Html, Error> {
     Html::render(&template).map_err(|_| Error::Internal)
+}
+
+/// Cancel then the one primary verb at the end of a dialog's action row.
+fn dialog_actions(cancel_id: &str, primary: &str) -> Result<Html, Error> {
+    let mut buttons = render(Button {
+        id: cancel_id,
+        button_type: "button",
+        event: "cancel_dialog",
+        body: Html::text("Cancel"),
+        ..Button::default()
+    })?;
+    buttons.push(&render(Button {
+        id: &format!("{cancel_id}-submit"),
+        button_type: "submit",
+        variant: ButtonVariant::Primary,
+        body: Html::text(primary),
+        ..Button::default()
+    })?);
+    render(DialogActions { buttons })
+}
+
+#[derive(askama::Template)]
+#[template(
+    source = r#"<div class="flex w-full flex-wrap justify-end gap-2">{{ buttons|safe }}</div>"#,
+    ext = "html"
+)]
+struct DialogActions {
+    buttons: Html,
 }
 
 fn posted_text(payload: &Value, form: &str, key: &str) -> Option<String> {

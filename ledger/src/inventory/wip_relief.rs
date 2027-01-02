@@ -7,6 +7,7 @@
 //! preserving signed deltas for deliveries, sales returns, ended orders, and
 //! later cost adjustments without coupling to Factory crates or tables.
 use super::{valid_period_str, InventoryAccountRole, InventoryCounterpartRole};
+use crate::support::{parse_date, parse_ts};
 use crate::{LedgerError, Result, MODULE};
 use bilibi_authz::SystemScope;
 use bilibi_database::{Change, Error, Result as DbResult};
@@ -438,16 +439,6 @@ fn rows_agree(ex: &Row, incoming: &NormalizedWipRelief) -> bool {
         && ex.get::<_, Option<String>>("cost_center") == incoming.cost_center
         && ex.get::<_, Value>("source_reference") == incoming.source_reference
         && ex.get::<_, Value>("analytical_dimensions") == incoming.analytical_dimensions
-}
-
-fn parse_ts(raw: String) -> Result<Timestamp> {
-    raw.parse()
-        .map_err(|_| LedgerError::Failed(Error::Internal))
-}
-
-fn parse_date(raw: String) -> Result<Date> {
-    raw.parse()
-        .map_err(|_| LedgerError::Failed(Error::Internal))
 }
 
 pub(super) fn wip_event_from_row(row: &Row) -> Result<WipReliefEventRecord> {

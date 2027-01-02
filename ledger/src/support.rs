@@ -1,4 +1,5 @@
-//! Crate-internal authorization, audit change, and control view helpers for `Ledger`.
+//! Crate-internal authorization, audit change, control view and validation
+//! helpers for `Ledger`.
 use crate::{
     bookkeeping, duties, entries, periods, ControlledBookkeeping, DutySeparation, FieldError,
     FiscalYear, LedgerError, Result,
@@ -6,6 +7,7 @@ use crate::{
 use bilibi_agent_api::OperationClient;
 use bilibi_database::{Change, Error};
 use bilibi_tenancy::Scope;
+use jiff::{civil::Date, Timestamp};
 use tokio_postgres::GenericClient;
 
 pub(crate) async fn separation_view(
@@ -36,6 +38,35 @@ pub(crate) async fn authorize(
 
 pub(crate) fn invalid(field: &'static str, message: impl Into<String>) -> LedgerError {
     LedgerError::Invalid(vec![FieldError::new(field, message)])
+}
+
+/// A stored timestamp read back from a contract or database text column.
+pub(crate) fn parse_ts(raw: String) -> Result<Timestamp> {
+    raw.parse()
+        .map_err(|_| LedgerError::Failed(Error::Internal))
+}
+
+/// A stored date read back from a contract or database text column.
+pub(crate) fn parse_date(raw: String) -> Result<Date> {
+    raw.parse()
+        .map_err(|_| LedgerError::Failed(Error::Internal))
+}
+
+/// A trimmed optional text value, refusing one over `max` characters.
+pub(crate) fn clean_opt(
+    value: Option<&str>,
+    field: &'static str,
+    max: usize,
+    errors: &mut Vec<FieldError>,
+) -> Option<String> {
+    let trimmed = value.map(str::trim).filter(|s| !s.is_empty())?;
+    if trimmed.chars().count() > max {
+        errors.push(FieldError::new(
+            field,
+            format!("should be at most {max} character(s)"),
+        ));
+    }
+    Some(trimmed.to_owned())
 }
 
 pub(crate) fn refusal(error: Error) -> LedgerError {

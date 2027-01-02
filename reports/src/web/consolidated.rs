@@ -6,6 +6,7 @@
 //! The group is read through Consolidation's own operation contract and the
 //! figures through `Reports::consolidated`, so the page holds no company list
 //! of its own and no figure is added here.
+use super::activity::page_error;
 use super::figures::{self, render};
 use super::PATH;
 use crate::{
@@ -43,15 +44,6 @@ pub(super) struct View {
     pub token: String,
     /// The column a member view was drilled from, named by its chip.
     pub focus: Option<String>,
-}
-
-fn page_error(error: crate::ReportsError) -> Error {
-    match error {
-        crate::ReportsError::Failed(error) => error,
-        crate::ReportsError::Unauthorized => Error::Forbidden,
-        crate::ReportsError::CompanyNotFound => Error::NotFound,
-        _ => Error::Internal,
-    }
 }
 
 fn groups(value: &Value) -> Vec<GroupChoice> {
