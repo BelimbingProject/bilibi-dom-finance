@@ -696,11 +696,11 @@ pub(crate) async fn validation_url(
     record: &str,
 ) -> Result<Option<String>, bilibi_database::Error> {
     for reader in DOCUMENTS.get().into_iter().flatten() {
-        if let Some(qr) = reader
+        if let Some(url) = reader
             .validation_url(client, settings, scope, company_id, module, record)
             .await?
         {
-            return Ok(Some(qr));
+            return Ok(Some(url));
         }
     }
     Ok(None)

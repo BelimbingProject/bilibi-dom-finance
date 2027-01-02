@@ -4,6 +4,7 @@ use super::{
     DimensionRuleTarget, DimensionValue, DimensionValueChange, NewDimension, NewDimensionRule,
     NewDimensionValue,
 };
+use crate::support::clean_opt;
 use crate::{AccountType, FieldError, Result};
 use bilibi_agent_api::OperationClient;
 
@@ -58,22 +59,6 @@ pub(crate) struct ValidDimensionRuleChange {
     pub account_code_to: Option<String>,
     pub requirement: DimensionRequirement,
     pub priority: i32,
-}
-
-fn clean_opt(
-    value: Option<&str>,
-    field: &'static str,
-    max: usize,
-    errors: &mut Vec<FieldError>,
-) -> Option<String> {
-    let trimmed = value.map(str::trim).filter(|s| !s.is_empty())?;
-    if trimmed.chars().count() > max {
-        errors.push(FieldError::new(
-            field,
-            format!("should be at most {max} character(s)"),
-        ));
-    }
-    Some(trimmed.to_owned())
 }
 
 fn clean_name(raw: &str, max: usize, errors: &mut Vec<FieldError>) -> String {

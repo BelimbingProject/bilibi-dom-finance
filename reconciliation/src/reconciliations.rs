@@ -1,5 +1,5 @@
 //! A bank account's reconciliations (Bilimbi `Reconciliation.Reconciliations`,
-//! `ReconciliationRecord`, `ReconciliationEvent` and `ReconciliationItem`):
+//! `BankReconciliation`, `ReconciliationEvent` and `ReconciliationItem`):
 //! the figures as of a statement end date, and the events that open,
 //! finalise and abandon them. The facade authorizes every call and holds the
 //! company lock for writes; the ledger is read only through its facade, on

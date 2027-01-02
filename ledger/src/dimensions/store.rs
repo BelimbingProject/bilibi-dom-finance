@@ -5,18 +5,13 @@ use super::{
     ValidDimension, ValidDimensionChange, ValidDimensionRule, ValidDimensionRuleChange,
     ValidDimensionValue, ValidDimensionValueChange,
 };
+use crate::support::parse_ts;
 use crate::{AccountType, LedgerError, Result};
 use bilibi_agent_api::OperationClient;
 use bilibi_database::Error;
-use jiff::Timestamp;
 use tokio_postgres::{GenericClient, Row};
 
 const ISO_TS: &str = "YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"";
-
-fn parse_ts(text: String) -> Result<Timestamp> {
-    text.parse()
-        .map_err(|_| LedgerError::Failed(Error::Internal))
-}
 
 fn parse_account_type(text: &str) -> Result<AccountType> {
     AccountType::parse(text).ok_or(LedgerError::Failed(Error::Internal))

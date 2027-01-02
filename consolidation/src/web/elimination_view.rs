@@ -5,7 +5,7 @@
 use super::eliminations::{
     entry_label, id_of, side_label, status_label, text, EliminationDialog, Screen,
 };
-use super::{alert_html, render};
+use super::{alert_html, dialog_actions, render};
 use askama::Template;
 use bilibi_database::Error;
 use bilibi_ui::{
@@ -413,7 +413,7 @@ impl Screen {
             change: false,
             class: "mt-4",
             body,
-            actions: self.dialog_actions("elimination-reject-cancel", "Discard entry")?,
+            actions: dialog_actions("elimination-reject-cancel", "Discard entry")?,
         };
         render(Modal {
             id: "elimination-reject-modal",
@@ -474,7 +474,7 @@ impl Screen {
             change: false,
             class: "mt-4",
             body,
-            actions: self.dialog_actions("elimination-book-cancel", "Open book")?,
+            actions: dialog_actions("elimination-book-cancel", "Open book")?,
         };
         render(Modal {
             id: "elimination-book-modal",
@@ -562,7 +562,7 @@ impl Screen {
             change: true,
             class: "mt-4",
             body,
-            actions: self.dialog_actions("elimination-template-cancel", "Save template")?,
+            actions: dialog_actions("elimination-template-cancel", "Save template")?,
         };
         render(Modal {
             id: "elimination-template-modal",
@@ -661,7 +661,7 @@ impl Screen {
             change: true,
             class: "mt-4",
             body,
-            actions: self.dialog_actions("elimination-entry-cancel", "Prepare entry")?,
+            actions: dialog_actions("elimination-entry-cancel", "Prepare entry")?,
         };
         render(Modal {
             id: "elimination-entry-modal",
@@ -689,7 +689,7 @@ impl Screen {
             change: false,
             class: "mt-4",
             body,
-            actions: self.dialog_actions("elimination-repeat-cancel", "Repeat month")?,
+            actions: dialog_actions("elimination-repeat-cancel", "Repeat month")?,
         };
         render(Modal {
             id: "elimination-repeat-modal",
@@ -704,33 +704,6 @@ impl Screen {
     fn errors(&self, field: &str) -> Vec<String> {
         self.field_errors.get(field).cloned().into_iter().collect()
     }
-
-    fn dialog_actions(&self, cancel_id: &str, primary: &str) -> Result<Html, Error> {
-        let mut buttons = render(Button {
-            id: cancel_id,
-            button_type: "button",
-            event: "cancel_dialog",
-            body: Html::text("Cancel"),
-            ..Button::default()
-        })?;
-        buttons.push(&render(Button {
-            id: &format!("{cancel_id}-submit"),
-            button_type: "submit",
-            variant: ButtonVariant::Primary,
-            body: Html::text(primary),
-            ..Button::default()
-        })?);
-        render(Actions { buttons })
-    }
-}
-
-#[derive(Template)]
-#[template(
-    source = r#"<div class="flex w-full flex-wrap justify-end gap-2">{{ buttons|safe }}</div>"#,
-    ext = "html"
-)]
-struct Actions {
-    buttons: Html,
 }
 
 #[derive(Template)]

@@ -15,7 +15,7 @@ use crate::{
 use bilibi_agent_api::OperationClient;
 use bilibi_database::{Db, Error, MutationTransaction};
 use bilibi_events::{EventType, NewEvent, EVENTS};
-use bilibi_finance_ledger::{Account, AccountType, MinorUnits, Money};
+use bilibi_finance_ledger::{Account, MinorUnits, Money};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_tenancy::Scope;
 use jiff::civil::Date;
@@ -224,30 +224,6 @@ pub(crate) fn compute_discount(settled: Money, rate: Decimal, units: MinorUnits)
     Money::new(rounded, units).map_err(|e| invalid("discount_amount", e.to_string()))
 }
 
-/// Validates that `id` is a postable active income (contra-revenue) or expense
-/// account in `chart`.
-pub(crate) fn validate_discount_account(chart: &[Account], id: i64, field: &str) -> Result<()> {
-    let Some(account) = chart.iter().find(|a| a.id == id) else {
-        return Err(invalid(field, "is not a ledger account of this company"));
-    };
-    if account.is_group {
-        return Err(invalid(
-            field,
-            "is a ledger account group; choose an account under it",
-        ));
-    }
-    if !account.active {
-        return Err(invalid(field, "is an inactive ledger account"));
-    }
-    if !matches!(
-        account.account_type,
-        AccountType::Income | AccountType::Expense
-    ) {
-        return Err(invalid(field, "must be a ledger income or expense account"));
-    }
-    Ok(())
-}
-
 pub(crate) async fn validate_active_term(
     client: &dyn OperationClient,
     tenant: i64,
@@ -441,7 +417,7 @@ pub(crate) fn resolve_allocation_discount(
                 "Configure a cash discount account on this discount term or in Receivables settings before applying a cash discount.",
             )
         })?;
-    validate_discount_account(chart, account_id, "discount_amount")?;
+    crate::fx::validate_profit_loss_account(chart, account_id, "discount_amount")?;
     let cash_received = settled - discount_amount;
     Ok(ResolvedDiscount {
         settled_amount: settled,
@@ -712,7 +688,7 @@ impl Receivables {
         if let Some(acc_id) = account_id {
             let chart = self.ledger.list_accounts_on(client, scope, company).await?;
             if old.as_ref().and_then(|o| o["account_id"].as_i64()) != Some(acc_id) {
-                validate_discount_account(&chart, acc_id, "account_id")?;
+                crate::fx::validate_profit_loss_account(&chart, acc_id, "account_id")?;
             }
             accounts = chart.into_iter().filter(|a| a.id == acc_id).collect();
         }

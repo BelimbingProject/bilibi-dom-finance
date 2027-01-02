@@ -4,27 +4,18 @@ use super::{
     EffectiveExchangeRate, ExchangeRate, ExchangeRateQuery, ExchangeRateType, ValidRateType,
     ValidRateTypeChange,
 };
+use crate::support::{parse_date, parse_ts};
 use crate::{currency, FieldError, LedgerError, Result};
 use bilibi_agent_api::OperationClient;
 use bilibi_database::Error;
 use bilibi_tenancy::Scope;
-use jiff::{civil::Date, Timestamp};
+use jiff::civil::Date;
 use rust_decimal::Decimal;
 use tokio_postgres::{GenericClient, Row};
 
 const DEFAULT_LIMIT: u32 = 100;
 const MAX_LIMIT: u32 = 500;
 const ISO_TS: &str = "YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"";
-
-fn parse_ts(text: String) -> Result<Timestamp> {
-    text.parse()
-        .map_err(|_| LedgerError::Failed(Error::Internal))
-}
-
-fn parse_date(text: String) -> Result<Date> {
-    text.parse()
-        .map_err(|_| LedgerError::Failed(Error::Internal))
-}
 
 fn type_select() -> String {
     format!(

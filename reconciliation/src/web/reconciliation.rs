@@ -146,7 +146,7 @@ fn event_label(action: &str) -> &str {
 }
 
 /// "1 statement line not in the books", "4 statement lines not in the books".
-fn not_in_books(count: usize) -> String {
+pub(super) fn not_in_books(count: usize) -> String {
     format!(
         "{count} statement line{} not in the books",
         if count == 1 { "" } else { "s" }

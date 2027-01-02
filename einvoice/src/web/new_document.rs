@@ -7,7 +7,7 @@
 //! each line's classification and tax type), then records it with
 //! `finance.einvoice.document.issue` and sends it with
 //! `finance.einvoice.document.submit`, the contracts an agent calls.
-use super::{company, render, Pages, ADDRESS, PAGES};
+use super::{company, line_field, render, Pages, ADDRESS, PAGES};
 use crate::{Authority, Einvoice};
 use bilibi_agent_api::{page::Call, Error as ContractError};
 use bilibi_database::{Error, Result};
@@ -111,12 +111,6 @@ fn without_nulls(value: &mut Value) {
         Value::Array(items) => items.iter_mut().for_each(without_nulls),
         _ => {}
     }
-}
-
-/// The line number and field of a refusal at `lines.N.field`.
-fn line_field(path: &str) -> Option<(usize, &str)> {
-    let (n, field) = path.strip_prefix("lines.")?.split_once('.')?;
-    Some((n.parse().ok()?, field))
 }
 
 fn key(module: &str, record: &str) -> String {

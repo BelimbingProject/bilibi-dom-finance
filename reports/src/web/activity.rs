@@ -371,6 +371,16 @@ pub(crate) fn render(template: impl Template) -> Result<Html> {
     Html::render(&template).map_err(|_| Error::Internal)
 }
 
+/// The page error a Reports facade refusal becomes.
+pub(super) fn page_error(error: crate::ReportsError) -> Error {
+    match error {
+        crate::ReportsError::Failed(error) => error,
+        crate::ReportsError::Unauthorized => Error::Forbidden,
+        crate::ReportsError::CompanyNotFound => Error::NotFound,
+        _ => Error::Internal,
+    }
+}
+
 pub(super) fn compare_toolbar(view: &str, selected: &str) -> Result<Html> {
     let mut choices = vec![
         Choice::new("Same dates last year", "year"),

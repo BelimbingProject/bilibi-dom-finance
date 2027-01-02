@@ -3,21 +3,16 @@ use super::{
     InventoryAccountRole, InventoryCounterpartRole, InventoryMapping, InventoryMappingChange,
     NewInventoryMapping,
 };
+use crate::support::parse_ts;
 use crate::{accounts, people, AccountType, FieldError, LedgerError, Result};
 use bilibi_agent_api::OperationClient;
 use bilibi_database::{Change, Error, MutationTransaction};
 use bilibi_tenancy::Scope;
-use jiff::Timestamp;
 use serde_json::{json, Value};
 use tokio_postgres::Row;
 
 const REASON_LIMIT: usize = 500;
 const ISO_TS: &str = "YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"";
-
-fn parse_ts(raw: String) -> Result<Timestamp> {
-    raw.parse()
-        .map_err(|_| LedgerError::Failed(Error::Internal))
-}
 
 fn clean_reason(raw: Option<&str>) -> std::result::Result<Option<String>, FieldError> {
     let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {

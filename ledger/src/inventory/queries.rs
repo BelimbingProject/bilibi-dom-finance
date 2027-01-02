@@ -6,10 +6,10 @@ use super::{
     InventoryBatchDetail, InventoryBatchLine, InventoryCounterpartRole, InventoryEventQuery,
     InventoryEventRecord, InventorySummary, PeriodInventoryStatus, UnmappedRolePair,
 };
+use crate::support::{parse_date, parse_ts};
 use crate::{books, FiscalYear, LedgerError, Money, PeriodStatus, Result};
 use bilibi_agent_api::OperationClient;
 use bilibi_database::Error;
-use jiff::{civil::Date, Timestamp};
 use rust_decimal::Decimal;
 use serde::Serialize;
 use tokio_postgres::Row;
@@ -35,16 +35,6 @@ impl StagedCostEvent {
             Self::WipRelief(r) => r.id,
         }
     }
-}
-
-fn parse_ts(raw: String) -> Result<Timestamp> {
-    raw.parse()
-        .map_err(|_| LedgerError::Failed(Error::Internal))
-}
-
-fn parse_date(raw: String) -> Result<Date> {
-    raw.parse()
-        .map_err(|_| LedgerError::Failed(Error::Internal))
 }
 
 pub(crate) fn event_from_row(row: &Row) -> Result<InventoryEventRecord> {

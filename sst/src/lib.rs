@@ -156,10 +156,16 @@ fn refused(errors: &[FieldError]) -> String {
         .collect::<Vec<_>>()
         .join("; ")
 }
-fn source_name(source: TaxSource) -> &'static str {
+pub(crate) fn source_name(source: TaxSource) -> &'static str {
     match source {
         TaxSource::Receivables => "Receivables",
         TaxSource::Payables => "Payables",
+    }
+}
+pub(crate) fn tax_name(tax_type: TaxType) -> &'static str {
+    match tax_type {
+        TaxType::SalesTax => "Sales tax",
+        TaxType::ServiceTax => "Service tax",
     }
 }
 fn unmapped(rows: &[UnmappedRow]) -> String {

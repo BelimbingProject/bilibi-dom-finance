@@ -3,8 +3,8 @@
 #
 # Why its own workflow, and not a step of ci.yml's "Mounted in Bilibi" job:
 # that job takes 7 to 11 minutes on a pull request and 30 to 44 minutes on main
-# (a 45-minute limit), and running 25 walkthroughs adds a fixture build and
-# about 7 minutes of runs, which would double a pull request's wait. So it runs:
+# (a 45-minute limit), and running the walkthroughs adds a fixture build and
+# their runs, which would double a pull request's wait. So it runs:
 #   - every night against the Platform's main branch, which finds the day's
 #     Platform changes that break a walkthrough (and the Domain), and
 #   - on a pull request that touches the fixtures, the runner script or this

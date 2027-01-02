@@ -1,7 +1,7 @@
 //! The reconciliation figures bridge: statement balance, items that explain the
 //! gap (books only, opening items, timing, statement only), adjusted statement
 //! balance, book balance, and the remaining difference.
-use super::fx;
+use super::{fx, not_in_books};
 use crate::{BankAccount, BankReconciliation, Figures, ItemKind};
 use askama::Template;
 use bilibi_database::{Error, Result};
@@ -30,13 +30,6 @@ struct BridgeRow {
 
 fn badge(kind: BadgeKind, text: &str) -> Result<Html> {
     Html::render(&Badge::status(kind, text)).map_err(|_| Error::Internal)
-}
-
-fn not_in_books(count: usize) -> String {
-    format!(
-        "{count} statement line{} not in the books",
-        if count == 1 { "" } else { "s" }
-    )
 }
 
 pub(super) fn render_figures(

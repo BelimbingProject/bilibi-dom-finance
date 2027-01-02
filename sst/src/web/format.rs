@@ -1,7 +1,8 @@
 //! Bilimbi Finance.Sst.Web.Format: amounts, names and refusals as the SST
 //! pages show them.
 use super::render;
-use crate::{ReturnStatus, Sst, SstError, TaxReturn, TaxSource, TaxType};
+pub(super) use crate::{source_name, tax_name};
+use crate::{ReturnStatus, Sst, SstError, TaxReturn, TaxType};
 use askama::Template;
 use bilibi_database::Result;
 use bilibi_finance_ledger::dates;
@@ -14,25 +15,11 @@ pub(super) fn rate(rate: Decimal) -> String {
     rate.normalize().to_string()
 }
 
-pub(super) fn tax_name(tax_type: TaxType) -> &'static str {
-    match tax_type {
-        TaxType::SalesTax => "Sales tax",
-        TaxType::ServiceTax => "Service tax",
-    }
-}
-
 pub(super) fn basis_name(basis: Option<&str>) -> &'static str {
     match basis {
         Some("payment") => "when payment is received",
         Some("invoice") => "when invoiced (approved accrual basis)",
         _ => "—",
-    }
-}
-
-pub(super) fn source_name(source: TaxSource) -> &'static str {
-    match source {
-        TaxSource::Receivables => "Receivables",
-        TaxSource::Payables => "Payables",
     }
 }
 

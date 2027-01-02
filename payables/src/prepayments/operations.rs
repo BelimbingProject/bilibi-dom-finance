@@ -5,8 +5,8 @@ use super::{
     PrepaymentQuery,
 };
 use crate::{
-    currency, invalid, Error, MutationTransaction, OperationClient, Payables, PayablesError,
-    Result, MODULE, POST_PAYMENTS, VIEW,
+    agent_operations::fence, currency, invalid, Error, MutationTransaction, OperationClient,
+    Payables, PayablesError, Result, MODULE, POST_PAYMENTS, VIEW,
 };
 use bilibi_agent_api::{
     Channels, CreatedRecord, Definitions, Handler, Operation, OperationFuture, ReadHandler,
@@ -130,38 +130,6 @@ fn money_req(v: &Value, field: &'static str) -> Result<Money> {
     let raw = text_req(v, field)?;
     Money::parse(raw.trim(), MinorUnits::new(4).ok_or(Error::Internal)?)
         .map_err(|_| invalid(field, "is invalid"))
-}
-
-async fn fence(
-    c: &dyn OperationClient,
-    facts: &Value,
-    consume: bool,
-) -> bilibi_agent_api::Result<()> {
-    let row = c
-        .query_opt(
-            "SELECT encode(sha256(convert_to($1,'UTF8')),'hex'), \
-                    COALESCE(NULLIF(current_setting('finance.payables_reviews',true),''),'[]')::jsonb",
-            &[&facts.to_string()],
-        )
-        .await?
-        .ok_or(Error::Internal)?;
-    let digest: String = row.get(0);
-    let mut pending: Vec<String> =
-        serde_json::from_value(row.get(1)).map_err(|_| Error::Internal)?;
-    if consume {
-        if pending.first() != Some(&digest) {
-            return Err(bilibi_agent_api::Error::Backend(Error::Conflict));
-        }
-        pending.remove(0);
-    } else {
-        pending.push(digest);
-    }
-    c.query_opt(
-        "SELECT set_config('finance.payables_reviews',$1,true)",
-        &[&json!(pending).to_string()],
-    )
-    .await?;
-    Ok(())
 }
 
 fn parse_record_input(v: &Value) -> Result<NewPrepayment> {

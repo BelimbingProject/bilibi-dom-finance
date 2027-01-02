@@ -32,6 +32,12 @@ pub(crate) const PAGES: &str = "finance/einvoice.pages";
 pub(crate) const FILES: &str = "finance/einvoice.files";
 pub(super) const ADDRESS: &str = "/finance/einvoice/documents";
 
+/// The line number and field of a refusal at `lines.N.field`.
+pub(super) fn line_field(path: &str) -> Option<(usize, &str)> {
+    let (n, field) = path.strip_prefix("lines.")?.split_once('.')?;
+    Some((n.parse().ok()?, field))
+}
+
 // Menu group (a bookkeeper's section of the Finance menu); its pages sit under it.
 bilibi_menu::contribute!(
     "finance/einvoice",
